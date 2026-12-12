@@ -545,7 +545,8 @@ pub struct CommitJob {
 }
 
 /// One netted leg of a [`CommitJob`]; `price: None` is "book at the current
-/// mark", which the `price_missing` callback of
+/// mark" (a settlement for an expired contract), which the `price_missing`
+/// callback of
 /// [`AppState::commit_model_legs`] supplies once the file has been planned
 /// against well enough to know the request itself is sound.
 #[derive(Debug, Clone, PartialEq)]
@@ -560,9 +561,12 @@ pub struct JobLeg {
 pub struct CommitDone {
     pub account: crate::accounts::ModelAccount,
     pub plan: wingspan_core::commit::CommitPlan,
-    /// The netted legs with the price each was booked at, and whether that
-    /// price was `given` (else the mark).
-    pub priced: Vec<(wingspan_core::commit::CommitLeg, bool)>,
+    /// The netted legs with the price each was booked at, and where that
+    /// price came from.
+    pub priced: Vec<(
+        wingspan_core::commit::CommitLeg,
+        crate::dto::CommitPriceSource,
+    )>,
     /// The date written as `Opened` / `Closed`.
     pub today: NaiveDate,
     pub committed: bool,
@@ -1137,7 +1141,9 @@ impl AppState {
         price_missing: F,
     ) -> Result<CommitDone, ApiError>
     where
-        F: FnOnce(&[OptionContract]) -> Result<Vec<Decimal>, ApiError>,
+        F: FnOnce(
+            &[OptionContract],
+        ) -> Result<Vec<(Decimal, crate::dto::CommitPriceSource)>, ApiError>,
     {
         let _guard = self.source_change.lock().await;
         let state_dir = self.state_dir();
@@ -1193,7 +1199,8 @@ impl AppState {
             .filter(|leg| leg.price.is_none())
             .map(|leg| leg.contract.clone())
             .collect();
-        let mut marks: std::vec::IntoIter<Decimal> = Vec::new().into_iter();
+        let mut marks: std::vec::IntoIter<(Decimal, crate::dto::CommitPriceSource)> =
+            Vec::new().into_iter();
         if !missing.is_empty() {
             // Is the request sound at all (trades, name, quantities)? Asked
             // before the market is, so those refusals come first. The plan
@@ -1206,13 +1213,20 @@ impl AppState {
             )?;
             marks = price_missing(&missing)?.into_iter();
         }
-        let priced: Vec<(wingspan_core::commit::CommitLeg, bool)> = job
+        let priced: Vec<(
+            wingspan_core::commit::CommitLeg,
+            crate::dto::CommitPriceSource,
+        )> = job
             .legs
             .iter()
             .map(|leg| {
-                let given = leg.price.is_some();
-                let price = leg.price.or_else(|| marks.next()).unwrap_or(Decimal::ZERO);
-                (leg_at(leg, price), given)
+                let (price, source) = match leg.price {
+                    Some(price) => (price, crate::dto::CommitPriceSource::Given),
+                    None => marks
+                        .next()
+                        .unwrap_or((Decimal::ZERO, crate::dto::CommitPriceSource::Mark)),
+                };
+                (leg_at(leg, price), source)
             })
             .collect();
         let plan = planned(priced.iter().map(|(leg, _)| leg.clone()).collect())?;
@@ -1673,6 +1687,14 @@ impl AppState {
     pub async fn clear_source(self: &Arc<Self>) -> Result<(), SourceError> {
         let _source_change_guard = self.source_change.lock().await;
         let _reload_guard = self.reload_lock.lock().await;
+        self.clear_locked().await
+    }
+
+    /// The body of [`AppState::clear_source`], for a caller already holding
+    /// [`AppState::source_change`] and [`AppState::reload_lock`] — Clear
+    /// itself, and [`AppState::delete_account`] when the account deleted is
+    /// the active one.
+    async fn clear_locked(self: &Arc<Self>) -> Result<(), SourceError> {
         let state_dir = self.state_dir();
 
         let forgotten = self.saved.swap(None);
@@ -1743,11 +1765,106 @@ impl AppState {
             }
         }
 
-        // The guards are still held here — releasing them before
+        // The caller's guards are still held here — releasing them before
         // `request_refresh` buys nothing, since it never reaches back for
         // `reload_lock` or `source_change`.
         self.request_refresh();
         Ok(())
+    }
+
+    /// Delete the model account `id`: its registry entry, then its CSV and
+    /// `.bak` — `delete_account`. The caller has already refused every id
+    /// that is not a registered model account (`service::delete_account`);
+    /// this re-checks the registry under the lock.
+    ///
+    /// Holds [`AppState::source_change`] and [`AppState::reload_lock`] for
+    /// the whole call, so no commit, switch or reload can land between the
+    /// steps. The order is chosen so a crash at any point leaves a state boot
+    /// reads without trouble:
+    ///
+    /// 1. the registry entry goes first (atomically) — from then on nothing
+    ///    lists the account, and a file left behind is at worst an orphan
+    ///    nobody points at as a model account;
+    /// 2. when it was the **active** account the app does exactly what Clear
+    ///    does — pointer forgotten, cache dropped, the book falls back to
+    ///    `[trades]` / the demo book / nothing, `trades_changed` — and never
+    ///    jumps to another account on its own; otherwise only
+    ///    `trade_source.json` is pruned of any mention of the file;
+    /// 3. the two files are removed, one `remove_file` each on paths built
+    ///    from the registry's validated slug; a missing one is no error.
+    pub async fn delete_account(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Result<crate::accounts::ModelAccount, ApiError> {
+        let _source_change_guard = self.source_change.lock().await;
+        let _reload_guard = self.reload_lock.lock().await;
+        let state_dir = self.state_dir();
+        let was_active = self
+            .active_model_account()
+            .is_some_and(|account| account.id == id);
+
+        let account = crate::accounts::unregister(&state_dir, id)?;
+        let file = crate::accounts::file_path(&state_dir, &account.id);
+
+        if was_active {
+            self.clear_locked().await.map_err(|err| {
+                ApiError::internal(format!(
+                    "the account was removed from the list, but the book could not be cleared: {}",
+                    err.detail()
+                ))
+            })?;
+        } else {
+            self.forget_file(&state_dir, &file)?;
+        }
+
+        crate::accounts::remove_files(&state_dir, &account).map_err(|err| {
+            ApiError::internal(format!(
+                "the account was removed from the list, but its file could not be deleted: {err}"
+            ))
+        })?;
+        tracing::info!(account = %account.id, was_active, "delete_account: deleted");
+        Ok(account)
+    }
+
+    /// Drop every mention of `file` from `trade_source.json` — a `recent`
+    /// entry, or the pointer itself when it names the file without it being
+    /// the active book (the demo book is showing) — and from the in-memory
+    /// pointer, so nothing later tries to load a file that is gone. A record
+    /// that does not mention it is not rewritten.
+    fn forget_file(&self, state_dir: &Path, file: &Path) -> Result<(), ApiError> {
+        let names = |path: &Path| crate::accounts::same_account_file(state_dir, path, file);
+        let names_request =
+            |request: &SourceRequest| matches!(request, SourceRequest::Csv { path } if names(path));
+        if self
+            .saved
+            .load()
+            .as_deref()
+            .is_some_and(|saved| names_request(&saved.request))
+        {
+            self.saved.store(None);
+        }
+        let Ok(Some(mut record)) = saved_source::read_record(state_dir) else {
+            return Ok(());
+        };
+        let before = record.recent.len();
+        record
+            .recent
+            .retain(|entry| !entry.path.as_deref().is_some_and(names));
+        let mut changed = record.recent.len() != before;
+        if record.source.as_ref().is_some_and(names_request) {
+            record.source = None;
+            record.chosen_at = None;
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
+        }
+        saved_source::write(state_dir, &record).map_err(|err| {
+            ApiError::internal(format!(
+                "the account was removed from the list, but {} could not be rewritten: {err}",
+                saved_source::path(state_dir).display()
+            ))
+        })
     }
 
     /// Fetch the active source again, without changing which one is active.

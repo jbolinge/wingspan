@@ -7,15 +7,15 @@ import { useId, useState } from 'react'
 import { errorDetail } from '../api/client'
 import { useUpdateAccount } from '../api/queries'
 import type { Account } from '../api/types'
-import { feeText, parseFees, type FeeDraft } from '../lib/accountFees'
+import { BUILTIN_FEES, feeText, parseFees, type FeeDraft } from '../lib/accountFees'
 import { AccountFeeFields } from './AccountFeeFields'
 import { Modal } from './ui'
 
 export function EditFeesDialog({ account, onClose }: { account: Account; onClose: () => void }) {
   const update = useUpdateAccount()
   const [draft, setDraft] = useState<FeeDraft>({
-    spx: feeText(account.fees?.fee_per_contract ?? 1.26),
-    xsp: feeText(account.fees?.fee_per_contract_xsp ?? 0.7),
+    spx: feeText(account.fees?.fee_per_contract ?? BUILTIN_FEES.fee_per_contract),
+    xsp: feeText(account.fees?.fee_per_contract_xsp ?? BUILTIN_FEES.fee_per_contract_xsp),
   })
   const titleId = useId()
   const fees = parseFees(draft)

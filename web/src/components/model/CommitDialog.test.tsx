@@ -2,8 +2,9 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { call } from '../../api/client'
-import { mockRequest, resetMockTradeSource } from '../../api/mock'
+import { mockRequest, resetMockTradeSource, seedMockAccountTrade } from '../../api/mock'
 import type { CommitModelRequest, OptionContract, TradesResponse } from '../../api/types'
+import { toModelContract } from '../../lib/model'
 import { useAppStore, type ModelLeg } from '../../store/appStore'
 import { renderWithClient, resetAppStore } from '../../test/utils'
 import { CommitDialog } from './CommitDialog'
@@ -302,5 +303,89 @@ describe('Commit dialog', () => {
     serveTrades([])
     await openDialog()
     expect(await screen.findByRole('radio', { name: /Existing trade/ })).toBeDisabled()
+  })
+})
+
+describe('Commit dialog: an expired leg', () => {
+  // Valuation day 2026-08-31, mock spot 7750: an August 7800 put settled 50
+  // in the money.
+  const lapsed: OptionContract = {
+    ...contract(7800),
+    root: 'SPXW',
+    settlement: 'pm',
+    expiry: '2026-08-21',
+    osi: 'SPXW  260821P07800000',
+    tos_code: 'SPXW260821P7800',
+  }
+  const AUG_TRADE = 'aug-2026-08-01'
+  const seeded = () => {
+    newAccount()
+    seedMockAccountTrade('lab', {
+      id: AUG_TRADE,
+      name: 'Aug',
+      legs: [{ contract: toModelContract(lapsed), qty: -1 }],
+    })
+  }
+
+  it('prefills the settlement value, says so, and commits that very price with no fee', async () => {
+    seeded()
+    const legs: ModelLeg[] = [{ contract: lapsed, qty: 1, expiredClose: true }]
+    const user = await open(legs, [AUG_TRADE])
+    await waitFor(() => expect(commitButton()).toHaveAttribute('aria-disabled', 'false'))
+    await user.click(commitButton())
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent(/booked at its settlement value, dated its expiry, with no fee/)
+    const field = within(dialog).getByLabelText('Price for SPXW 21 AUG 26 7800 P (settlement value)')
+    expect(field).toHaveAttribute('placeholder', 'settlement')
+    // No chain quotes it: empty until the dry run states the settlement.
+    await waitFor(() => expect(field).toHaveValue('50.00'), { timeout: 4000 })
+    expect(within(dialog).getByText('expired · settlement')).toBeInTheDocument()
+    expect(await within(dialog).findByText(/1 row closed \(0 split\), 0 added/)).toBeInTheDocument()
+    expect(within(dialog).getByText(/Fees \$0\.00/)).toBeInTheDocument()
+
+    const submit = within(dialog).getByRole('button', { name: 'Commit' })
+    await waitFor(() => expect(submit).toBeEnabled(), { timeout: 4000 })
+    await user.click(submit)
+    expect(await screen.findByText(/Committed to Lab: 0 rows added, 1 closed/)).toBeInTheDocument()
+    expect(realCommits()).toHaveLength(1)
+    expect(realCommits()[0]).toMatchObject({ trade_ids: [AUG_TRADE], new_trade_name: null })
+    expect(realCommits()[0].legs).toEqual([
+      {
+        contract: { underlying: 'SPX', root: 'SPXW', expiry: '2026-08-21', settlement: 'pm', strike: 7800, right: 'put', multiplier: 100 },
+        qty: 1,
+        price: 50,
+      },
+    ])
+    expect(useAppStore.getState().model.legs).toHaveLength(0)
+  })
+
+  it('takes a typed price instead of the settlement', async () => {
+    seeded()
+    const legs: ModelLeg[] = [{ contract: lapsed, qty: 1, expiredClose: true }]
+    const user = await open(legs, [AUG_TRADE])
+    await waitFor(() => expect(commitButton()).toHaveAttribute('aria-disabled', 'false'))
+    await user.click(commitButton())
+    const field = await screen.findByLabelText(/Price for SPXW 21 AUG 26 7800 P/)
+    await waitFor(() => expect(field).toHaveValue('50.00'), { timeout: 4000 })
+    await user.clear(field)
+    await user.type(field, '49.5')
+    const submit = within(screen.getByRole('dialog')).getByRole('button', { name: 'Commit' })
+    await waitFor(() => expect(submit).toBeEnabled(), { timeout: 4000 })
+    await user.click(submit)
+    await screen.findByText(/Committed to Lab/)
+    expect(realCommits()[0].legs[0].price).toBe(49.5)
+  })
+
+  it('shows the server\'s refusal when the expired quantity would open', async () => {
+    seeded()
+    const legs: ModelLeg[] = [{ contract: lapsed, qty: 2, expiredClose: true }]
+    const user = await open(legs, [AUG_TRADE])
+    await waitFor(() => expect(commitButton()).toHaveAttribute('aria-disabled', 'false'))
+    await user.click(commitButton())
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByRole('alert', {}, { timeout: 4000 })).toHaveTextContent(
+      /SPXW260821P7800 expired on 2026-08-21: an expired contract can only close/,
+    )
+    expect(within(dialog).getByRole('button', { name: 'Commit' })).toBeDisabled()
   })
 })

@@ -8,16 +8,14 @@
 import { useId, useState } from 'react'
 import { errorDetail } from '../api/client'
 import { useAccounts, useCreateAccount } from '../api/queries'
-import { feeText, parseFees, type FeeDraft } from '../lib/accountFees'
+import { BUILTIN_FEES, feeText, parseFees, type FeeDraft } from '../lib/accountFees'
 import { AccountFeeFields } from './AccountFeeFields'
 import { Modal } from './ui'
-
-const FALLBACK_FEES = { fee_per_contract: 1.26, fee_per_contract_xsp: 0.7 }
 
 export function NewAccountDialog({ onClose }: { onClose: () => void }) {
   const accounts = useAccounts()
   const create = useCreateAccount()
-  const defaults = accounts.data?.default_fees ?? FALLBACK_FEES
+  const defaults = accounts.data?.default_fees ?? BUILTIN_FEES
   const [name, setName] = useState('')
   // `null` until edited: the fields then follow the defaults as they load.
   const [edited, setEdited] = useState<FeeDraft | null>(null)

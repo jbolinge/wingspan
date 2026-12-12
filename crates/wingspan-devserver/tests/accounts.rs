@@ -136,3 +136,103 @@ async fn commit_is_refused_when_no_model_account_is_active() {
     .await;
     assert_eq!(status, 404, "{body}");
 }
+
+#[tokio::test]
+async fn delete_removes_a_model_account_and_refuses_everything_else() {
+    let tmp = tempfile::tempdir().expect("a temp dir");
+    let handle = server(tmp.path()).await;
+    let client = reqwest::Client::new();
+
+    let (status, created) = send(
+        client
+            .post(handle.api("/accounts"))
+            .json(&json!({ "name": "Paper" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{created}");
+    assert_eq!(created["account"]["fees"]["fee_per_contract_xsp"], 1.26);
+    let file = tmp.path().join("accounts/paper.csv");
+    assert!(file.is_file());
+
+    // An unknown id is a 404 problem, as `PATCH /accounts` answers it.
+    let (status, missing) = send(client.delete(handle.api("/accounts/ghost"))).await;
+    assert_eq!(status, 404, "{missing}");
+    assert!(missing["type"].as_str().unwrap().ends_with("not-found"));
+
+    // The active model account: deleted, and the source falls back as after
+    // Clear.
+    let (status, deleted) = send(client.delete(handle.api("/accounts/paper"))).await;
+    assert_eq!(status, 200, "{deleted}");
+    assert_eq!(
+        deleted["deleted"],
+        json!({ "id": "paper", "name": "Paper" })
+    );
+    assert_eq!(deleted["trade_source"]["kind"], "empty", "{deleted}");
+    assert_eq!(deleted["trade_source"]["account"], Value::Null, "{deleted}");
+    assert!(!file.exists());
+
+    let (status, listed) = send(client.get(handle.api("/accounts"))).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed["accounts"], json!([]), "{listed}");
+
+    let (status, again) = send(client.delete(handle.api("/accounts/paper"))).await;
+    assert_eq!(status, 404, "{again}");
+}
+
+#[tokio::test]
+async fn delete_refuses_an_import_with_account_read_only() {
+    let tmp = tempfile::tempdir().expect("a temp dir");
+    let handle = server(tmp.path()).await;
+    let client = reqwest::Client::new();
+    let csv = tmp.path().join("mine.csv");
+    std::fs::write(
+        &csv,
+        "Trade,Side,Qty,Opened,Open Price,OCC Symbol\nM,BUY,1,2026-08-20,1.00,SPX261016P7400\n",
+    )
+    .unwrap();
+    let (status, body) = send(
+        client
+            .put(handle.api("/trades/source"))
+            .json(&json!({ "source": { "kind": "csv", "path": csv } })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let id = body["account"]["id"].as_str().unwrap().to_string();
+    assert!(id.starts_with("csv:"), "{body}");
+
+    let (status, refused) = send(client.delete(handle.api(&format!("/accounts/{id}")))).await;
+    assert_eq!(status, 422, "{refused}");
+    assert!(
+        refused["type"]
+            .as_str()
+            .unwrap()
+            .ends_with("account-read-only"),
+        "{refused}"
+    );
+    assert!(csv.is_file());
+}
+
+#[tokio::test]
+async fn an_account_named_active_is_deleted_through_the_static_route() {
+    let tmp = tempfile::tempdir().expect("a temp dir");
+    let handle = server(tmp.path()).await;
+    let client = reqwest::Client::new();
+
+    let (status, created) = send(
+        client
+            .post(handle.api("/accounts"))
+            .json(&json!({ "name": "Active", "select": false })),
+    )
+    .await;
+    assert_eq!(status, 200, "{created}");
+    assert_eq!(created["account"]["id"], "active", "{created}");
+    assert!(tmp.path().join("accounts/active.csv").is_file());
+
+    let (status, deleted) = send(client.delete(handle.api("/accounts/active"))).await;
+    assert_eq!(status, 200, "{deleted}");
+    assert_eq!(
+        deleted["deleted"],
+        json!({ "id": "active", "name": "Active" })
+    );
+    assert!(!tmp.path().join("accounts/active.csv").exists());
+}

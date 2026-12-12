@@ -55,6 +55,8 @@ import type {
   CommitModelResponse,
   CreateAccountRequest,
   CreateAccountResponse,
+  DeleteAccountRequest,
+  DeleteAccountResponse,
   SelectAccountRequest,
   TradeSourceAccount,
   UpdateAccountRequest,
@@ -432,7 +434,8 @@ export function useValuationDate(): string | null {
  * once: there is nothing to wait for.
  *
  * Expired legs are also pruned from the store (`useModelUniverseSync`); this
- * is what keeps the requests clean in the moment before that lands.
+ * is what keeps the requests clean in the moment before that lands — and
+ * for good for an `expiredClose` leg, which the prune keeps for Commit.
  */
 export function useLiveModelLegs(): readonly ModelLegState[] | null {
   const legs = useAppStore((s) => s.model.legs)
@@ -444,7 +447,13 @@ export function useLiveModelLegs(): readonly ModelLegState[] | null {
   const noMarket = snapshot.isError && snapshot.data === undefined
   return useMemo(() => {
     if (legs.length === 0) return legs
-    if (valuationDate === null) return noMarket ? legs : null
+    if (valuationDate === null) {
+      if (!noMarket) return null
+      // Without a date only the flag tells an expired close apart — and it
+      // is for `commit_model` alone, market or not.
+      const unflagged = legs.filter((leg) => leg.expiredClose !== true)
+      return unflagged.length === legs.length ? legs : unflagged
+    }
     const live = legs.filter((leg) => isLiveModelLeg(leg, valuationDate))
     return live.length === legs.length ? legs : live
   }, [legs, valuationDate, noMarket])
@@ -619,16 +628,24 @@ export function useAccounts(): UseQueryResult<AccountsResponse> {
 /**
  * Is the active account one Commit may write to? True exactly for a model
  * account, read from `trade_source.account` (so it is right before the
- * `accounts` list has loaded). False for live, import, demo and empty.
+ * `accounts` list has loaded). False for live, import, demo and empty — and
+ * while `trade_source` has not answered, which `known` tells apart.
  */
 export function useActiveAccount(): {
   account: TradeSourceAccount | null
   writable: boolean
   isLoading: boolean
+  /** `trade_source` has answered, so `writable: false` is a fact. */
+  known: boolean
 } {
   const source = useTradeSource()
   const account = source.data?.account ?? null
-  return { account, writable: account?.writable === true, isLoading: source.isLoading }
+  return {
+    account,
+    writable: account?.writable === true,
+    isLoading: source.isLoading,
+    known: source.data !== undefined,
+  }
 }
 
 /** `select_account` — switch to an account by id; adopted like `set_trade_source`. */
@@ -664,6 +681,24 @@ export function useUpdateAccount(): UseMutationResult<Account, Error, UpdateAcco
   return useMutation({
     mutationFn: (request: UpdateAccountRequest) => call<Account>('update_account', { request }),
     onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.accounts }),
+  })
+}
+
+/**
+ * `delete_account` — removes a model account: its CSV, its `.bak` and its
+ * registry entry. Adopted exactly like Clear (`adoptNewSource`, which also
+ * refreshes the account menu): deleting the active account leaves the book
+ * on whatever Clear would — config, the demo book or nothing — and the
+ * selection and expansions pointing into it are pruned. Deleting another
+ * account changes no book, but its `recent` entry goes, so the answer is
+ * adopted all the same.
+ */
+export function useDeleteAccount(): UseMutationResult<DeleteAccountResponse, Error, string> {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      call<DeleteAccountResponse>('delete_account', { request: { id } satisfies DeleteAccountRequest }),
+    onSuccess: (data) => adoptNewSource(client, data.trade_source),
   })
 }
 

@@ -3,12 +3,14 @@
  * model account, and Commit on the Model tab — against the demo server
  * (:8791), whose state dir holds the model accounts these tests create.
  *
- * There is no delete command, so every run names its account uniquely; the
- * serve script clears `accounts/*.csv` and `accounts.json` on a fresh start.
+ * Every run names its account uniquely (an account left behind by a failed
+ * run must not collide); the serve script clears `accounts/*.csv` and
+ * `accounts.json` on a fresh start.
  * `afterEach` puts the source back on the demo book for the specs that share
  * this server.
  */
 
+import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
 import type { AccountsResponse } from '../src/api/types'
@@ -25,7 +27,7 @@ test.afterEach(async ({ request }) => {
   await request.delete('/api/v1/trades/source')
 })
 
-/** A name no earlier run has used (accounts cannot be deleted). */
+/** A name no earlier run has used. */
 function uniqueName(): string {
   return `E2E lab ${Date.now().toString(36)}`
 }
@@ -146,3 +148,86 @@ test('model a leg, Commit it as a new trade, then close it with Close + Commit',
   await expect(tradeRows(page)).toHaveCount(0)
 })
 
+// A held contract that expired before the demo's valuation date
+// (2026-08-31) is no longer in the trade's `legs`: the server lists it in
+// `expired_legs`. A trade holding nothing else is still open with no legs at
+// all — Close must find the expired holding there, and Commit records its
+// settlement dated the expiry. The account's file is written straight into
+// the demo server's state dir: a commit refuses to open an expired contract.
+test('Close + Commit records an expired leg at its settlement, dated its expiry', async ({ page, request }) => {
+  const name = uniqueName()
+  const created = await request.post('/api/v1/accounts', { data: { name } })
+  expect(created.ok()).toBeTruthy()
+  const { account } = (await created.json()) as { account: { id: string } }
+  const file = resolve(REPO_ROOT, 'target/e2e-state/demo/accounts', `${account.id}.csv`)
+  const header = (await readFile(file, 'utf8')).split('\n')[0]
+  // Short 1 SPXW 28 Aug 26 5000P: far out of the money, so it settled at 0.
+  await writeFile(
+    file,
+    `${header}\n1,Lapsed,,SELL,1,2026-08-20,1.50,,,,Open,,2026-08-28,SPXW260828P5000,,Lapsed 2026-08-20||2026-08-20 10:00:00\n`,
+  )
+  expect((await request.post('/api/v1/reload')).ok()).toBeTruthy()
+
+  await gotoApp(page)
+  const row = tradeRow(page, 'Lapsed')
+  await expect(row).toBeVisible()
+  await row.getByRole('checkbox', { name: 'Select Lapsed', exact: true }).check()
+  await page.getByRole('navigation').getByRole('button', { name: /^Model/ }).click()
+  const close = page.getByRole('region', { name: 'Trade setups' }).getByRole('button', { name: 'Close' })
+  await expect(close).toBeEnabled()
+  await close.click()
+  const ticket = page.getByRole('region', { name: 'Model ticket' })
+  const legs = ticket.getByRole('list', { name: 'Modeled legs' }).getByRole('listitem')
+  await expect(legs).toHaveCount(1)
+  await expect(legs.first()).toContainText('expired')
+
+  await ticket.getByRole('button', { name: 'Commit' }).click()
+  const dialog = page.getByRole('dialog', { name: new RegExp(`Commit to ${name}`) })
+  await expect(dialog.getByRole('textbox', { name: 'Price for SPXW 28 AUG 26 5000 P (settlement value)' })).not.toHaveValue('')
+  await expect(dialog.getByLabel('Commit preview')).toContainText('1 row closed')
+  await dialog.getByRole('button', { name: 'Commit', exact: true }).click()
+  const done = page.getByRole('dialog', { name: 'Committed' })
+  await expect(done.getByRole('status')).toContainText('1 closed')
+  await done.getByRole('button', { name: 'Done' }).click()
+
+  // Closed on its expiry at 0.00, no fee; the trade has nothing left open.
+  expect(await readFile(file, 'utf8')).toContain(',SELL,1,2026-08-20,1.50,2026-08-28,0.00,,Closed,')
+  await page.getByRole('navigation').getByRole('button', { name: /^Positions/ }).click()
+  await expect(tradeRows(page)).toHaveCount(0)
+})
+
+test('delete a model account behind a confirmation'
+, async ({ page, request }) => {
+  const name = uniqueName()
+  await gotoApp(page)
+  await createAccount(page, name)
+
+  // Cancel keeps it.
+  let menu = await openAccountMenu(page, `Account: ${name}`)
+  // One Delete per model row — earlier specs leave theirs — and none on the
+  // demo, live or imported rows.
+  const listed = (await (await request.get('/api/v1/accounts')).json()) as AccountsResponse
+  await expect(menu.getByRole('menuitem', { name: /^Delete / })).toHaveCount(
+    listed.accounts.filter((a) => a.kind === 'model').length,
+  )
+  await menu.getByRole('menuitem', { name: `Delete ${name}` }).click()
+  let dialog = page.getByRole('dialog', { name: `Delete account — ${name}` })
+  await expect(dialog).toContainText('cannot be undone')
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  menu = await openAccountMenu(page, `Account: ${name}`)
+  await expect(menu.getByRole('menuitemradio', { name: new RegExp(name) })).toBeVisible()
+
+  // Confirm removes it: the active account goes the way Clear goes (back to
+  // the demo book here), and the menu no longer lists it.
+  await menu.getByRole('menuitem', { name: `Delete ${name}` }).click()
+  dialog = page.getByRole('dialog', { name: `Delete account — ${name}` })
+  await dialog.getByRole('button', { name: 'Delete account' }).click()
+  await expect(dialog).toBeHidden()
+  menu = await openAccountMenu(page, DEMO_BUTTON)
+  await expect(menu.getByRole('menuitemradio', { name: new RegExp(name) })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  const accounts = (await (await request.get('/api/v1/accounts')).json()) as AccountsResponse
+  expect(accounts.accounts.some((a) => a.name === name)).toBe(false)
+})

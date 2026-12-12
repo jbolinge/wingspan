@@ -61,6 +61,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("select_account", r#"{"request": {"id": "nope"}}"#),
     ("create_account", r#"{"request": {"name": "!!!"}}"#),
     ("update_account", r#"{"request": {"id": "nope"}}"#),
+    ("delete_account", r#"{"request": {"id": "nope"}}"#),
     (
         "commit_model",
         r#"{"request": {"legs": [], "trade_ids": [], "new_trade_name": null, "dry_run": true}}"#,
@@ -1556,4 +1557,27 @@ fn a_model_account_is_created_listed_and_its_file_admitted() {
     )
     .expect_err("nothing to commit");
     assert_eq!(refused["status"], 422, "{refused}");
+
+    // Deleted through the real command surface: the active account, so the
+    // book falls back like Clear and the file is gone.
+    let deleted = invoke(
+        &window,
+        "delete_account",
+        json(r#"{"request": {"id": "paper-trades"}}"#),
+    )
+    .expect("the account is deleted");
+    assert_eq!(deleted["deleted"]["id"], "paper-trades", "{deleted}");
+    assert_eq!(deleted["deleted"]["name"], "Paper Trades", "{deleted}");
+    assert_eq!(deleted["trade_source"]["kind"], "empty", "{deleted}");
+    assert!(deleted["trade_source"]["account"].is_null(), "{deleted}");
+    assert!(!file.exists(), "the account file is gone");
+    let listed = invoke(&window, "accounts", json("{}")).expect("the list");
+    assert_eq!(listed["accounts"], serde_json::json!([]), "{listed}");
+    let again = invoke(
+        &window,
+        "delete_account",
+        json(r#"{"request": {"id": "paper-trades"}}"#),
+    )
+    .expect_err("already gone");
+    assert_eq!(again["status"], 404, "{again}");
 }

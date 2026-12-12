@@ -138,7 +138,22 @@ export interface Trade {
   staleness_partial: boolean
   warnings: Warning[]
   legs: Leg[]
+  /** Additive since 0.6.1: held contracts that expired before the valuation
+   *  date — no longer in `legs`, valued at their settlement. Close models
+   *  their close on a model account (Commit then records it). */
+  expired_legs: ExpiredLeg[]
   quarantined: QuarantinedOrder[]
+}
+
+/** A held contract past its expiry that no Closed row records yet. */
+export interface ExpiredLeg {
+  contract: OptionContract
+  qty: number
+  /** null for legs contributed by an unmatched order. */
+  avg_cost: number | null
+  /** Per contract: what the book values it at (the settlement ladder); null
+   *  when there is no evidence at all, which the book counts as 0. */
+  settlement: number | null
 }
 
 export interface PortfolioStats {
@@ -593,7 +608,8 @@ export type AccountKind = 'live' | 'model' | 'import'
 export interface AccountFees {
   /** SPX/SPXW; the built-in default is 1.26. */
   fee_per_contract: number
-  /** XSP; the built-in default is 0.70. */
+  /** XSP; the built-in default is 1.26, the same as SPX's (0.70 before
+   *  0.6.1 — an account created then keeps what it stored). */
   fee_per_contract_xsp: number
 }
 
@@ -672,6 +688,21 @@ export interface UpdateAccountRequest {
   fee_per_contract_xsp?: number
 }
 
+/** `delete_account` — `DELETE /api/v1/accounts/{id}`. Model accounts only:
+ *  a `live` or `import` id is refused exactly as `update_account` refuses
+ *  it. Removes the account's CSV, its `.bak` and its registry entry. */
+export interface DeleteAccountRequest {
+  id: string
+}
+
+export interface DeleteAccountResponse {
+  deleted: { id: string; name: string }
+  /** `trade_source` after the delete. Deleting the active account is a
+   *  Clear: the book falls back to config, the demo book or nothing — never
+   *  to another account. */
+  trade_source: TradeSourceResponse
+}
+
 /* ---------- Commit (additive since 0.6.0) ---------- */
 
 /** One leg to commit: a model leg plus, optionally, the fill price. */
@@ -681,7 +712,8 @@ export interface CommitLeg {
   qty: number
   /** Per contract, in the contract's own dollars; ≥ 0, ≤ 100000, at most 4
    *  decimals. Absent or null = the current mark (refused with
-   *  `commit-unpriced` when the snapshot does not quote the contract). */
+   *  `commit-unpriced` when the snapshot does not quote the contract) — or,
+   *  for a contract that expired before today, its settlement value. */
   price?: number | null
 }
 
@@ -697,7 +729,10 @@ export interface CommitModelRequest {
   dry_run: boolean
 }
 
-export type CommitPriceSource = 'given' | 'mark'
+/** `settlement` (since 0.6.1): an expired contract's leg with no price
+ *  given, booked at the value the book settles it at. Such a leg may only
+ *  close, carries no fee and is dated its expiry. */
+export type CommitPriceSource = 'given' | 'mark' | 'settlement'
 
 /** A netted leg with the price it is booked at. */
 export interface CommitPricedLeg {
@@ -720,6 +755,10 @@ export interface CommitLine {
   tos_code: string
   price: number
   fees: number
+  /** The date the row is written with (additive since 0.6.1): the
+   *  response's `date`, or the contract's expiry for the close of an expired
+   *  one. */
+  date: IsoDate
 }
 
 /** Where the opening rows go; `new: true` for a trade the commit creates

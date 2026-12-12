@@ -86,7 +86,7 @@ async fn a_new_account_is_selected_and_is_an_empty_clean_book() {
     assert_eq!(body["account"]["active"], true);
     assert_eq!(body["account"]["writable"], true);
     assert_eq!(body["account"]["fees"]["fee_per_contract"], 1.26);
-    assert_eq!(body["account"]["fees"]["fee_per_contract_xsp"], 0.7);
+    assert_eq!(body["account"]["fees"]["fee_per_contract_xsp"], 1.26);
     assert_eq!(body["trade_source"]["kind"], "csv");
     assert_eq!(body["trade_source"]["open_trades"], 0);
     assert_eq!(body["trade_source"]["closed_trades"], 0);
@@ -836,4 +836,27 @@ async fn a_config_csv_path_naming_a_model_file_is_a_read_only_import_until_selec
     service::commit_model(&state, preview())
         .await
         .expect("a model account chosen as the source can commit");
+}
+
+#[tokio::test]
+async fn the_xsp_fee_defaults_to_the_spx_default_not_to_a_given_spx_fee() {
+    // Since 0.6.1 both built-in defaults are $1.26; an omitted XSP fee stays
+    // that default even when the request gives its own SPX fee.
+    let state_dir = demo::scratch_dir();
+    let state = bare(&state_dir).await;
+    let defaults = wire(&service::accounts(&state))["default_fees"].clone();
+    assert_eq!(
+        defaults,
+        json!({ "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26 })
+    );
+    let created = wire(
+        &service::create_account(
+            &state,
+            create_request(json!({ "name": "Cheap", "fee_per_contract": 0.5 })),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(created["account"]["fees"]["fee_per_contract"], 0.5);
+    assert_eq!(created["account"]["fees"]["fee_per_contract_xsp"], 1.26);
 }

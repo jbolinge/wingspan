@@ -29,6 +29,7 @@
 
 import { bsmGreeks, bsmPrice, intrinsic, normCdf, ZERO_GREEKS } from '../lib/bsm'
 import { addDays, daysBetween, formatExpiry, yearFraction } from '../lib/dates'
+import { BUILTIN_FEES } from '../lib/accountFees'
 import { DROPPED_DATE_WARNING } from '../lib/lines'
 import type {
   Account,
@@ -40,6 +41,7 @@ import type {
   CommitPriceSource,
   CommitTrade,
   CreateAccountResponse,
+  DeleteAccountResponse,
   TradeSourceAccount,
   ChainExpirationsResponse,
   ChainExpiry,
@@ -608,6 +610,8 @@ function buildTrade(spec: TradeSpec, today: IsoDate, asOf: string): Trade {
     staleness_partial: false,
     warnings: spec.warnings ?? [],
     legs,
+    // The mock book holds nothing past its expiry: every leg is live.
+    expired_legs: [],
     quarantined: spec.quarantined ?? [],
   }
 }
@@ -1968,7 +1972,7 @@ function mockModelOrders(req: ModelOrdersRequest): ModelOrdersResponse {
  * any model account's book: a mock limitation, not a contract fact.
  * ------------------------------------------------------------------ */
 
-const MOCK_DEFAULT_FEES: AccountFees = { fee_per_contract: 1.26, fee_per_contract_xsp: 0.7 }
+const MOCK_DEFAULT_FEES: AccountFees = { ...BUILTIN_FEES }
 const MAX_ACCOUNTS = 64
 
 interface MockCommitRow {
@@ -2202,6 +2206,50 @@ function updateAccount(req: Record<string, unknown>): Account {
   return accountRow(found)
 }
 
+/**
+ * `DELETE /accounts/{id}` — removes a model account. Refused exactly as
+ * `updateAccount` refuses a non-model or unknown id. The account leaves the
+ * registry and the recent list; if it was the active one the book falls
+ * back as Clear's does (to the demo book, in the mock) — never to another
+ * account — but it is not pushed onto `recent`: there is nothing left to
+ * go back to.
+ */
+function deleteAccount(id: string): DeleteAccountResponse {
+  const found = mockModels.find((m) => m.id === id)
+  if (!found) {
+    if (accountsResponse().accounts.some((a) => a.id === id)) {
+      throw new MockProblem(422, 'Unprocessable Entity', 'only a model account can be deleted', 'account-read-only')
+    }
+    throw new MockProblem(404, 'Not Found', 'no such account', 'not-found')
+  }
+  const wasActive = activeModel() === found
+  mockModels.splice(mockModels.indexOf(found), 1)
+  const path = modelPath(found.id)
+  const kept = MOCK_RECENT_SOURCES.filter((r) => r.label !== path)
+  MOCK_RECENT_SOURCES.length = 0
+  MOCK_RECENT_SOURCES.push(...kept)
+  if (wasActive) mockSource = null
+  return { deleted: { id: found.id, name: found.name }, trade_source: tradeSourceResponse() }
+}
+
+/**
+ * Test seam: puts a trade straight into a model account's book — the only
+ * way a mock account can hold a contract that has already expired, since
+ * a commit refuses to open one.
+ */
+export function seedMockAccountTrade(
+  accountId: string,
+  trade: { id: string; name: string; legs: { contract: ModelContract; qty: number }[] },
+): void {
+  const account = mockModels.find((m) => m.id === accountId)
+  if (!account) throw new Error(`mock: no model account ${accountId}`)
+  account.book.push({
+    id: trade.id,
+    name: trade.name,
+    rows: trade.legs.map((leg) => ({ key: modelKey(leg.contract), contract: contractOf(leg.contract), qty: leg.qty })),
+  })
+}
+
 function invalidCommit(detail: string): MockProblem {
   return new MockProblem(422, 'Unprocessable Entity', detail, 'invalid-commit')
 }
@@ -2294,8 +2342,14 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
       settlement: v.contract.settlement,
       underlying: indexOf(v.contract.underlying),
     }
+    // An expired contract (expiry before today; one settling today is
+    // live) settles: its default price is the value the book gives it —
+    // intrinsic at the mock's spot, which is also what `legMark` answers
+    // once there is no time left.
+    const expired = v.contract.expiry < MOCK_TODAY
     const price = v.price ?? Math.round(legMark(spec, spot, MOCK_TODAY) * 100) / 100
-    return { key, v, price, source: (v.price === null ? 'mark' : 'given') as CommitPriceSource }
+    const source: CommitPriceSource = v.price !== null ? 'given' : expired ? 'settlement' : 'mark'
+    return { key, v, price, source, expired }
   })
 
   const lines: CommitLine[] = []
@@ -2304,9 +2358,14 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
   let rowsAdded = 0
   const opens: { key: string; contract: OptionContract; qty: number; price: number }[] = []
   const closes: { trade: MockBookTrade; row: MockCommitRow; k: number }[] = []
-  for (const { key, v, price } of priced) {
+  for (const { key, v, price, expired } of priced) {
     const c = contractOf(v.contract)
-    const fee = v.contract.underlying === 'XSP' ? account.fees.fee_per_contract_xsp : account.fees.fee_per_contract
+    // An expiration is not a trade: no fee.
+    const fee = expired
+      ? 0
+      : v.contract.underlying === 'XSP'
+        ? account.fees.fee_per_contract_xsp
+        : account.fees.fee_per_contract
     let left = v.qty
     for (const t of existing) {
       for (const row of t.rows) {
@@ -2324,8 +2383,15 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
           tos_code: c.tos_code,
           price,
           fees: round2(Math.abs(k) * fee),
+          // An expired contract's close is dated the day it settled.
+          date: expired ? v.contract.expiry : MOCK_TODAY,
         })
       }
+    }
+    if (left !== 0 && expired) {
+      throw invalidCommit(
+        `${c.tos_code} expired on ${v.contract.expiry}: an expired contract can only close what the chosen trades hold open, and ${Math.abs(left)} of its ${Math.abs(v.qty)} would open a new position`,
+      )
     }
     if (left !== 0) {
       opens.push({ key, contract: c, qty: left, price })
@@ -2356,6 +2422,7 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
         tos_code: o.contract.tos_code,
         price: o.price,
         fees: round2(Math.abs(o.qty) * fee),
+        date: MOCK_TODAY,
       })
     }
   }
@@ -2485,6 +2552,7 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
 
   if (method === 'DELETE') {
     if (route === '/trades/source') return deleteTradeSource()
+    if (route.startsWith('/accounts/')) return deleteAccount(decodeURIComponent(route.slice('/accounts/'.length)))
     throw new MockNotFound(`mock: no DELETE route for ${route}`)
   }
 

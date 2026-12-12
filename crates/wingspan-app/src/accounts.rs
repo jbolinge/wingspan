@@ -18,7 +18,10 @@
 //! — and the list the menu shows. **No path ever comes from JS**: every path
 //! here is built from a slug Rust derived itself, and a slug read back from a
 //! hand-edited registry is validated before it is ever joined onto a path.
-//! There is no delete: a registered file is the trader's history.
+//! Deleting (since 0.6.1, `delete_account`) is for model accounts only, and
+//! only ever two `remove_file`s on paths built from the registry's own entry
+//! ([`unregister`], then [`remove_files`]) — never a directory, never a path
+//! from a request.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -41,8 +44,10 @@ pub const DIR_NAME: &str = "accounts";
 pub const REGISTRY: &str = "accounts.json";
 /// Per-contract, per-side fee for SPX/SPXW when none is given: $1.26.
 pub const DEFAULT_FEE_PER_CONTRACT: Decimal = Decimal::from_parts(126, 0, 0, false, 2);
-/// The same for XSP: $0.70.
-pub const DEFAULT_FEE_PER_CONTRACT_XSP: Decimal = Decimal::from_parts(70, 0, 0, false, 2);
+/// The same for XSP: $1.26, the SPX fee (since 0.6.1; 0.6.0 defaulted to
+/// $0.70). Its own constant all the same: a create that gives only an SPX
+/// fee still gets this, not the fee it gave.
+pub const DEFAULT_FEE_PER_CONTRACT_XSP: Decimal = Decimal::from_parts(126, 0, 0, false, 2);
 /// The most model accounts the registry holds.
 pub const MAX_ACCOUNTS: usize = 64;
 /// The longest slug.
@@ -467,6 +472,73 @@ pub fn update(
         ))
     })?;
     Ok(registry.accounts[at].clone())
+}
+
+/// Take a model account out of the registry (atomically) and hand back the
+/// entry it had. The first step of a delete: once it returns, nothing lists
+/// the account, so a crash before its files are gone leaves an orphan file,
+/// never a registry entry pointing at nothing. 404 `not-found` for an id the
+/// registry does not hold; 500 for a registry that cannot be read (it is
+/// never overwritten) or written.
+pub fn unregister(state_dir: &Path, id: &str) -> ApiResult<ModelAccount> {
+    let _guard = REGISTRY_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut registry =
+        read(state_dir).map_err(|err| internal(format!("{err}; nothing was deleted")))?;
+    let Some(at) = registry.accounts.iter().position(|a| a.id == id) else {
+        return Err(ApiError::not_found(format!("no account `{id}`")));
+    };
+    let account = registry.accounts.remove(at);
+    write(state_dir, &registry).map_err(|err| {
+        internal(format!(
+            "cannot write {}: {err}; nothing was deleted",
+            registry_path(state_dir).display()
+        ))
+    })?;
+    Ok(account)
+}
+
+/// Remove a model account's `<id>.csv` and `<id>.csv.bak` — one
+/// `remove_file` each, on paths built from the registry entry's slug, which
+/// [`read`] validated before it ever reached here (re-checked anyway: this is
+/// the one place Wingspan deletes a trade file). A file already gone is not
+/// an error.
+pub fn remove_files(state_dir: &Path, account: &ModelAccount) -> io::Result<()> {
+    if !valid_slug(&account.id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("`{}` is not an account slug", account.id),
+        ));
+    }
+    for file in [
+        file_path(state_dir, &account.id),
+        backup_path(state_dir, &account.id),
+    ] {
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(io::Error::new(
+                    err.kind(),
+                    format!("{}: {err}", file.display()),
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `path` is the account file `file` (both directly inside
+/// `<state_dir>/accounts`, same file name) — lexically, or through the
+/// canonical parent like [`is_in_accounts_dir`], so a `~`-expanded or
+/// symlinked state dir still matches.
+#[must_use]
+pub fn same_account_file(state_dir: &Path, path: &Path, file: &Path) -> bool {
+    path == file
+        || (path.file_name() == file.file_name()
+            && is_in_accounts_dir(state_dir, path)
+            && is_in_accounts_dir(state_dir, file))
 }
 
 // ------------------------------------------------------------------- list

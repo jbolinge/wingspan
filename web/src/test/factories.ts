@@ -1,6 +1,6 @@
 /** Minimal builders for API shapes, so tests state only what they care about. */
 
-import type { Greeks, Leg, OptionContract, Trade } from '../api/types'
+import type { ExpiredLeg, Greeks, Leg, OptionContract, Trade } from '../api/types'
 
 export function makeGreeks(partial: Partial<Greeks> = {}): Greeks {
   return { delta: 0, gamma: 0, theta: 0, vega: 0, ...partial }
@@ -38,6 +38,17 @@ export function makeLeg(partial: Partial<Leg> = {}): Leg {
   }
 }
 
+/** A held contract past its expiry, as `Trade.expired_legs` lists it. */
+export function makeExpiredLeg(partial: Partial<ExpiredLeg> = {}): ExpiredLeg {
+  return {
+    contract: makeContract(partial.contract),
+    qty: 1,
+    avg_cost: 22.1,
+    settlement: 0,
+    ...partial,
+  }
+}
+
 export function makeTrade(partial: Partial<Trade> = {}): Trade {
   return {
     // A made-up position, unrelated to the mock book or any real one.
@@ -62,6 +73,7 @@ export function makeTrade(partial: Partial<Trade> = {}): Trade {
     staleness_partial: false,
     warnings: [],
     legs: [makeLeg()],
+    expired_legs: [],
     quarantined: [],
     ...partial,
   }

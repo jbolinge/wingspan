@@ -11,14 +11,21 @@
  * and then exactly the fills that preview showed: a leg left at the mark is
  * sent with the price the preview booked it at, so a mark that moves between
  * reading the preview and pressing Commit cannot change what is written.
+ *
+ * A leg whose contract has expired (Close on a model account models one; it
+ * is never priced anywhere else) may only close. With no price typed the
+ * server books it at its settlement — the value the book already gives it —
+ * dated its expiry and with no fee; the preview says which price that is,
+ * the field shows it labelled as the settlement, and Commit pins it exactly
+ * as it pins a mark.
  */
 
 import { useEffect, useId, useMemo, useState } from 'react'
 import { errorDetail } from '../../api/client'
-import { useCommitModel, useCommitPreview, useTrades } from '../../api/queries'
+import { useCommitModel, useCommitPreview, useTrades, useValuationDate } from '../../api/queries'
 import type { CommitModelRequest, CommitModelResponse } from '../../api/types'
 import { fmtMoney, fmtQuote } from '../../lib/format'
-import { contractKey, fmtContract, fmtSignedQty, toModelLegs } from '../../lib/model'
+import { contractKey, fmtContract, fmtSignedQty, isLiveModelLeg, toModelLegs } from '../../lib/model'
 import type { ModelLeg } from '../../store/appStore'
 import { Modal } from '../ui'
 
@@ -134,24 +141,35 @@ export function CommitDialog({
 
   // The price an untouched field will actually be booked at is the server's
   // mark (`value_now` to the cent), which can differ from the chain's mark the
-  // field opens on; once a preview answers, show that one.
-  const bookedMarks = useMemo(() => {
-    const byKey = new Map<string, number>()
+  // field opens on — or, for an expired contract, its settlement, which no
+  // chain quotes at all; once a preview answers, show that one.
+  const booked = useMemo(() => {
+    const byKey = new Map<string, { price: number; settlement: boolean }>()
     for (const leg of preview.data?.legs ?? []) {
-      if (leg.price_source === 'mark') byKey.set(contractKey(leg.contract), leg.price)
+      if (leg.price_source !== 'given') {
+        byKey.set(contractKey(leg.contract), { price: leg.price, settlement: leg.price_source === 'settlement' })
+      }
     }
     return byKey
   }, [preview.data])
+  // Which rows settle: the server's word once a preview has priced the row
+  // at its default; until then the same rule the ticket marks them by.
+  const valuationDate = useValuationDate()
+  const settles = (leg: ModelLeg): boolean =>
+    booked.get(contractKey(leg.contract))?.settlement ??
+    (leg.expiredClose === true || (valuationDate !== null && !isLiveModelLeg(leg, valuationDate)))
+  const anySettles = rows.some(settles)
 
   const busy = commit.isPending
   const canCommit = draft !== null && settled && plan !== undefined && !preview.isFetching && !busy
   const submit = (): void => {
     if (!canCommit || draft === null || plan === undefined) return
-    // Pin every leg the preview priced at the mark to that very price: the
-    // trader approved these fills, not whatever the mark is a moment later.
+    // Pin every leg the preview priced at the mark (or at its settlement) to
+    // that very price: the trader approved these fills, not whatever the
+    // mark — or a settlement still being estimated — is a moment later.
     const previewed = new Map<string, number>()
     for (const leg of plan.legs) {
-      if (leg.price_source === 'mark') previewed.set(contractKey(leg.contract), leg.price)
+      if (leg.price_source !== 'given') previewed.set(contractKey(leg.contract), leg.price)
     }
     const legs = draft.legs.map((dto, i) => {
       if (dto.price !== undefined && dto.price !== null) return dto
@@ -204,6 +222,9 @@ export function CommitDialog({
         <p id={descId} className="m-0 mt-1 text-[11px] text-muted">
           Writes the modeled legs to this account as if they were filled now. Opposing quantity closes
           the chosen trade first; the rest opens.
+          {anySettles
+            ? ' An expired leg can only close: it is booked at its settlement value, dated its expiry, with no fee.'
+            : ''}
         </p>
 
         <ul aria-label="Commit legs" className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
@@ -211,7 +232,9 @@ export function CommitDialog({
             const key = contractKey(leg.contract)
             const label = fmtContract(leg.contract)
             const tenth = leg.contract.underlying === 'XSP'
-            const text = typed[key] ?? markText(bookedMarks.get(key) ?? marks.get(key), tenth)
+            const settlement = settles(leg)
+            const text =
+              typed[key] ?? markText(booked.get(key)?.price ?? (settlement ? undefined : marks.get(key)), tenth)
             const invalid = typed[key] !== undefined && parsePrice(typed[key]) === null
             return (
               <li key={key} className="flex items-center gap-2">
@@ -221,12 +244,20 @@ export function CommitDialog({
                 <span className="num min-w-0 flex-1 truncate text-[11px] text-fg-strong" title={label}>
                   {label}
                 </span>
+                {settlement ? (
+                  <span
+                    className="text-[10px] whitespace-nowrap text-warn"
+                    title="Expired: booked at the value it settled at unless you type another price"
+                  >
+                    expired · settlement
+                  </span>
+                ) : null}
                 <input
-                  aria-label={`Price for ${label}`}
+                  aria-label={settlement ? `Price for ${label} (settlement value)` : `Price for ${label}`}
                   aria-invalid={invalid}
                   inputMode="decimal"
                   className="ws-input num w-24 text-right"
-                  placeholder="mark"
+                  placeholder={settlement ? 'settlement' : 'mark'}
                   disabled={busy}
                   value={text}
                   onChange={(event) => setTyped((t) => ({ ...t, [key]: event.target.value }))}

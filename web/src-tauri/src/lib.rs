@@ -55,6 +55,7 @@ pub fn register<R: tauri::Runtime>(base: tauri::Builder<R>, slot: AppSlot) -> ta
         commands::select_account,
         commands::create_account,
         commands::update_account,
+        commands::delete_account,
         commands::commit_model,
         picker::pick_csv_file,
         settings_commands::settings_read,

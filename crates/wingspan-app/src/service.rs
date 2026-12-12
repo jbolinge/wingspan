@@ -600,6 +600,26 @@ pub fn model_contract(
     underlying: &str,
     today: NaiveDate,
 ) -> ApiResult<OptionContract> {
+    contract_of(contract, underlying, today, Expired::Refuse)
+}
+
+/// Whether a contract that expired before the valuation date is acceptable.
+/// Only `commit_model` allows one, and then only to close it: every command
+/// that *prices* a model leg refuses it, because an expired leg has no
+/// surface to price it on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expired {
+    Refuse,
+    Allow,
+}
+
+/// [`model_contract`], with the expired-leg rule chosen by the caller.
+fn contract_of(
+    contract: &dto::ModelContractDto,
+    underlying: &str,
+    today: NaiveDate,
+    expired: Expired,
+) -> ApiResult<OptionContract> {
     let named = modeled_underlying(
         contract.underlying.as_deref(),
         underlying,
@@ -671,7 +691,7 @@ pub fn model_contract(
         )));
     }
 
-    if contract.expiry < today {
+    if contract.expiry < today && expired == Expired::Refuse {
         return Err(out_of_range(format!(
             "{} expired before {today}; a modeled leg must be live",
             contract.expiry
@@ -762,7 +782,7 @@ pub fn model_position(
     underlying: &str,
     legs: &[dto::ModelLegDto],
 ) -> ApiResult<(Option<Position>, Vec<PricingWarning>)> {
-    let netted = netted_model_legs(legs, underlying, today)?;
+    let netted = netted_model_legs(legs, underlying, today, Expired::Refuse)?;
     if netted.is_empty() {
         return Ok((None, Vec::new()));
     }
@@ -798,6 +818,7 @@ fn netted_model_legs(
     legs: &[dto::ModelLegDto],
     underlying: &str,
     today: NaiveDate,
+    expired: Expired,
 ) -> ApiResult<BTreeMap<OptionContract, i32>> {
     if legs.len() > MAX_MODEL_LEGS {
         return Err(out_of_range(format!(
@@ -814,7 +835,7 @@ fn netted_model_legs(
                 leg.qty
             )));
         }
-        let contract = model_contract(&leg.contract, underlying, today)?;
+        let contract = contract_of(&leg.contract, underlying, today, expired)?;
         // At most 64 × 999 either way, so the sum cannot overflow an i32.
         *netted.entry(contract).or_default() += leg.qty;
     }
@@ -856,6 +877,7 @@ pub fn model_orders(
         &request.model_legs,
         &state.underlying,
         state.valuation_date(),
+        Expired::Refuse,
     )?;
     if netted.is_empty() {
         return Ok(dto::ModelOrdersResponse {
@@ -1173,6 +1195,63 @@ pub fn update_account(
         .ok_or_else(|| ApiError::internal("the account is missing from the list"))
 }
 
+/// Delete a model account: its registry entry, its CSV and its `.bak`
+/// (`docs/IPC.md` §delete_account). Refuses exactly as [`update_account`]
+/// does for the same id — 404 `not-found` for an id `accounts` does not list,
+/// 422 `account-read-only` for a live sheet or an import (a configured CSV
+/// included) — and, with the same slug, a model account whose file is the
+/// `[trades] csv_path` (or the CLI's source) the app is configured to read:
+/// deleting it would pull the configured book out from under the app.
+///
+/// When the account is the active one the app behaves exactly as after
+/// Clear (`trades_changed` and all); otherwise the active source is left
+/// alone. Never jumps to another account.
+#[allow(clippy::needless_pass_by_value)]
+pub async fn delete_account(
+    state: &Arc<AppState>,
+    request: dto::DeleteAccountRequest,
+) -> ApiResult<dto::DeleteAccountResponse> {
+    let entries = crate::accounts::entries(state);
+    let Some(entry) = entries.iter().find(|entry| entry.id == request.id) else {
+        return Err(ApiError::not_found(format!("no account `{}`", request.id)));
+    };
+    if entry.model.is_none() {
+        return Err(crate::accounts::read_only(
+            "only a model account can be deleted: a live sheet or an imported CSV is never \
+             deleted by Wingspan",
+        ));
+    }
+    let state_dir = state.state_dir();
+    let file = crate::accounts::file_path(&state_dir, &request.id);
+    let configured = state.config.trades.resolved_csv_path();
+    let source = state.source();
+    let read_by_config = configured
+        .iter()
+        .chain(
+            source
+                .path()
+                .filter(|_| source.kind != crate::source::SourceKind::Csv)
+                .iter(),
+        )
+        .any(|path| crate::accounts::same_account_file(&state_dir, path, &file));
+    if read_by_config {
+        return Err(crate::accounts::read_only(format!(
+            "{}.csv is the trade file the configuration names ([trades] csv_path); point that \
+             elsewhere before deleting the account",
+            request.id
+        )));
+    }
+    tracing::info!(account = %request.id, "delete_account: deleting");
+    let deleted = state.delete_account(&request.id).await?;
+    Ok(dto::DeleteAccountResponse {
+        deleted: dto::DeletedAccountDto {
+            id: deleted.id,
+            name: deleted.name,
+        },
+        trade_source: trade_source(state),
+    })
+}
+
 // ----------------------------------------------------------------- commit
 
 fn invalid_commit(detail: impl Into<String>) -> ApiError {
@@ -1203,7 +1282,10 @@ pub async fn commit_model(
     })?;
     let today = state.today();
 
-    // 2. The legs: validated and netted exactly as the graph's are.
+    // 2. The legs: validated and netted exactly as the graph's are — except
+    // that a contract that expired before today is accepted here, to be
+    // closed at its settlement (the core planner refuses one that would
+    // open).
     let model_legs: Vec<dto::ModelLegDto> = request
         .legs
         .iter()
@@ -1212,10 +1294,10 @@ pub async fn commit_model(
             qty: leg.qty,
         })
         .collect();
-    let netted = netted_model_legs(&model_legs, &state.underlying, today)?;
+    let netted = netted_model_legs(&model_legs, &state.underlying, today, Expired::Allow)?;
     let mut given: BTreeMap<OptionContract, Option<f64>> = BTreeMap::new();
     for leg in &request.legs {
-        let contract = model_contract(&leg.contract, &state.underlying, today)?;
+        let contract = contract_of(&leg.contract, &state.underlying, today, Expired::Allow)?;
         if !netted.contains_key(&contract) {
             continue;
         }
@@ -1300,45 +1382,86 @@ pub async fn commit_model(
                 new_trade_name,
                 dry_run: request.dry_run,
             },
-            |missing| mark_prices(state, missing),
+            |missing| default_prices(state, missing, today),
         )
         .await?;
     Ok(commit_response(&done))
 }
 
-/// The mark each contract would be booked at: `value_now` to the cent
-/// (halves away from zero), but only for a contract the snapshot quotes with
-/// a mark — an interpolated model value is never written as a fill.
-fn mark_prices(state: &AppState, contracts: &[OptionContract]) -> ApiResult<Vec<Decimal>> {
+/// The price each leg without one is booked at, and where it came from.
+///
+/// A live contract: its **mark** — `value_now` to the cent (halves away from
+/// zero), but only for a contract the snapshot quotes with a mark — an
+/// interpolated model value is never written as a fill.
+///
+/// A contract that expired before `today`: its **settlement**, exactly the
+/// value the book itself holds the leg at ([`PricedMarket::settlement`]: a
+/// post-settlement quote, else intrinsic against the close recorded for its
+/// expiry, else against the current SPX level), to at most 4 decimals (the
+/// most a given price may carry). When no SPX level at all is known there is
+/// nothing to record and the leg is `commit-unpriced`.
+fn default_prices(
+    state: &AppState,
+    contracts: &[OptionContract],
+    today: NaiveDate,
+) -> ApiResult<Vec<(Decimal, dto::CommitPriceSource)>> {
     let priced = state.priced()?;
     let valuation = priced.valuation();
     let mut unpriced: Vec<String> = Vec::new();
-    let mut prices: Vec<Decimal> = Vec::with_capacity(contracts.len());
+    let mut unsettled: Vec<String> = Vec::new();
+    let mut prices: Vec<(Decimal, dto::CommitPriceSource)> = Vec::with_capacity(contracts.len());
     for contract in contracts {
+        if wingspan_core::commit::is_expired(contract, today) {
+            match priced.settlement(contract) {
+                Some(settled) => prices.push((
+                    settled.price.max(Decimal::ZERO).round_dp_with_strategy(
+                        4,
+                        rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                    ),
+                    dto::CommitPriceSource::Settlement,
+                )),
+                None => unsettled.push(contract.to_tos_code()),
+            }
+            continue;
+        }
         let value = valuation.value_now(contract);
         let price = Decimal::from_f64(value)
             .filter(|_| value.is_finite())
             .filter(|_| is_quoted(&priced, contract));
         match price {
             Some(price) => {
-                prices.push(price.round_dp_with_strategy(
-                    2,
-                    rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                prices.push((
+                    price.round_dp_with_strategy(
+                        2,
+                        rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                    ),
+                    dto::CommitPriceSource::Mark,
                 ));
             }
             None => unpriced.push(contract.to_tos_code()),
         }
     }
-    if unpriced.is_empty() {
+    let mut problems: Vec<String> = Vec::new();
+    if !unpriced.is_empty() {
+        problems.push(format!(
+            "no quote with a mark for {}: give each a price, or wait for the market",
+            unpriced.join(", ")
+        ));
+    }
+    if !unsettled.is_empty() {
+        problems.push(format!(
+            "no settlement value is known for {} (no SPX level has been seen): give each the \
+             price it settled at",
+            unsettled.join(", ")
+        ));
+    }
+    if problems.is_empty() {
         Ok(prices)
     } else {
         Err(ApiError::new(
             ErrorKind::Unprocessable,
             "commit-unpriced",
-            format!(
-                "no quote with a mark for {}: give each a price, or wait for the market",
-                unpriced.join(", ")
-            ),
+            problems.join("; "),
         ))
     }
 }
@@ -1361,15 +1484,11 @@ fn commit_response(done: &CommitDone) -> dto::CommitModelResponse {
         legs: done
             .priced
             .iter()
-            .map(|(leg, given)| dto::CommitPricedLegDto {
+            .map(|(leg, source)| dto::CommitPricedLegDto {
                 contract: dto::ContractDto::of(&leg.contract),
                 qty: leg.qty,
                 price: dto::money(leg.price),
-                price_source: if *given {
-                    dto::CommitPriceSource::Given
-                } else {
-                    dto::CommitPriceSource::Mark
-                },
+                price_source: *source,
             })
             .collect(),
         lines: plan
@@ -1389,6 +1508,7 @@ fn commit_response(done: &CommitDone) -> dto::CommitModelResponse {
                 tos_code: line.tos_code.clone(),
                 price: dto::money(line.price),
                 fees: dto::money(line.fees),
+                date: line.date,
             })
             .collect(),
         rows_closed: plan.rows_closed,

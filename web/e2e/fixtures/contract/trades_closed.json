@@ -13,6 +13,7 @@
       "cost": 1800.0,
       "dit": 11,
       "dte": null,
+      "expired_legs": [],
       "fees": 10.08,
       "greeks": {
         "delta": 0.0,

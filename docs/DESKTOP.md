@@ -126,8 +126,12 @@ account menu — one row per account, the active one checked, each tagged:
 Clicking a row switches to it; the live sheet stays in the menu while a
 model account is active, so switching back is one click. **New account…**
 asks for a name and the account's fees per contract per side (prefilled
-with $1.26 for SPX/SPXW and $0.70 for XSP; **Edit fees** changes them
-later), creates the empty account and switches to it.
+with $1.26 for SPX/SPXW and for XSP; **Edit fees** changes them
+later), creates the empty account and switches to it. **Delete** beside
+**Edit fees** on a model account's row removes it — its CSV and `.bak`
+included — after a confirmation that names it; it is offered for model
+accounts only, never for the live sheet or an imported CSV, and deleting
+the active account leaves the app as **Clear trades** would.
 
 On the **Model** tab, **Commit** (right of the ticket's header) books the
 modeled legs into the active model account as if they had been filled now:
@@ -138,6 +142,12 @@ close and add, the fees and the net debit or credit before anything is
 written; the previous file is kept as `<name>.csv.bak`. Commit is greyed
 out on the live account and on imported CSVs. **Clear trades** never
 deletes an account's file.
+
+An expired leg left in a model account is simply valued at its settlement
+(worthless, or in the money at its expiry's close); nothing is ever written
+for it on its own. To record that settlement in the file, select the trade,
+**Close**, then **Commit**: the expired leg is closed dated its expiry, with
+no fee, at the settlement value (editable) — it can only close, never open.
 ## 6. Clear
 
 **"Clear trades" stops Wingspan showing the trades, and deletes nothing of

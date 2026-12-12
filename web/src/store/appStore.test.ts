@@ -380,6 +380,24 @@ describe('the model slice', () => {
     expect(state().model).toBe(before)
   })
 
+  // Close on a model account models a held contract that has expired, only
+  // so Commit can book its settlement: the prune must not take it away
+  // before the trader gets there, nor may setModelLegs drop its flag.
+  it('keeps an expired close through the prune and setModelLegs', () => {
+    const lapsed = { ...contract(7800), expiry: '2026-09-18', tos_code: 'SPXW260918P7800' }
+    const plain = { ...contract(7600), expiry: '2026-09-30', tos_code: 'SPXW260930P7600' }
+    state().setModelLegs([
+      { contract: lapsed, qty: 1, expiredClose: true },
+      { contract: plain, qty: -1 },
+    ])
+    state().pruneExpiredModel('2026-10-01')
+    expect(state().model.legs).toEqual([{ contract: lapsed, qty: 1, expiredClose: true }])
+    // A quantity edited in place keeps the flag, so the next prune keeps it.
+    state().setModelQty(lapsed, 2)
+    state().pruneExpiredModel('2026-10-02')
+    expect(state().model.legs).toEqual([{ contract: lapsed, qty: 2, expiredClose: true }])
+  })
+
   it('opens one section at a time, and lets it be closed', () => {
     state().setModelExpiry('2026-10-16|SPXW')
     state().setModelExpiry('2026-11-20|SPX')
@@ -448,6 +466,18 @@ describe('persistence, version 4', () => {
     expect(of('2026-10-16|SPXW')).toBe('2026-10-16|SPXW')
     expect(of(null)).toBeNull()
     expect(of(undefined)).toBe(AUTO_EXPIRY)
+  })
+
+  it('keeps an expired close\'s flag across a restart, and only a true one', () => {
+    const merge = useAppStore.persist.getOptions().merge
+    if (!merge) throw new Error('the store has no merge')
+    const c = { ...contract(7800), expiry: '2026-09-18', tos_code: 'SPXW260918P7800' }
+    const legs = (flag: unknown) =>
+      (merge({ model: { legs: [{ contract: c, qty: 1, expiredClose: flag }] } }, useAppStore.getState()) as {
+        model: typeof DEFAULT_MODEL
+      }).model.legs
+    expect(legs(true)).toEqual([{ contract: c, qty: 1, expiredClose: true }])
+    expect(legs('yes')).toEqual([{ contract: c, qty: 1 }])
   })
 
   it('keeps a stored view, and reads anything else as the chain', () => {

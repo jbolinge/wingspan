@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ChainExpiry, ChainQuote, ChainRow, OptionChainResponse, OptionContract } from '../api/types'
 import type { ModelLeg } from '../store/appStore'
-import { makeLeg, makeTrade } from '../test/factories'
+import { makeExpiredLeg, makeLeg, makeTrade } from '../test/factories'
 import {
   MODEL_DRAG_TYPE,
   carriesModelDrag,
@@ -174,6 +174,68 @@ describe('the position the chain counts', () => {
       expect(closingLegs([strangle], ['strangle'], '2026-10-17')).toEqual([])
     })
 
+    // On a model account Commit can book an expired contract at its
+    // settlement, so Close models it — flagged, so nothing prices it. The
+    // server lists such a contract in `expired_legs`, never in `legs`.
+    const AUG_7300P = contract('SPXW', '2026-08-21', 7300, 'put')
+    const AUG_7500C = contract('SPXW', '2026-08-21', 7500, 'call')
+    const lapsed = makeTrade({
+      id: 'lapsed',
+      legs: [makeLeg({ contract: OCT_7200P, qty: -1 })],
+      expired_legs: [
+        makeExpiredLeg({ contract: AUG_7300P, qty: -2 }),
+        makeExpiredLeg({ contract: AUG_7500C, qty: 1, settlement: 12.5 }),
+      ],
+    })
+
+    it('closes the expired holdings the server lists, flagged, only when asked (a model account)', () => {
+      expect(closingLegs([lapsed], ['lapsed'], '2026-08-31')).toEqual([{ contract: OCT_7200P, qty: 1 }])
+      expect(closingLegs([lapsed], ['lapsed'], '2026-08-31', true)).toEqual([
+        { contract: OCT_7200P, qty: 1 },
+        { contract: AUG_7300P, qty: 2, expiredClose: true },
+        { contract: AUG_7500C, qty: -1, expiredClose: true },
+      ])
+      // With no date known yet they are still the server's to name.
+      expect(closingLegs([lapsed], ['lapsed'], null, true)).toHaveLength(3)
+    })
+
+    it('closes a trade that holds only expired contracts — its `legs` is empty', () => {
+      const settledOnly = makeTrade({
+        id: 'settled-only',
+        legs: [],
+        expired_legs: [makeExpiredLeg({ contract: AUG_7300P, qty: -1 })],
+      })
+      expect(closingLegs([settledOnly], ['settled-only'], '2026-08-31')).toEqual([])
+      expect(closingLegs([settledOnly], ['settled-only'], '2026-08-31', true)).toEqual([
+        { contract: AUG_7300P, qty: 1, expiredClose: true },
+      ])
+    })
+
+    it('nets expired holdings across trades like live ones', () => {
+      const other = makeTrade({
+        id: 'other',
+        legs: [],
+        expired_legs: [makeExpiredLeg({ contract: AUG_7300P, qty: 2 })],
+      })
+      expect(closingLegs([lapsed, other], ['lapsed', 'other'], '2026-08-31', true)).toEqual([
+        { contract: OCT_7200P, qty: 1 },
+        { contract: AUG_7500C, qty: -1, expiredClose: true },
+      ])
+    })
+
+    // The evening case: 20:30 New York is already tomorrow in UTC, so the
+    // UTC date says a contract settling today has expired. The server still
+    // lists it in `legs` (Commit books it like any live leg), so Close must
+    // never flag it `expiredClose`; it is simply not priceable here.
+    it('never flags a leg the server still holds live, whatever the UTC date says', () => {
+      const zeroDte = makeTrade({ id: 'zero-dte', legs: [makeLeg({ contract: OCT_7200P, qty: -1 })] })
+      const legs = closingLegs([zeroDte], ['zero-dte'], '2026-10-17', true)
+      expect(legs.some((leg) => leg.expiredClose === true)).toBe(false)
+      expect(legs).toEqual([])
+      // On its expiry day it is an ordinary closing leg.
+      expect(closingLegs([zeroDte], ['zero-dte'], '2026-10-16', true)).toEqual([{ contract: OCT_7200P, qty: 1 }])
+    })
+
     it('is said one expiration per line, in the form a fit takes', () => {
       const dec = contract('SPXW', '2026-12-18', 7500, 'put')
       expect(closingLines([
@@ -182,6 +244,9 @@ describe('the position the chain counts', () => {
         { contract: OCT_8200C, qty: 1 },
       ])).toEqual(['16 Oct 2026 · SPX: +1 7200P / +1 8200C', `18 Dec 2026 · SPXW: ${MINUS}2 7500P`])
       expect(closingLines([])).toEqual([])
+      expect(closingLines([{ contract: OCT_7200P, qty: 1, expiredClose: true }])).toEqual([
+        '16 Oct 2026 · SPX: +1 7200P (expired)',
+      ])
     })
   })
 })
@@ -408,6 +473,14 @@ describe('modelNetCost', () => {
       modelNetCost(legs, new Map<string, number | null>([['SPX261016P7200', 42.5], ['SPXW261016C7700', null]])),
     ).toBeNull()
   })
+
+  it('leaves an expired close out (it has no mark), and is null with nothing else', () => {
+    const lapsed: ModelLeg = { contract: OCT_7200P, qty: 1, expiredClose: true }
+    const marks = new Map<string, number | null>([['SPXW261016C7700', 10.25]])
+    expect(modelNetCost([lapsed, { contract: OCTW_7700C, qty: 2 }], marks)).toBe(2050)
+    expect(modelNetCost([lapsed], marks)).toBeNull()
+    expect(modelNetCost([], marks)).toBe(0)
+  })
 })
 
 describe('chainMarks and heldStrikes', () => {
@@ -471,6 +544,11 @@ describe('the server\'s valuation date and expired legs', () => {
     expect(isLiveModelLeg(leg, '2026-09-30')).toBe(true)
     expect(isLiveModelLeg(leg, '2026-10-01')).toBe(true)
     expect(isLiveModelLeg(leg, '2026-10-02')).toBe(false)
+  })
+
+  it('never counts an expired close live, whatever the date (the demo is months back)', () => {
+    const leg = { contract: contract('SPXW', '2026-10-01', 7700, 'put'), expiredClose: true as const }
+    expect(isLiveModelLeg(leg, '2026-08-31')).toBe(false)
   })
 })
 
