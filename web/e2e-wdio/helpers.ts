@@ -240,7 +240,7 @@ export async function pollUntil<T>(
 
 /** The status bar's trade-source button — present as soon as the SPA has
  *  mounted and `trade_source` has answered, market data or not. */
-const SOURCE_BUTTON = 'button[aria-label^="Trade source: "]'
+const SOURCE_BUTTON = 'button[aria-label^="Account: "]'
 
 /** What the trade-source button shows while its first query is in flight. */
 const PENDING_LABEL = '\u2026'
@@ -267,7 +267,7 @@ export async function tradeSourceLabel(): Promise<string | null> {
   return browser.execute((selector: string) => {
     const button = document.querySelector(selector)
     const label = button?.getAttribute('aria-label') ?? null
-    return label === null ? null : label.replace(/^Trade source: /, '')
+    return label === null ? null : label.replace(/^Account: /, '')
   }, SOURCE_BUTTON)
 }
 
@@ -359,16 +359,23 @@ export async function setTradeSource(path: string): Promise<void> {
 }
 
 /**
- * Clicks through the real first-run path to synthetic prices: the status
- * bar's trade-source button opens `TradeSourceDialog`, whose "Load demo
- * book" button calls `load_demo`. See the module doc comment for why every
+ * Clicks through the real path to synthetic prices: the status bar's account
+ * button opens the account menu, whose "Import sheet or CSV…" opens
+ * `TradeSourceDialog`, whose "Load demo book" button calls `load_demo`. See the module doc comment for why every
  * spec that asserts on the positions table needs this.
  */
 export async function loadDemoBook(): Promise<void> {
   await waitForApp()
-  const opener = await browser.$(SOURCE_BUTTON)
-  await opener.waitForClickable({ timeout: 20_000 })
-  await opener.click()
+  // A first run opens the import dialog by itself; otherwise it is behind
+  // the account menu's "Import sheet or CSV…".
+  if (!(await browser.$('button=Load demo book').isExisting())) {
+    const opener = await browser.$(SOURCE_BUTTON)
+    await opener.waitForClickable({ timeout: 20_000 })
+    await opener.click()
+    const importItem = await browser.$('[role="menuitem"]*=Import sheet or CSV')
+    await importItem.waitForClickable({ timeout: 20_000 })
+    await importItem.click()
+  }
 
   const demoButton = await browser.$('button=Load demo book')
   await demoButton.waitForClickable({ timeout: 20_000 })
