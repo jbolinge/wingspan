@@ -23,6 +23,16 @@ yanked = "deny"
 # Revisit when Tauri moves to GTK4 (drops the ten gtk3-rs advisories) and when
 # tauri-utils drops `urlpattern` (drops the five `unic-*` ones).
 unmaintained = "workspace"
+# chrono and chrono-tz were declared unmaintained upstream (chronotope/chrono
+# issue 1768). They are direct dependencies of every crate here, so the
+# workspace scope above does gate them, and there is no upgrade to take: the
+# way out is a port to jiff or time. Unmaintained, not vulnerable - a real
+# vulnerability in either still fails this job under its own id. Drop both
+# lines with that port.
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no upgrade, port to jiff/time pending" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained; no upgrade, port to jiff/time pending" },
+]
 
 [licenses]
 version = 2
