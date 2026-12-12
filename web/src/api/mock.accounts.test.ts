@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { MockProblem, mockRequest, resetMockTradeSource } from './mock'
+import { MockProblem, mockRequest, resetMockTradeSource, seedMockAccountTrade } from './mock'
 import type {
   AccountsResponse,
   CommitModelRequest,
   CommitModelResponse,
   CreateAccountResponse,
+  DeleteAccountResponse,
   ModelContract,
   TradeSourceResponse,
 } from './types'
@@ -60,13 +61,16 @@ describe('mock accounts', () => {
   it('lists nothing active under the demo book', () => {
     const r = accounts()
     expect(r.active_id).toBeNull()
-    expect(r.default_fees).toEqual({ fee_per_contract: 1.26, fee_per_contract_xsp: 0.7 })
+    // XSP defaults to the SPX fee since 0.6.1.
+    expect(r.default_fees).toEqual({ fee_per_contract: 1.26, fee_per_contract_xsp: 1.26 })
   })
 
   it('creates and selects a model account; trade_source names it', () => {
     const r = create('Iron Fly Lab', { fee_per_contract: 0.5 })
     expect(r.account.id).toBe('iron-fly-lab')
-    expect(r.account.fees).toEqual({ fee_per_contract: 0.5, fee_per_contract_xsp: 0.7 })
+    // An omitted XSP fee is the built-in default — it does not follow the
+    // SPX fee given beside it.
+    expect(r.account.fees).toEqual({ fee_per_contract: 0.5, fee_per_contract_xsp: 1.26 })
     expect(r.trade_source?.account).toEqual({
       id: 'iron-fly-lab',
       name: 'Iron Fly Lab',
@@ -103,6 +107,54 @@ describe('mock accounts', () => {
     put('sheet')
     const live = accounts().accounts.find((a) => a.kind === 'live')
     expect(slugOf(() => mockRequest('/accounts', json('PATCH', { id: live?.id })))).toBe('account-read-only')
+  })
+})
+
+describe('mock delete_account', () => {
+  const del = (id: string): DeleteAccountResponse =>
+    mockRequest(`/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' }) as DeleteAccountResponse
+
+  it('refuses a live, an imported or an unknown id exactly as update_account does', () => {
+    put('csv')
+    put('sheet')
+    create('Lab')
+    for (const row of accounts().accounts.filter((a) => a.kind !== 'model')) {
+      const patch = slugOf(() => mockRequest('/accounts', json('PATCH', { id: row.id })))
+      expect(patch).toBe('account-read-only')
+      expect(slugOf(() => del(row.id))).toBe(patch)
+    }
+    expect(slugOf(() => del('nope'))).toBe('not-found')
+    expect(accounts().accounts.map((a) => a.kind)).toEqual(['live', 'model', 'import'])
+  })
+
+  it('removes an inactive account and leaves the book alone', () => {
+    put('sheet')
+    create('Lab')
+    create('Other')
+    const before = mockRequest('/trades/source') as TradeSourceResponse
+    const r = del('lab')
+    expect(r.deleted).toEqual({ id: 'lab', name: 'Lab' })
+    expect(r.trade_source.account?.id).toBe(before.account?.id)
+    expect(accounts().accounts.map((a) => a.id)).not.toContain('lab')
+  })
+
+  it('deleting the active account is a Clear: no other account is switched to', () => {
+    put('sheet')
+    create('Other', { select: false })
+    create('Lab')
+    const r = del('lab')
+    expect(r.trade_source.account).toBeNull()
+    expect(r.trade_source.kind).toBe('demo')
+    expect(accounts().active_id).toBeNull()
+    expect(r.trade_source.recent.map((x) => x.label)).not.toContain('/home/trader/.local/share/com.jbolinge.wingspan/state/accounts/lab.csv')
+    expect(accounts().accounts.map((a) => a.id)).toContain('other')
+  })
+
+  it('prunes the account from the recent list', () => {
+    create('Lab')
+    mockRequest('/trades/source', { method: 'DELETE' })
+    expect((mockRequest('/trades/source') as TradeSourceResponse).recent.some((r) => r.label.endsWith('/accounts/lab.csv'))).toBe(true)
+    expect(del('lab').trade_source.recent.some((r) => r.label.endsWith('/accounts/lab.csv'))).toBe(false)
   })
 })
 
@@ -225,5 +277,91 @@ describe('mock commit_model', () => {
         dry_run: true,
       }).legs[0]?.price_source,
     ).toBe('mark')
+  })
+})
+
+describe('mock commit_model: expired contracts', () => {
+  // MOCK_TODAY is 2026-08-31 and spot 7750: an August put at 7800 settled 50
+  // in the money, one at 7000 worthless.
+  const expired = (strike: number): ModelContract => ({ ...contract(strike), expiry: '2026-08-21' })
+
+  const seed = () => {
+    create('Lab')
+    seedMockAccountTrade('lab', {
+      id: 'aug-2026-08-01',
+      name: 'Aug',
+      legs: [
+        { contract: expired(7800), qty: -1 },
+        { contract: expired(7000), qty: 2 },
+      ],
+    })
+  }
+
+  it('closes at the settlement value with no fee when no price is given', () => {
+    seed()
+    const plan = commit({
+      legs: [
+        { contract: expired(7800), qty: 1 },
+        { contract: expired(7000), qty: -2 },
+      ],
+      trade_ids: ['aug-2026-08-01'],
+      new_trade_name: null,
+      dry_run: true,
+    })
+    expect(plan.legs.map((l) => [l.contract.strike, l.price, l.price_source])).toEqual([
+      [7800, 50, 'settlement'],
+      [7000, 0, 'settlement'],
+    ])
+    expect(plan.fees).toBe(0)
+    expect(plan.lines.every((l) => l.action === 'close' && l.fees === 0)).toBe(true)
+    expect(plan.rows_added).toBe(0)
+    expect(plan.trade).toBeNull()
+  })
+
+  it('takes a given price, still with no fee', () => {
+    seed()
+    const plan = commit({
+      legs: [{ contract: expired(7800), qty: 1, price: 49.5 }],
+      trade_ids: ['aug-2026-08-01'],
+      new_trade_name: null,
+      dry_run: true,
+    })
+    expect(plan.legs[0]).toMatchObject({ price: 49.5, price_source: 'given' })
+    expect(plan.fees).toBe(0)
+  })
+
+  it('refuses any quantity that would open, naming the contract and its expiry', () => {
+    seed()
+    let detail = ''
+    try {
+      commit({
+        legs: [{ contract: expired(7800), qty: 2 }],
+        trade_ids: ['aug-2026-08-01'],
+        new_trade_name: 'More',
+        dry_run: true,
+      })
+    } catch (e) {
+      detail = (e as MockProblem).problem.detail ?? ''
+      expect((e as MockProblem).problem.type).toMatch(/invalid-commit$/)
+    }
+    expect(detail).toMatch(/SPXW260821P7800/)
+    expect(detail).toMatch(/2026-08-21/)
+  })
+
+  it('leaves a contract settling today, and live legs beside an expired one, as before', () => {
+    seed()
+    const plan = commit({
+      legs: [
+        { contract: { ...contract(7500), expiry: '2026-08-31' }, qty: 1 },
+        { contract: expired(7800), qty: 1 },
+      ],
+      trade_ids: ['aug-2026-08-01'],
+      new_trade_name: 'Today',
+      dry_run: true,
+    })
+    const today = plan.legs.find((l) => l.contract.expiry === '2026-08-31')
+    expect(today?.price_source).toBe('mark')
+    expect(plan.lines.find((l) => l.action === 'open')?.fees).toBe(1.26)
+    expect(plan.lines.find((l) => l.action === 'close')?.fees).toBe(0)
   })
 })

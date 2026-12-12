@@ -9,9 +9,9 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, call } from '../../api/client'
-import { mockRequest } from '../../api/mock'
+import { mockRequest, resetMockTradeSource } from '../../api/mock'
 import type { TradesResponse } from '../../api/types'
-import { MINUS } from '../../lib/model'
+import { MINUS, expiryKey } from '../../lib/model'
 import { AUTO_EXPIRY, useAppStore } from '../../store/appStore'
 import { renderWithClient, resetAppStore } from '../../test/utils'
 import { ModelTab } from './ModelTab'
@@ -229,6 +229,120 @@ describe('ModelTab', () => {
       await screen.findByRole('toolbar', { name: 'Expirations' })
       expect(button).toBeDisabled()
       expect(button).toHaveAttribute('title', 'Select trades on the Positions tab to model the trade that closes them')
+    })
+  })
+
+  // A trade still holding a contract that expired on 21 Aug beside a live
+  // one — in the shape the server sends it: the expired holding is not in
+  // `legs` but in `expired_legs`. Only a model account can book the
+  // expired leg's settlement, so only there does Close model it.
+  describe('Close with an expired leg', () => {
+    const AUG = '2026-08-21'
+    const withExpired = () => {
+      const base = trades[0]!
+      const [call0, put0] = base.legs
+      const lapsed = { ...call0!.contract, expiry: AUG, osi: 'SPX   260821C08200000', tos_code: 'SPX260821C8200' }
+      return [
+        {
+          ...base,
+          id: 'lapsed-2026-08-01',
+          legs: [put0!],
+          expired_legs: [{ contract: lapsed, qty: call0!.qty, avg_cost: call0!.avg_cost, settlement: 0 }],
+        },
+        ...trades.slice(1),
+      ]
+    }
+    const panel = (): Promise<HTMLElement> => screen.findByRole('region', { name: 'Trade setups' })
+    /** Every `model_legs` any pricing command was sent. */
+    const pricedExpiries = (): string[] =>
+      vi
+        .mocked(call)
+        .mock.calls.flatMap(([, args]) => {
+          const request = (args as { request?: { model_legs?: { contract: { expiry: string } }[] } } | undefined)?.request
+          return (request?.model_legs ?? []).map((leg) => leg.contract.expiry)
+        })
+
+    beforeEach(() => resetMockTradeSource())
+    afterEach(() => resetMockTradeSource())
+
+    it('leaves it out on the live (non-model) account, as before', async () => {
+      const user = userEvent.setup()
+      const book = withExpired()
+      useAppStore.getState().setSelected(['lapsed-2026-08-01'])
+      renderWithClient(<ModelTab trades={book} />)
+      const button = within(await panel()).getByRole('button', { name: 'Close' })
+      await waitFor(() => expect(button).toBeEnabled())
+      await user.click(button)
+      expect(useAppStore.getState().model.legs).toEqual([{ contract: book[0]!.legs[0]!.contract, qty: 1 }])
+    })
+
+    it('models it on a model account, flagged, shown expired, and never priced', async () => {
+      mockRequest('/accounts', { method: 'POST', body: JSON.stringify({ name: 'Lab' }) })
+      const user = userEvent.setup()
+      const book = withExpired()
+      useAppStore.getState().setSelected(['lapsed-2026-08-01'])
+      renderWithClient(<ModelTab trades={book} />)
+      const button = within(await panel()).getByRole('button', { name: 'Close' })
+      await waitFor(() => expect(button).toHaveAttribute('title', expect.stringMatching(/expired ones too/)))
+      await user.click(button)
+      expect(useAppStore.getState().model.legs).toEqual([
+        { contract: book[0]!.legs[0]!.contract, qty: 1 },
+        { contract: book[0]!.expired_legs[0]!.contract, qty: 1, expiredClose: true },
+      ])
+      expect(within(await panel()).getByRole('status')).toHaveTextContent('21 Aug 2026 · SPX: +1 8200C (expired)')
+      // The chain opens on the first leg a chain still lists.
+      expect(useAppStore.getState().model.expiry).toBe(expiryKey(book[0]!.legs[0]!.contract))
+
+      const ticket = screen.getByRole('region', { name: 'Model ticket' })
+      const lapsed = within(ticket).getByText('SPX 21 AUG 26 8200 C').closest('li') as HTMLElement
+      expect(within(lapsed).getByText('expired')).toBeInTheDocument()
+      expect(lapsed).not.toHaveTextContent('@')
+      // The live leg is priced (the ticket's greeks) — and the expired one
+      // is in no request at all.
+      await waitFor(() => expect(pricedExpiries()).toContain('2026-10-16'))
+      expect(pricedExpiries()).not.toContain(AUG)
+      expect(screen.getByRole('button', { name: 'Commit' })).toHaveAttribute('aria-disabled', 'false')
+    })
+
+    // Every leg expired: the trade is still open (no Closed rows) but its
+    // `legs` is empty — Close must still have something to model.
+    it('closes a trade whose every leg has expired, on a model account', async () => {
+      mockRequest('/accounts', { method: 'POST', body: JSON.stringify({ name: 'Lab' }) })
+      const user = userEvent.setup()
+      const lapsed = withExpired()[0]!
+      const settledOnly = { ...lapsed, id: 'settled-only-2026-08-01', legs: [] }
+      useAppStore.getState().setSelected([settledOnly.id])
+      renderWithClient(<ModelTab trades={[settledOnly, ...trades]} />)
+      const button = within(await panel()).getByRole('button', { name: 'Close' })
+      await waitFor(() => expect(button).toBeEnabled())
+      await user.click(button)
+      expect(useAppStore.getState().model.legs).toEqual([
+        { contract: lapsed.expired_legs[0]!.contract, qty: 1, expiredClose: true },
+      ])
+      expect(screen.getByRole('button', { name: 'Commit' })).toHaveAttribute('aria-disabled', 'false')
+    })
+
+    // Only Commit can use an expired close, and only on a model account:
+    // once the active account is known to be another, it leaves the ticket.
+    it('drops the expired close once the active account is not a model account', async () => {
+      const contract = withExpired()[0]!.expired_legs[0]!.contract
+      const live = trades[0]!.legs[0]!.contract
+      useAppStore.getState().setModelLegs([
+        { contract, qty: 1, expiredClose: true },
+        { contract: live, qty: 1 },
+      ])
+      renderWithClient(<ModelTab trades={trades} />)
+      await waitFor(() => expect(useAppStore.getState().model.legs).toEqual([{ contract: live, qty: 1 }]))
+    })
+
+    it('keeps the expired close on a model account', async () => {
+      mockRequest('/accounts', { method: 'POST', body: JSON.stringify({ name: 'Lab' }) })
+      const contract = withExpired()[0]!.expired_legs[0]!.contract
+      useAppStore.getState().setModelLegs([{ contract, qty: 1, expiredClose: true }])
+      renderWithClient(<ModelTab trades={trades} />)
+      await screen.findByRole('region', { name: 'Model ticket' })
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Commit' })).toHaveAttribute('aria-disabled', 'false'))
+      expect(useAppStore.getState().model.legs).toEqual([{ contract, qty: 1, expiredClose: true }])
     })
   })
 

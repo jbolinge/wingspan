@@ -451,13 +451,14 @@ yours:
       "name": "Iron fly lab",               // the display name, 1–64 chars
       "created_at": "2026-12-11T15:04:00Z",
       "fee_per_contract": "1.26",           // $ per contract per side, SPX/SPXW — a decimal string
-      "fee_per_contract_xsp": "0.70" }      // the same for XSP
+      "fee_per_contract_xsp": "1.26" }      // the same for XSP
   ]
 }
 ```
 
-The fees default to $1.26 (SPX/SPXW) and $0.70 (XSP) per contract per
-side; **New account…** prefills both and you can change them then or later
+The fees default to $1.26 per contract per side for SPX/SPXW and for XSP
+alike (since 0.6.1 — 0.6.0 defaulted XSP to $0.70; accounts created then
+keep what `accounts.json` stores); **New account…** prefills both and you can change them then or later
 (**Edit fees**), between $0 and $100 to the cent. A change applies to
 later commits only. Every path in there is built by Rust from the slug —
 none comes from the window — and a commit writes only a file the registry
@@ -472,10 +473,16 @@ Rules worth knowing:
 * **Clear never deletes an account.** Clearing a model account forgets the
   pointer and the cache like any source; `accounts/`, its files and
   `accounts.json` stay, and the account is one click away in the menu.
-* **There is no delete in the app.** To retire a model account, quit
-  Wingspan, remove its entry from `accounts.json` and its files from
-  `accounts/` yourself. A `<slug>.csv` the registry does not list is
-  ignored, never overwritten — **New account…** refuses that name.
+* **Delete account** (since 0.6.1, the account menu, after a confirmation)
+  removes a model account for good: its entry in `accounts.json` first,
+  then its `<slug>.csv` and `<slug>.csv.bak` — two single-file removals,
+  nothing else. Deleting the active account leaves the app as Clear would.
+  A live sheet, an imported CSV and `[trades] csv_path` are never deleted
+  (nor a model account whose file `csv_path` names). A `<slug>.csv` the
+  registry does not list (left by a crash mid-delete, or by hand) is
+  ignored, never overwritten — **New account…** refuses that name until it
+  is moved aside. A registered account whose file has gone still boots and
+  lists; deleting it is the remedy.
 * `[trades] cache` applies to a model account like any CSV source: the
   cache holds a copy of the active account's rows.
 * The demo book is never an account: while it is shown no account is

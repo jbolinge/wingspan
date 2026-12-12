@@ -22,6 +22,10 @@
  * disabled while nothing is selected. The risk graph
  * then draws the position with its closing legs on top (flat), the ticket's
  * Total row reads zero, and the orders block writes the closing order.
+ * On a model account a held contract that has already expired is closed
+ * too — flagged `expiredClose`, so it is drawn and ordered nowhere, but
+ * Commit books it at its settlement; elsewhere it is left out, as nothing
+ * could book it (`closingLegs`).
  */
 
 import { useQueryClient } from '@tanstack/react-query'
@@ -61,7 +65,8 @@ export interface SetupsPanelProps {
   /** The listing has loaded; until then the buttons wait. */
   ready: boolean
   /** The legs that close the selected trades' position (`closingLegs`):
-   *  what Close models. Empty — the button is disabled — when nothing is
+   *  what Close models — expired contracts included, flagged, on a model
+   *  account only. Empty — the button is disabled — when nothing is
    *  selected, or the selection holds nothing. */
   closing: readonly ModelLeg[]
   /** Whose position that is: `2 selected trades`. */
@@ -138,7 +143,9 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
   const close = (): void => {
     if (closing.length === 0) return
     setModelLegs(closing)
-    const first = closing[0]
+    // The first leg a chain still lists: an expired close has no chain to
+    // open (with only those, the chain stays where it was).
+    const first = closing.find((leg) => leg.expiredClose !== true)
     if (first) setModelExpiry(expiryKey(first.contract))
     setStatus({ state: 'closed', position, legs: closing })
   }
@@ -166,7 +173,11 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
           title={
             closing.length === 0
               ? 'Select trades on the Positions tab to model the trade that closes them'
-              : `Model the trade that closes the position (${position}): every held contract at minus its quantity`
+              : `Model the trade that closes the position (${position}): every held contract at minus its quantity${
+                  closing.some((leg) => leg.expiredClose === true)
+                    ? ' — expired ones too, which Commit books at their settlement'
+                    : ''
+                }`
           }
           disabled={!ready || busy || closing.length === 0}
           onClick={close}

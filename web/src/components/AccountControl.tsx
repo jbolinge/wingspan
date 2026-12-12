@@ -6,8 +6,9 @@
  * brokerage account, tagged "live trades"), a model account (a CSV Wingspan
  * created and owns, for modeling and tracking trades), or an imported CSV
  * (read in place, never written). Clicking the button opens a menu of the
- * accounts with the active one checked; below the list sit "New account…" and
- * "Import sheet or CSV…" (`TradeSourceDialog`, unchanged). The sheet is
+ * accounts with the active one checked — a model account's row carries
+ * "Edit fees" and "Delete" (behind a confirmation) — and below the list sit
+ * "New account…" and "Import sheet or CSV…" (`TradeSourceDialog`). The sheet is
  * fetched over HTTPS by Rust — the webview never talks to Google, and a share
  * link never reaches JS: switching back to it is `select_account` by id.
  *
@@ -24,6 +25,7 @@ import { claimFirstRunPrompt } from '../lib/firstRun'
 import { fmtAge } from '../lib/format'
 import { usePickedFile } from '../lib/pickedFile'
 import { useUiSignals } from '../lib/uiSignals'
+import { DeleteAccountDialog } from './DeleteAccountDialog'
 import { EditFeesDialog } from './EditFeesDialog'
 import { NewAccountDialog } from './NewAccountDialog'
 import { TradeSourceDialog } from './TradeSourceDialog'
@@ -103,6 +105,7 @@ function AccountMenu({
   onNew,
   onImport,
   onEditFees,
+  onDelete,
 }: {
   /** The button that opens the menu: its own click toggles it, so an
    *  outside mousedown on it must not close it first (the click would then
@@ -112,6 +115,9 @@ function AccountMenu({
   onNew: () => void
   onImport: () => void
   onEditFees: (account: Account) => void
+  /** Model rows only: a live sheet or an imported CSV is never Wingspan's
+   *  to delete. */
+  onDelete: (account: Account) => void
 }) {
   const accounts = useAccounts()
   const select = useSelectAccount()
@@ -217,6 +223,19 @@ function AccountMenu({
                 Edit fees
               </button>
             ) : null}
+            {account.kind === 'model' ? (
+              <button
+                type="button"
+                role="menuitem"
+                aria-label={`Delete ${account.name}`}
+                title="Delete this model account and its trades — asks first"
+                disabled={select.isPending}
+                className="rounded px-1.5 py-1 text-[11px] text-muted hover:bg-surface-2 hover:text-neg focus:bg-surface-2 focus:text-neg focus:outline-none disabled:opacity-60"
+                onClick={() => onDelete(account)}
+              >
+                Delete
+              </button>
+            ) : null}
           </div>
         ))
       )}
@@ -252,6 +271,7 @@ export function AccountControl() {
   const [menu, setMenu] = useState(false)
   const [newAccount, setNewAccount] = useState(false)
   const [editing, setEditing] = useState<Account | null>(null)
+  const [deleting, setDeleting] = useState<Account | null>(null)
   const [tip, setTip] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const tipId = useId()
@@ -413,11 +433,27 @@ export function AccountControl() {
             setMenu(false)
             setEditing(a)
           }}
+          onDelete={(a) => {
+            setMenu(false)
+            setDeleting(a)
+          }}
         />
       ) : null}
       {open ? <TradeSourceDialog onClose={() => setOpen(false)} /> : null}
       {newAccount ? <NewAccountDialog onClose={() => setNewAccount(false)} /> : null}
       {editing !== null ? <EditFeesDialog account={editing} onClose={() => setEditing(null)} /> : null}
+      {deleting !== null ? (
+        <DeleteAccountDialog
+          account={deleting}
+          onClose={() => {
+            setDeleting(null)
+            // The menu row that opened the dialog is gone (and on a confirm,
+            // so is its account): the button the menu hangs off is where
+            // the keyboard picks up again.
+            buttonRef.current?.focus()
+          }}
+        />
+      ) : null}
     </span>
   )
 }

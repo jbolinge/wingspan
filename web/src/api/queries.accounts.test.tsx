@@ -11,6 +11,7 @@ import {
   useCommitModel,
   useCommitPreview,
   useCreateAccount,
+  useDeleteAccount,
   useSelectAccount,
   useTradeSource,
 } from './queries'
@@ -113,5 +114,29 @@ describe('account hooks', () => {
     await waitFor(() => expect(result.current.accounts.data?.active_id).toBeNull())
     const data = await act(() => result.current.select.mutateAsync('a'))
     expect(data.account?.id).toBe('a')
+  })
+
+  it('useDeleteAccount adopts the answer like Clear: the book and the menu follow', async () => {
+    const { wrapper } = setup()
+    const { result } = renderHook(
+      () => ({
+        create: useCreateAccount(),
+        remove: useDeleteAccount(),
+        accounts: useAccounts(),
+        source: useTradeSource(),
+      }),
+      { wrapper },
+    )
+    await act(() => result.current.create.mutateAsync({ name: 'Lab' }))
+    await waitFor(() => expect(result.current.source.data?.account?.id).toBe('lab'))
+    await waitFor(() => expect(result.current.accounts.data?.active_id).toBe('lab'))
+
+    const data = await act(() => result.current.remove.mutateAsync('lab'))
+    expect(data.deleted).toEqual({ id: 'lab', name: 'Lab' })
+    // The DTO the delete answered is what the app shows — no other account.
+    await waitFor(() => expect(result.current.source.data?.account ?? null).toBeNull())
+    expect(result.current.source.data?.kind).toBe('demo')
+    await waitFor(() => expect(result.current.accounts.data?.accounts.some((a) => a.id === 'lab')).toBe(false))
+    expect(result.current.accounts.data?.active_id).toBeNull()
   })
 })

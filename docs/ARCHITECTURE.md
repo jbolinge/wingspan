@@ -166,7 +166,13 @@ adding an entry to `SETUPS`. The panel's **Close** button fits nothing:
 `closingLegs` (`lib/model.ts`) nets the selected trades' legs per contract —
 the trades the graph draws under the model, never the whole book — and
 negates them, and the panel makes those the model and opens the first
-leg's expiration; with nothing selected the button is disabled.
+live leg's expiration; with nothing selected the button is disabled. On a
+model account an expired held contract is included too — read from the
+trade's `expired_legs` (the server's New York-date split; it is no longer
+in `legs`) — flagged `expiredClose`: `isLiveModelLeg` never passes it, so
+it reaches no read request, the daily prune keeps it, and only
+`commit_model` receives it. The Model tab drops such legs once the active
+account is known not to be a model account (nothing could book them).
 
 With a model drawn over selected trades the panel sends a third `risk_graph`
 request — the drawn one with `model_legs: []` — and draws its lines as a
@@ -252,6 +258,21 @@ only a registered model account's own `<state_dir>/accounts/<slug>.csv`
   snapshot quotes it with a mark (never an interpolated value), and refuses
   with `account-read-only` unless the active source is a registered model
   account — dry runs included.
+- **Expired legs** (0.6.1): the one place a contract that expired before
+  the valuation date is accepted. The helper's expired check is a parameter
+  (`service::Expired`), `Allow` only here; `wingspan_core::commit` lets such
+  a leg only close (dated its expiry, no fee) and refuses any remainder that
+  would open; an unpriced one is booked at `PricedMarket::settlement`, the
+  value the book already holds it at. Nothing writes an expired leg unasked.
+
+**`delete_account`** (0.6.1) is the only code that deletes a trade file:
+`AppState::delete_account`, under the same two locks as Clear, takes the
+entry out of the registry first (`accounts::unregister`, atomic), then does
+Clear's body (`clear_locked`) when the account was active — or prunes
+`trade_source.json` when it was not — and only then removes `<slug>.csv` and
+`<slug>.csv.bak` (`accounts::remove_files`: two `remove_file`s on paths built
+from the validated slug). A crash between steps leaves an orphan file at
+worst, never a registry entry that breaks boot.
 
 ## Invariants
 
@@ -263,7 +284,9 @@ only a registered model account's own `<state_dir>/accounts/<slug>.csv`
   exactly the legs it was written from.
 - Every file `commit_model` writes parses back, through the Legs parser and
   assembler, to exactly the old positions plus what was committed — and it
-  is never a sheet, an imported CSV or `[trades] csv_path`.
+  is never a sheet, an imported CSV or `[trades] csv_path`. The only files
+  ever deleted are a registered model account's own CSV and `.bak`
+  (`delete_account`).
 - Warnings are data with severity + anchors, surfaced in the UI; malformed
   input never panics.
 - Per-trade attribution knowingly differs from broker/tax lots (the account

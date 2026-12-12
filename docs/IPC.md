@@ -90,6 +90,7 @@ No request body. Open trades + portfolio stats.
   "staleness_partial": false,          // additive since 0.5.1: some unexpired leg has no quote at all
   "warnings": [ Warning, ... ],
   "legs": [ Leg, ... ],
+  "expired_legs": [ ExpiredLeg, ... ], // additive since 0.6.1: held contracts that expired before the valuation date
   "quarantined": [ QuarantinedOrder, ... ]
 }
 ```
@@ -178,6 +179,25 @@ Legs sheet; with no level at all the leg is worth 0 and the warning says so.
 `what_if` agree: an expired leg reaches them as banked cash — flat across the
 price axis on every `include_realized: true` line, absent from every
 `include_realized: false` one.
+
+#### ExpiredLeg
+Additive since 0.6.1.
+```jsonc
+{
+  "contract": { ... },                 // as in Leg
+  "qty": -1,                           // the net quantity still held (no Closed row records it)
+  "avg_cost": 4.0,                     // null for unmatched-order legs
+  "settlement": 0.0                    // per contract: what the book values it at (the ladder above); null = no evidence, counted as 0
+}
+```
+Every contract the trade still holds whose expiry is **before** the
+valuation date — exactly the legs that left `legs` above, already counted in
+`value` and banked in `realized`. Listing them changes no number: it is what
+lets the SPA's Close model their close on a model account, so that Commit
+records the settlement (`commit_model`, expired contracts). `settlement` is
+an estimate when the row carries an `expired_leg_unknown_settlement` warning
+for the contract. A contract expiring *today* is still in `legs`, never
+here. Empty for most trades.
 
 #### Greeks (units published as tooltips)
 `{ "delta": -1.2, "gamma": 0.003, "theta": 55.0, "vega": -320.0 }`
@@ -846,7 +866,7 @@ Refused before anything is priced:
 
 | status | slug | when |
 |---|---|---|
-| 422 | `out-of-range` | more than 64 legs; a `qty` of 0, or past ±999; a strike ≤ 0 or > 100000; an expiry before the valuation date, or more than 20000 days after it |
+| 422 | `out-of-range` | more than 64 legs; a `qty` of 0, or past ±999; a strike ≤ 0 or > 100000; an expiry before the valuation date (only `commit_model` accepts one, and only to close it — see there), or more than 20000 days after it |
 | 400 | `bad-request` | an `underlying` other than the configured one or `XSP` ("a modeled contract must be on SPX or XSP, not FOO"); a root that is not 1–6 capital letters or digits; a known root of the other product (`SPXW` on XSP, `XSP` on SPX), or an XSP contract on any root but `XSP` ("XSPW is not an XSP root"); a `settlement` the root's own rule contradicts (`SPX` is AM, `SPXW` and `XSP` PM); a strike with more than 3 decimals (no option symbol can carry it); a `multiplier` of 0 |
 
 A fractional `qty`, an unknown `right` or `settlement`, or a missing required
@@ -863,7 +883,7 @@ an imported CSV, `[trades] csv_path`, or the demo book.
 ```jsonc
 // request
 { "request": {
-    "legs": [ { "contract": ModelContract, "qty": -1, "price": 12.35 },   // price optional / null = the current mark
+    "legs": [ { "contract": ModelContract, "qty": -1, "price": 12.35 },   // price optional / null = the current mark (an expired contract: its settlement)
               { "contract": ModelContract, "qty": 1 } ],
     "trade_ids": ["m1-2026-07-14"],   // trades the legs may close against, and/or add to; [] = none
     "new_trade_name": null,           // string | null; non-empty (after trimming) = open rows go to a NEW trade of that name
@@ -872,15 +892,15 @@ an imported CSV, `[trades] csv_path`, or the demo book.
 {
   "committed": false,                 // true only when the file was written
   "account": { "id": "iron-fly-lab", "name": "Iron fly lab" },
-  "date": "2026-12-11",               // the valuation date written as Opened / Closed
+  "date": "2026-12-11",               // the valuation date written as Opened / Closed (an expired contract's close: its expiry — see lines[].date)
   "trade": { "id": "m1-2026-07-14", "name": "M1", "new": false },   // where opening rows go; null when nothing opens
   "legs": [                           // the netted legs, with the price each is booked at
-    { "contract": Contract, "qty": -1, "price": 12.35, "price_source": "given" },   // "given" | "mark"
+    { "contract": Contract, "qty": -1, "price": 12.35, "price_source": "given" },   // "given" | "mark" | "settlement"
     { "contract": Contract, "qty": 1,  "price": 3.10,  "price_source": "mark" }
   ],
   "lines": [                          // one per row closed (fully or partly) or added, in file order
-    { "action": "close", "trade_id": "m1-2026-07-14", "side": "sell", "qty": 1, "tos_code": "SPXW261218P6500", "price": 12.35, "fees": 1.26 },
-    { "action": "open",  "trade_id": "m1-2026-07-14", "side": "buy",  "qty": 1, "tos_code": "SPXW261218P6400", "price": 3.10,  "fees": 1.26 }
+    { "action": "close", "trade_id": "m1-2026-07-14", "side": "sell", "qty": 1, "tos_code": "SPXW261218P6500", "price": 12.35, "fees": 1.26, "date": "2026-12-11" },
+    { "action": "open",  "trade_id": "m1-2026-07-14", "side": "buy",  "qty": 1, "tos_code": "SPXW261218P6400", "price": 3.10,  "fees": 1.26, "date": "2026-12-11" }
   ],
   "rows_closed": 1,                   // existing rows marked closed (a split row counts once)
   "rows_split": 0,                    // of those, partly closed: each adds one still-open remainder row
@@ -898,8 +918,8 @@ multiplier, conflicting prices or nothing to commit, then `out-of-range`
 for a price); `trade_ids` (`out-of-range` past 64, `not-found`,
 `invalid-commit` for a closed trade); `new_trade_name` (`invalid-commit`);
 prices (`no-market-data`, then `commit-unpriced`); the plan (`invalid-commit`
-for "name the new trade" or a clashing new trade id, `out-of-range` for
-size); then the read-back (`internal`).
+for "name the new trade", a clashing new trade id or an expired contract
+that would open, `out-of-range` for size); then the read-back (`internal`).
 
 `trade_id` on a line is the trade the row belongs to — a new trade's id is
 the one it will have (`Trade.id` rule: name slug + the valuation date).
@@ -907,6 +927,9 @@ the one it will have (`Trade.id` rule: name slug + the valuation date).
 `qty` is unsigned. `price` and `fees` are per line, `price` per contract in
 the contract's own dollars (an XSP leg's are XSP's). Every money field is
 rounded to the cent except `price`, which is exactly what is written.
+`date` on a line (additive since 0.6.1) is the date the row is written
+with: the response's `date` (the valuation date), or the contract's expiry
+for the close of an expired contract (below).
 
 **Which account.** The active source must be a registered model account
 (`trade_source.account.writable: true`); anything else — a live sheet, an
@@ -933,6 +956,38 @@ price and no such quote is 422 `commit-unpriced`, naming every such
 contract: an interpolated model value is never written as a fill. With no
 snapshot at all and a leg needing a mark: 503 `no-market-data`.
 
+**Expired contracts** (since 0.6.1). Nothing is ever committed for an
+expired leg on its own: left in the account it is valued at its settlement
+like in every book (`docs/DOMAIN.md`). Recording that settlement is the
+trader's explicit Close + Commit, so `commit_model` — and nothing else that
+takes model legs — accepts a contract whose expiry is **before the valuation
+date** (the book's own test; a contract expiring *today* is not expired and
+commits like any live leg: today's date, the fee, the mark or a given
+price). Such a leg:
+
+- may **only close**: its whole quantity must be absorbed by open rows of
+  that contract in the trades `trade_ids` names. Any quantity left to open —
+  more than is held, the same direction as held, or no trade named — is 422
+  `invalid-commit` naming the contract and its expiry: "SPXW261204P6500
+  expired on 2026-12-04: an expired contract can only close what the chosen
+  trades hold open, and 1 of its 3 would open a new position". A row it
+  would close that was `Opened` after the expiry is 422 `invalid-commit`
+  too (the Closed date would precede it);
+- is booked at the given `price`, else at its **settlement** — exactly the
+  value the book holds the leg at (a post-settlement quote, else intrinsic
+  against the SPX close recorded for its expiry, else against the current
+  SPX level; `docs/DOMAIN.md`), to at most 4 decimals, with `price_source:
+  "settlement"`. No SPX level known at all is 422 `commit-unpriced` ("no
+  settlement value is known for …"); no snapshot is 503 `no-market-data`;
+- carries **no fee** (an expiration is not a trade): its lines have `fees:
+  0` and the rows it closes keep their own fees;
+- is written with `Closed` = the contract's **expiry date**, not the
+  valuation date, and `Close Price` = that price (its lines' `date` says so).
+
+Unexpired legs in the same request are committed exactly as above. The
+SPA's Close finds these contracts in each selected trade's `expired_legs`
+([ExpiredLeg](#expiredleg)), since they are no longer in its `legs`.
+
 **Closing first, then opening.** For each netted contract, quantity that
 **opposes** open quantity of that contract in the trades named by
 `trade_ids` closes those open rows, oldest first (by `Opened`, then the
@@ -950,6 +1005,11 @@ of it when nothing opposes — **opens** new rows, one per contract:
 
 A commit that only closes needs no name and answers `"trade": null`.
 
+Closing several trades at once that hold the same contract in **opposite
+directions** cannot close both: the legs are netted per contract (on the
+ticket and again here), so the two closing quantities cancel and nothing is
+committed for that contract — commit such trades one at a time.
+
 `trade_ids`: at most 64, duplicates collapsed; an id that is not a trade in
 the account file is 404 `not-found`; a closed trade is 422 `invalid-commit`.
 `new_trade_name` is trimmed; it must then be 1–64 characters with no `|`,
@@ -962,7 +1022,8 @@ instead.
 **Fees** are the account's own (`accounts`): every row a commit opens
 carries `|qty| ×` the per-contract fee for its underlying
 (`fee_per_contract` for SPX/SPXW, `fee_per_contract_xsp` for XSP), and a
-close **adds** `|qty closed| ×` that fee to the row it closes.
+close **adds** `|qty closed| ×` that fee to the row it closes — except the
+close of an expired contract, which adds nothing.
 
 **Round-trip safety.** The new file content is built in memory and **parsed
 back with the same parser and assembler the book loads through** before
@@ -1155,7 +1216,8 @@ is the point. Idempotent: clearing with nothing loaded changes nothing.
 Clearing a **model account** is the same: the pointer and the cache go,
 but `<state_dir>/accounts/` — every account's CSV, its `.bak` and
 `accounts.json` — is never touched, and the account stays in `accounts`,
-one click from being selected again.
+one click from being selected again. Removing a model account for good is
+`delete_account`.
 
 ### `pick_csv_file`
 No request body. `async` — opens the native file chooser and returns
@@ -1207,7 +1269,7 @@ one click — what OptionNet Explorer calls an account. There are three kinds:
 | kind | what it is | written by Wingspan? |
 |---|---|---|
 | `live` | a Google Sheet source — an imported sheet, or a `[trades] sheet_url` default. It tracks the real brokerage account. | never |
-| `model` | a Legs CSV Wingspan **created and owns**, `<state_dir>/accounts/<slug>.csv`, listed in `<state_dir>/accounts.json`. Trades are modeled into it with `commit_model` and tracked over time with no brokerage behind them. | only by `commit_model` (and created by `create_account`) |
+| `model` | a Legs CSV Wingspan **created and owns**, `<state_dir>/accounts/<slug>.csv`, listed in `<state_dir>/accounts.json`. Trades are modeled into it with `commit_model` and tracked over time with no brokerage behind them. | only by `commit_model` (created by `create_account`, deleted by `delete_account`) |
 | `import` | a CSV the user picked (`pick_csv_file`) or `[trades] csv_path` — read in place, exactly as before 0.6.0 | never |
 
 Selecting an account is selecting a trade source: it goes through
@@ -1245,7 +1307,7 @@ No request body. Every account the menu offers. →
       "label": "accounts/iron-fly-lab.csv",
       "tab": null,
       "active": false, "writable": true,
-      "fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 0.70 },
+      "fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26 },
       "created_at": "2026-12-11T15:04:00Z" },
     { "id": "csv:7b21e04c9a10", "kind": "import",
       "name": "legs.csv",                               // the file's basename
@@ -1255,7 +1317,7 @@ No request body. Every account the menu offers. →
       "fees": null, "created_at": null }
   ],
   "active_id": "sheet:3f9a0c1b2d4e",   // null under the demo book or with nothing loaded
-  "default_fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 0.70 }   // what New account prefills
+  "default_fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26 }   // what New account prefills
 }
 ```
 The list is built from four places, de-duplicated by `id`: the active
@@ -1266,8 +1328,11 @@ whichever source is active. Order: `live` accounts first (the active one,
 then the configured default, then `recent` order), then `model` accounts
 by name (case-insensitive), then `import` accounts in `recent` order.
 Exactly one row has `active: true`, or none (`active_id: null`). `writable`
-is `true` exactly for `model`. `fees` and `created_at` are non-null exactly
-for `model`. Reading it costs no network and never fails: a registry that
+is `true` exactly for `model`, and the menu offers Delete (`delete_account`)
+exactly on the `model` rows — which the command deletes, with one rare
+exception it refuses with a sentence saying what to change (a model
+account whose file `[trades] csv_path` names; see below). `fees` and `created_at` are non-null
+exactly for `model`. Reading it costs no network and never fails: a registry that
 cannot be read lists no model accounts (and `create_account` then refuses
 rather than overwrite it — see below).
 
@@ -1286,12 +1351,17 @@ import whose file has gone, or a model account whose file has gone), 500
 // request — only `name` is required
 { "request": { "name": "Iron fly lab",
                "fee_per_contract": 1.26,       // optional; default 1.26 — SPX/SPXW, $ per contract per side
-               "fee_per_contract_xsp": 0.70,   // optional; default 0.70 — XSP
+               "fee_per_contract_xsp": 1.26,   // optional; default 1.26 — XSP (since 0.6.1; was 0.70)
                "select": true } }              // optional; default true — switch to it at once
 // response
 { "account": Account,             // its `accounts` row (`active` as it now is)
   "trade_source": TradeSource }   // what `select_account` answered; null when `select` was false
 ```
+An omitted fee is the built-in default above — an omitted
+`fee_per_contract_xsp` is 1.26 even when `fee_per_contract` is given
+(it never follows the SPX fee). Accounts created before 0.6.1 keep the
+fees `accounts.json` stores.
+
 Creates a **model account**: Rust derives the slug from `name` (lowercase;
 every run of characters that are not ASCII letters or digits becomes one
 `-`; leading/trailing `-` trimmed; at most 48 characters, cut at a `-` when
@@ -1331,8 +1401,42 @@ of Wingspan's to edit); 422 `invalid-account-name` for a name that fails
 model account's name; 422 `out-of-range` for a fee as above; 500
 `internal` for a registry that cannot be read or written.
 
-**There is no delete.** An account's file and `.bak` are the trader's
-history; 0.6.0 adds no command that removes either.
+### `delete_account`
+Additive since 0.6.1. `{ "request": { "id": "iron-fly-lab" } }` →
+```jsonc
+{ "deleted": { "id": "iron-fly-lab", "name": "Iron fly lab" },
+  "trade_source": TradeSource }   // what `trade_source` answers after the delete
+```
+Deletes a **model account** for good: its entry in `accounts.json`, its
+`<slug>.csv` and its `<slug>.csv.bak`. The SPA asks for confirmation first;
+this command is the act. Only a model account can be deleted — the refusals
+are the status and slug `update_account` answers for the same id, plus one
+`update_account` does not have (the last case of the 422 row):
+
+| status | slug | when |
+|---|---|---|
+| 404 | `not-found` | an id `accounts` does not list (the demo book has none) |
+| 422 | `account-read-only` | a `live` or `import` id — a Google Sheet, an imported CSV or a `[trades]` config source is never deleted; also a model account whose file is the one `[trades] csv_path` names (deleting it would pull the configured book away) |
+| 500 | `internal` | `accounts.json` cannot be read (it is never overwritten) or written; a file that exists but cannot be removed |
+
+**What is removed, in this order** — chosen so a crash at any step leaves
+a state boot reads without trouble: (1) the registry entry, atomically, so
+nothing lists the account any more (a file left behind by a crash is an
+orphan no account points at); (2) when it was the **active** account,
+exactly what Clear does — the pointer in `trade_source.json` forgotten, the
+trade-source cache deleted, the cached snapshot dropped, the book falling
+back to `[trades]` config, the demo book or nothing, and `trades_changed {
+"reason": "reload" }` — it never switches to another account on its own;
+otherwise the active source is untouched (no reload, no event) and only
+`trade_source.json` is pruned of any mention of the file (a `recent` entry,
+or a pointer saved while the demo book is shown); (3) the two files, one
+`remove_file` each on paths Rust builds from the registry's validated slug —
+never a path from the request, never a directory — a missing one being no
+error. A registered account whose file has gone still boots, lists and
+deletes. Nothing outside `<state_dir>` is touched.
+
+On success the SPA refreshes the account list and invalidates what depends
+on the book, as after Clear.
 
 ## Settings & diagnostics
 
@@ -1483,11 +1587,11 @@ understand the error. The slugs, beyond the per-command notes above:
 | status | slug | when |
 |---|---|---|
 | 400 | `bad-request` | a value the engine cannot use (e.g. risk-graph `points < 2`, a non-positive what-if `price`); a modeled contract on an underlying other than SPX or XSP, with a malformed root or the other product's root, a settlement its root's rule contradicts, a strike finer than 0.001, or a zero multiplier; an `option_chain` `underlying` other than SPX or XSP, or XSP on an AM root |
-| 404 | `not-found` | no such trade id (in `commit_model`: no such trade in the account file); an `option_chain` `(expiry, root)` the provider does not list; an account id `accounts` does not list |
-| 422 | `account-read-only` | `commit_model` (dry run included) when the active source is not a registered model account — a live sheet, an imported or configured CSV, the demo book, nothing; `update_account` on a `live` or `import` account |
+| 404 | `not-found` | no such trade id (in `commit_model`: no such trade in the account file); an `option_chain` `(expiry, root)` the provider does not list; an account id `accounts` does not list (`select_account`, `update_account`, `delete_account`) |
+| 422 | `account-read-only` | `commit_model` (dry run included) when the active source is not a registered model account — a live sheet, an imported or configured CSV, the demo book, nothing; `update_account` or `delete_account` on a `live` or `import` account; `delete_account` on a model account whose file `[trades] csv_path` names |
 | 422 | `invalid-account-name` | `create_account`/`update_account`: a name that is empty, too long, holds a control character, makes no slug, or is already taken; a `<slug>.csv` already in the accounts folder |
-| 422 | `invalid-commit` | `commit_model`: nothing to commit, a multiplier other than 100, two prices for one contract, a closed trade in `trade_ids`, an unusable `new_trade_name` or one whose trade id already exists, or quantity left to open with no trade to open it in ("name the new trade") |
-| 422 | `commit-unpriced` | `commit_model`: a leg with no `price` whose contract the snapshot does not quote with a mark — `detail` names every such contract |
+| 422 | `invalid-commit` | `commit_model`: nothing to commit, a multiplier other than 100, two prices for one contract, a closed trade in `trade_ids`, an unusable `new_trade_name` or one whose trade id already exists, quantity left to open with no trade to open it in ("name the new trade"), or an expired contract with quantity left to open (it may only close) |
+| 422 | `commit-unpriced` | `commit_model`: a leg with no `price` whose contract the snapshot does not quote with a mark, or an expired one with no settlement value known — `detail` names every such contract |
 | 422 | `sheet-not-shared` | the fetch was redirected to `accounts.google.com`, or answered 401/403 — the sheet is not shared with anyone-with-the-link |
 | 422 | `sheet-tab-not-found` | the fetch answered 200 with gviz's own error payload — no tab of that name in that spreadsheet |
 | 422 | `sheet-unreachable` | a network error, a timeout, a 5xx, or a response past the size limit; the previous book stays on screen |
@@ -1495,7 +1599,7 @@ understand the error. The slugs, beyond the per-command notes above:
 | 422 | `out-of-range` | `risk_graph` with `points` > 2001 or more than 32 `dates`; `what_if` with a `date` before the valuation date; `risk_graph`/`what_if` with a date more than 20000 days from today (a graph nothing could draw, and an offset chrono would overflow on) — a past `expiry:<date>` is not refused but dropped, with `stale_graph_date`; more than 64 `model_legs` or model contracts, a modeled `qty` of 0 or past ±999, a modeled strike ≤ 0 or > 100000, a modeled expiry before the valuation date or more than 20000 days out; a `commit_model` `price` below 0, above 100000 or with more than 4 decimals, more than 64 `trade_ids`, or a result past the 8 MiB Legs-file limit; an account fee below 0, above 100 or with more than 2 decimals; a 65th model account |
 | 422 | `unprocessable` | a file the native chooser returned that this computer has no path for, or more than one file; a `reveal_folder` path outside its allow-list |
 | 422 | `settings` | a settings patch that fails validation; a picked file outside what a picker allows, with no path on this computer, or more than one file |
-| 500 | `internal` | a command's own task panicked, or a filesystem operation Wingspan cannot recover from; an `accounts.json` that cannot be read; a `commit_model` whose new content would not read back as intended (nothing is written) |
+| 500 | `internal` | a command's own task panicked, or a filesystem operation Wingspan cannot recover from; an `accounts.json` that cannot be read (or, for `delete_account`, an account file that cannot be removed); a `commit_model` whose new content would not read back as intended (nothing is written) |
 | 503 | `no-market-data` | no snapshot to value against — see `trades_closed` for the exception |
 | 503 | `chain-unavailable` | no option source could list or quote the chain (statement marks and the cache cannot; a live provider failed). `detail` is every provider's sentence, joined with "; " |
 
@@ -1527,7 +1631,7 @@ Tauri events, not a stream — the SPA calls `listen()` for each.
 |---|---|---|
 | `snapshot` | the `market_snapshot` body | every successful refresh |
 | `provider` | `{ "spot_source": ..., "option_source": ..., "degraded": [...] }` | only when the *source* or degradation reasons change (so the status pill does not flicker) |
-| `trades_changed` | `{ "reason": "fetch" \| "reload" }` | `"fetch"`: a background refetch (boot's background refetch, or `[trades] poll_secs`) found a **changed digest**; `"reload"`: `reload` ran, the source changed (`select_account` and `create_account` included), or `commit_model` wrote the account file |
+| `trades_changed` | `{ "reason": "fetch" \| "reload" }` | `"fetch"`: a background refetch (boot's background refetch, or `[trades] poll_secs`) found a **changed digest**; `"reload"`: `reload` ran, the source changed (`select_account` and `create_account` included, and `delete_account` of the active account), or `commit_model` wrote the account file |
 | `heartbeat` | `{}` | every 15 s while the application is running; 45 s of silence puts the status dot out |
 | `app_ready` | none | boot, or a rebuild (a settings write, entering/leaving the demo), finished successfully |
 | `app_error` | `{ "detail": "..." }` | boot, or a rebuild, failed |
@@ -1574,6 +1678,7 @@ pickers, shell) have none.
 | `create_account` | `POST /api/v1/accounts` |
 | `update_account` | `PATCH /api/v1/accounts` (the body is the command's `request`, `id` included) |
 | `select_account` | `PUT /api/v1/accounts/active` |
+| `delete_account` | `DELETE /api/v1/accounts/{id}` (no body; the id is the one path segment — `DELETE /api/v1/accounts/active` deletes the account whose slug is `active`) |
 | `pick_csv_file`, `open_sheet`, `load_demo`, `leave_demo`, `settings_read`, `settings_update`, `pick_python`, `pick_env_file`, `pick_token_file`, `pick_tastytrade_env_file`, `probe_python`, `diagnostics`, `reveal_folder`, `open_log_folder`, `open_config_file`, `check_for_updates`, `copy_text` | *(none — desktop-only; the browser copies with `navigator.clipboard`)* |
 
 `wingspan-devserver serve --demo [--legs <csv>]` is the new invocation; the

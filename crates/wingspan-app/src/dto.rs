@@ -207,6 +207,24 @@ pub struct LegDto {
     pub quote_source: Option<String>,
 }
 
+/// Additive since 0.6.1: a holding whose contract expired before the
+/// valuation date and that no Closed row records — absent from
+/// `TradeDto::legs`, valued at its settlement in `value`/`realized`. It is
+/// listed so the SPA can model its close (Close + Commit on a model
+/// account), which is the only way such a leg is ever written to a file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExpiredLegDto {
+    pub contract: ContractDto,
+    pub qty: i32,
+    /// `None` for legs contributed by an unmatched order.
+    pub avg_cost: Option<f64>,
+    /// What the book values one contract at: the settlement ladder's price
+    /// (`docs/DOMAIN.md`), an estimate when the trade carries an
+    /// `expired_leg_unknown_settlement` warning for it. `None` when there is
+    /// no evidence at all — the book then counts it as 0.
+    pub settlement: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuarantinedOrderDto {
     pub raw: String,
@@ -243,6 +261,9 @@ pub struct TradeDto {
     pub staleness_partial: bool,
     pub warnings: Vec<WarningView>,
     pub legs: Vec<LegDto>,
+    /// Additive since 0.6.1: the held contracts that expired before the
+    /// valuation date — see [`ExpiredLegDto`]. Empty for most trades.
+    pub expired_legs: Vec<ExpiredLegDto>,
     pub quarantined: Vec<QuarantinedOrderDto>,
 }
 
@@ -505,6 +526,28 @@ pub struct UpdateAccountRequest {
     pub fee_per_contract_xsp: Option<f64>,
 }
 
+/// `delete_account`'s request (since 0.6.1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DeleteAccountRequest {
+    pub id: String,
+}
+
+/// The account `delete_account` deleted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeletedAccountDto {
+    pub id: String,
+    pub name: String,
+}
+
+/// `delete_account`'s answer: what went, and the trade source after it — an
+/// `empty` (or `[trades]` / demo) source when the active account was the one
+/// deleted, else the active source unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeleteAccountResponse {
+    pub deleted: DeletedAccountDto,
+    pub trade_source: TradeSourceDto,
+}
+
 // ------------------------------------------------------------------ commit
 
 /// One leg of `commit_model`: a modeled leg plus the price it books at.
@@ -541,12 +584,15 @@ pub struct CommitTradeDto {
     pub new: bool,
 }
 
-/// Where a leg's price came from.
+/// Where a leg's price came from: typed by the trader, the current mark of
+/// a live contract, or (since 0.6.1) the settlement value the book holds an
+/// expired contract at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CommitPriceSource {
     Given,
     Mark,
+    Settlement,
 }
 
 /// A netted leg and the price it is booked at.
@@ -568,6 +614,10 @@ pub struct CommitLineDto {
     pub tos_code: String,
     pub price: f64,
     pub fees: f64,
+    /// The date the row is written with (additive since 0.6.1): the
+    /// response's `date`, or the contract's expiry for the close of an
+    /// expired one.
+    pub date: NaiveDate,
 }
 
 /// `commit_model`'s answer, for a dry run and a real commit alike.
@@ -1412,8 +1462,30 @@ pub fn trade_dto(
         staleness_partial,
         warnings,
         legs,
+        expired_legs: expired_leg_dtos(assembled, |contract| {
+            priced.settlement(contract).and_then(|s| s.price.to_f64())
+        }),
         quarantined: quarantined_dtos(assembled),
     }
+}
+
+/// The trade's expired, unrecorded holdings, each with the settlement
+/// `settled` says the book values it at.
+fn expired_leg_dtos(
+    assembled: &AssembledTrade,
+    settled: impl Fn(&OptionContract) -> Option<f64>,
+) -> Vec<ExpiredLegDto> {
+    assembled
+        .position
+        .expired_legs
+        .iter()
+        .map(|leg| ExpiredLegDto {
+            contract: ContractDto::of(&leg.contract),
+            qty: leg.qty,
+            avg_cost: money_opt(leg.avg_cost),
+            settlement: settled(&leg.contract),
+        })
+        .collect()
 }
 
 /// A [`MarkSource`] that knows nothing — the market on a first run with no
@@ -1477,6 +1549,9 @@ pub fn banked_trade_dto(assembled: &AssembledTrade) -> TradeDto {
             .map(wingspan_core::Warning::view)
             .collect(),
         legs: Vec::new(),
+        // No market, so no settlement evidence: each is counted at 0 (and
+        // warned about), which `settlement: null` says.
+        expired_legs: expired_leg_dtos(assembled, |_| None),
         quarantined: quarantined_dtos(assembled),
     }
 }

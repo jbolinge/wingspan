@@ -196,9 +196,17 @@ export function ModelTicket({
   const showTotal = selectedIds.length > 0 && drawn.length > 0
   const total = usePortfolio(showTotal ? selectedIds : [], showTotal ? drawn : [])
   const net = modelNetCost(legs, marks)
+  // Legs no read command may carry: an expired close (Close on a model
+  // account) and anything else past the server's date. Shown, marked, and —
+  // on a model account — committed at their settlement; never priced here.
+  const expired = (leg: ModelLeg): boolean =>
+    leg.expiredClose === true || (valuationDate !== null && !isLiveModelLeg(leg, valuationDate))
+  const anyExpired = legs.some(expired)
 
   const lines: GreekLine[] = [
-    ...(include && legs.length > 0
+    // Only when something is priced: a model of expired closes alone asks
+    // for no greeks, and a row of '…' would wait for them for ever.
+    ...(include && legs.some((leg) => !expired(leg))
       ? [{ label: 'Model',
           short: 'Model',
           title: `The modeled legs alone. ${EXPOSURE}`,
@@ -291,6 +299,7 @@ export function ModelTicket({
           {legs.map((leg) => {
             const mark = marks.get(contractKey(leg.contract))
             const label = fmtContract(leg.contract)
+            const lapsed = expired(leg)
             return (
               <li key={contractKey(leg.contract)} className="group flex min-w-0 items-center gap-1 py-0.5">
                 <span
@@ -307,12 +316,25 @@ export function ModelTicket({
                 <span className="num min-w-0 truncate text-[11px] text-fg-strong" title={label}>
                   {label}
                 </span>
-                <span className="num shrink-0 text-[11px] whitespace-nowrap text-muted">
-                  @{' '}
-                  {mark === undefined || mark === null
-                    ? '—'
-                    : fmtQuote(mark, { tenth: leg.contract.underlying === 'XSP' })}
-                </span>
+                {lapsed ? (
+                  <span
+                    className="shrink-0 rounded border border-warn/50 px-1 text-[10px] leading-4 whitespace-nowrap text-warn"
+                    title={
+                      writable
+                        ? 'Expired: no chain quotes it. Commit books it at its settlement value, dated its expiry, with no fee.'
+                        : 'Expired: no chain quotes it, and only a model account can book its settlement.'
+                    }
+                  >
+                    expired
+                  </span>
+                ) : (
+                  <span className="num shrink-0 text-[11px] whitespace-nowrap text-muted">
+                    @{' '}
+                    {mark === undefined || mark === null
+                      ? '—'
+                      : fmtQuote(mark, { tenth: leg.contract.underlying === 'XSP' })}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="ml-auto shrink-0 bg-transparent px-1 text-[11px] text-faint hover:text-neg"
@@ -342,7 +364,9 @@ export function ModelTicket({
                 className={`num text-[12px] font-semibold ${
                   net === null ? 'text-muted' : net > 0 ? 'text-neg' : net < 0 ? 'text-pos' : 'text-fg'
                 }`}
-                title="Σ qty × mark × 100 at the marks on screen: a debit is paid, a credit received."
+                title={`Σ qty × mark × 100 at the marks on screen: a debit is paid, a credit received.${
+                  anyExpired ? ' Expired legs are not in it: they settle at their settlement value.' : ''
+                }`}
               >
                 {fmtNetCost(net)}
               </span>

@@ -16,6 +16,16 @@
 //! was committed. Anything else is [`CommitError::Verify`] and the caller
 //! writes nothing.
 //!
+//! **An expired contract is only ever closed.** A leg whose contract expired
+//! before `today` (the book's own test: expiry date < valuation date) is the
+//! trader recording a settlement — Close, then Commit — never a trade: its
+//! whole quantity must close open rows of the chosen trades (anything left to
+//! open is [`CommitError::Invalid`]), the closed rows are dated the contract's
+//! **expiry**, not today, and the close carries **no fee** (an expiration is
+//! not a fill). A leg settling today is not expired and commits like any
+//! live leg. Nothing is ever committed for an expired leg unasked: left in
+//! the file it is simply valued at its settlement by the book.
+//!
 //! **Untouched bytes stay untouched.** Each record is located by its byte
 //! offset and copied verbatim unless the commit closes or splits it; the
 //! text before the header (a title block, a BOM), blank lines, columns
@@ -100,7 +110,8 @@ pub struct CommitInput<'a> {
     pub trade_ids: Vec<String>,
     /// Open rows go to a new trade of this name; blank means none.
     pub new_trade_name: Option<String>,
-    /// The valuation date: `Opened` / `Closed`.
+    /// The valuation date: `Opened` / `Closed` — except that a close of an
+    /// expired contract (expiry before this date) is dated its expiry.
     pub today: NaiveDate,
     /// The commit's instant on the configured clock (naive wall time), for
     /// the `Key` event timestamp.
@@ -147,8 +158,12 @@ pub struct CommitLine {
     pub qty: u32,
     pub tos_code: String,
     pub price: Decimal,
-    /// This line's fees: `qty ×` the per-contract fee.
+    /// This line's fees: `qty ×` the per-contract fee; zero for the close of
+    /// an expired contract.
     pub fees: Decimal,
+    /// The date the line is written with: `today`, or the contract's expiry
+    /// for the close of an expired one.
+    pub date: NaiveDate,
 }
 
 /// Where the opening rows went.
@@ -310,6 +325,13 @@ fn open_positions(rows: &[LegRow], ids: &[String]) -> BTreeMap<(String, String),
     map
 }
 
+/// Whether `contract` expired before `today` — the book's own rule (a leg
+/// settling today is still live).
+#[must_use]
+pub fn is_expired(contract: &OptionContract, today: NaiveDate) -> bool {
+    contract.expiry < today
+}
+
 fn info_for(today: NaiveDate) -> LegSourceInfo {
     LegSourceInfo {
         label: String::new(),
@@ -360,6 +382,30 @@ fn verify(
     let _ = old_rows;
     let open = assembled.iter().filter(|t| t.is_open()).count();
     Ok((open, assembled.len() - open))
+}
+
+/// The fee a close adds per contract: the account's, or nothing for an
+/// expired contract — an expiration is not a trade.
+fn close_fee_per_contract(
+    fees: &CommitFees,
+    contract: &OptionContract,
+    today: NaiveDate,
+) -> Decimal {
+    if is_expired(contract, today) {
+        Decimal::ZERO
+    } else {
+        fees.for_contract(contract)
+    }
+}
+
+/// The `Closed` date a close writes: today, or the expiry of an expired
+/// contract — the day it settled, which is when its P&L was realised.
+fn close_date(contract: &OptionContract, today: NaiveDate) -> NaiveDate {
+    if is_expired(contract, today) {
+        contract.expiry
+    } else {
+        today
+    }
 }
 
 /// Plan a commit and produce the new file text.
@@ -506,10 +552,25 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             })
             .collect();
         candidates.sort_by_key(|&i| (rows[i].opened_on, rows[i].instant, i));
+        let expired = is_expired(&leg.contract, today);
         let mut remaining = leg.qty.unsigned_abs();
         for i in candidates {
             if remaining == 0 {
                 break;
+            }
+            if expired
+                && rows[i]
+                    .opened_on
+                    .is_some_and(|opened| opened > leg.contract.expiry)
+            {
+                // Its Closed date (the expiry) would come before its Opened
+                // date: a hand-edited row the book cannot make sense of.
+                return Err(CommitError::Invalid(format!(
+                    "{code} expired on {}, before the row opened on {} that it would close; fix \
+                     that row's Opened date first",
+                    leg.contract.expiry,
+                    rows[i].opened_on.unwrap_or(leg.contract.expiry)
+                )));
             }
             let held = rows[i].qty.unsigned_abs();
             let k = remaining.min(held);
@@ -518,6 +579,14 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
                 k: i32::try_from(k).unwrap_or(i32::MAX),
             });
             remaining -= k;
+        }
+        if remaining > 0 && expired {
+            return Err(CommitError::Invalid(format!(
+                "{code} expired on {}: an expired contract can only close what the chosen \
+                 trades hold open, and {remaining} of its {} would open a new position",
+                leg.contract.expiry,
+                leg.qty.unsigned_abs()
+            )));
         }
         if remaining > 0 {
             let signed = i32::try_from(remaining).unwrap_or(i32::MAX) * leg.qty.signum();
@@ -605,7 +674,8 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
                 },
                 qty: k,
                 price: price_of.get(&code).copied().unwrap_or_default(),
-                fees: Decimal::from(k) * input.fees.for_contract(&row.contract),
+                fees: Decimal::from(k) * close_fee_per_contract(&input.fees, &row.contract, today),
+                date: close_date(&row.contract, today),
                 tos_code: code,
             },
         ));
@@ -632,6 +702,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             tos_code: opening.contract.to_tos_code(),
             price: opening.price,
             fees: Decimal::from(qty) * input.fees.for_contract(&opening.contract),
+            date: today,
         });
     }
 
@@ -656,8 +727,8 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             })?;
         let (_, suffix) = split_suffix(slice);
         let held = row.qty.abs();
-        let fee = input.fees.for_contract(&row.contract);
-        let close_fee = Decimal::from(k) * fee;
+        let close_fee =
+            Decimal::from(k) * close_fee_per_contract(&input.fees, &row.contract, today);
         let price = price_of
             .get(&row.contract.to_tos_code())
             .copied()
@@ -665,7 +736,13 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
         let original: Vec<String> = records[r].iter().map(str::to_string).collect();
 
         let mut closed = original.clone();
-        set(&mut closed, need(Column::Closed), today_iso.clone());
+        set(
+            &mut closed,
+            need(Column::Closed),
+            close_date(&row.contract, today)
+                .format("%Y-%m-%d")
+                .to_string(),
+        );
         set(&mut closed, need(Column::ClosePrice), fmt_price(price));
         if let Some(i) = status_col {
             set(&mut closed, i, "Closed".to_string());
@@ -1135,6 +1212,208 @@ mod tests {
         assert_eq!(ids[1], "a-2026-12-01-2");
     }
 
+    /// Expired 2026-12-04; "today" in these tests is 2026-12-11.
+    const GONE: &str = "SPXW261204P6500";
+    const GONE2: &str = "SPXW261204P6400";
+
+    /// A trade `E` opened 2026-11-20: short 2 `GONE`, long 1 `GONE2`, long 1
+    /// live `IC2`.
+    fn expired_book() -> String {
+        format!(
+            "{CANONICAL_HEADER}\n\
+             1,E,,SELL,2,2026-11-20,8.00,,,,Open,2.52,2026-12-04,{GONE},,E 2026-11-20||2026-11-20 10:00:00\n\
+             1,E,,BUY,1,2026-11-20,3.00,,,,Open,1.26,2026-12-04,{GONE2},,E 2026-11-20||2026-11-20 10:00:00\n\
+             1,E,,BUY,1,2026-11-20,6.00,,,,Open,1.26,2026-12-18,{IC2},,E 2026-11-20||2026-11-20 10:00:00\n"
+        )
+    }
+
+    #[test]
+    fn an_expired_close_is_dated_its_expiry_and_carries_no_fee() {
+        let base = expired_book();
+        let mut i = input(&base, vec![leg(GONE, 2, dec!(0)), leg(GONE2, -1, dec!(0))]);
+        i.trade_ids = vec!["e-2026-11-20".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!((p.rows_closed, p.rows_split, p.rows_added), (2, 0, 0));
+        let rows: Vec<&str> = p.text.lines().skip(1).collect();
+        assert_eq!(
+            rows[0],
+            format!("1,E,,SELL,2,2026-11-20,8.00,2026-12-04,0.00,,Closed,2.52,2026-12-04,{GONE},,E 2026-11-20||2026-11-20 10:00:00")
+        );
+        assert!(
+            rows[1].contains(",2026-12-04,0.00,,Closed,1.26,"),
+            "{}",
+            rows[1]
+        );
+        assert!(
+            rows[2].contains(",Open,1.26,2026-12-18,"),
+            "live row untouched: {}",
+            rows[2]
+        );
+        assert_eq!(p.fees, Decimal::ZERO);
+        assert!(p
+            .lines
+            .iter()
+            .all(|l| l.fees.is_zero() && l.date == date(2026, 12, 4)));
+        assert!(p.trade.is_none());
+        // the trade still holds the live leg
+        assert_eq!((p.trades_open, p.trades_closed), (1, 0));
+    }
+
+    #[test]
+    fn an_expired_leg_that_would_open_is_refused_naming_contract_and_expiry() {
+        let base = expired_book();
+        // only 2 short to close; 3 would leave 1 to open
+        let mut i = input(&base, vec![leg(GONE, 3, dec!(1))]);
+        i.trade_ids = vec!["e-2026-11-20".into()];
+        let err = plan(&i).unwrap_err();
+        assert!(
+            matches!(&err, CommitError::Invalid(m)
+                if m.contains(GONE) && m.contains("2026-12-04") && m.contains("only close")),
+            "{err:?}"
+        );
+        // same direction as held: nothing opposes, all of it would open
+        i.legs = vec![leg(GONE, -1, dec!(1))];
+        assert!(matches!(plan(&i), Err(CommitError::Invalid(m)) if m.contains(GONE)));
+        // and with a new trade name, nothing changes: still only a close
+        i.trade_ids = Vec::new();
+        i.new_trade_name = Some("New".into());
+        i.legs = vec![leg(GONE, 1, dec!(1))];
+        assert!(
+            matches!(plan(&i), Err(CommitError::Invalid(m)) if m.contains("expired on 2026-12-04"))
+        );
+    }
+
+    #[test]
+    fn a_leg_settling_today_is_not_expired() {
+        let text = header_only();
+        // expires 2026-12-11 == today: opens like any live leg, today's fee
+        let mut i = input(&text, vec![leg("SPXW261211P6500", -1, dec!(2))]);
+        i.new_trade_name = Some("Zero".into());
+        let p = plan(&i).unwrap();
+        assert_eq!(p.fees, dec!(1.26));
+        assert!(p.text.contains(",SELL,1,2026-12-11,2.00,"));
+        assert!(!is_expired(
+            &contract("SPXW261211P6500"),
+            date(2026, 12, 11)
+        ));
+        assert!(is_expired(&contract(GONE), date(2026, 12, 11)));
+    }
+
+    #[test]
+    fn a_mixed_request_closes_the_expired_leg_at_expiry_and_the_live_one_today() {
+        let base = expired_book();
+        let mut i = input(
+            &base,
+            vec![
+                leg(GONE, 2, dec!(1.5)),
+                leg(IC2, -1, dec!(7)),
+                leg(IC, -1, dec!(12)),
+            ],
+        );
+        i.trade_ids = vec!["e-2026-11-20".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!((p.rows_closed, p.rows_added), (2, 1));
+        let rows: Vec<&str> = p.text.lines().skip(1).collect();
+        assert!(
+            rows[0].contains(",2026-12-04,1.50,,Closed,2.52,"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[2].contains(",2026-12-11,7.00,,Closed,2.52,"),
+            "{}",
+            rows[2]
+        );
+        assert!(
+            rows[3].starts_with("1,E,,SELL,1,2026-12-11,12.00,,,,Open,1.26,"),
+            "{}",
+            rows[3]
+        );
+        // fees: nothing for the expiration, 1.26 to close IC2, 1.26 to open IC
+        assert_eq!(p.fees, dec!(2.52));
+        let gone = p.lines.iter().find(|l| l.tos_code == GONE).unwrap();
+        assert_eq!(
+            (gone.date, gone.fees, gone.side),
+            (date(2026, 12, 4), Decimal::ZERO, FillSide::Buy)
+        );
+        let live = p.lines.iter().find(|l| l.tos_code == IC2).unwrap();
+        assert_eq!((live.date, live.fees), (date(2026, 12, 11), dec!(1.26)));
+    }
+
+    #[test]
+    fn a_partial_expired_close_splits_with_the_expiry_date_and_no_new_fee() {
+        let base = expired_book();
+        let mut i = input(&base, vec![leg(GONE, 1, dec!(0))]);
+        i.trade_ids = vec!["e-2026-11-20".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!((p.rows_closed, p.rows_split), (1, 1));
+        let rows: Vec<&str> = p.text.lines().skip(1).collect();
+        assert!(
+            rows[0].contains(",SELL,1,2026-11-20,8.00,2026-12-04,0.00,,Closed,1.26,"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].contains(",SELL,1,2026-11-20,8.00,,,,Open,1.26,"),
+            "{}",
+            rows[1]
+        );
+        let (parsed, _, _) = sheet::parse_csv(&p.text, RowOrigin::Csv);
+        let total: Decimal = parsed.iter().map(|r| r.fees).sum();
+        assert_eq!(
+            total,
+            dec!(2.52) + dec!(1.26) + dec!(1.26),
+            "the fee total is unchanged"
+        );
+    }
+
+    #[test]
+    fn an_expired_close_reads_back_as_a_closed_leg_with_its_realized_pnl() {
+        // Short 2 at 8.00, long 1 at 3.00, both expired; close them at the
+        // settlement the trader records (the short at 1.50, the long at 0).
+        let base = expired_book();
+        let mut i = input(
+            &base,
+            vec![leg(GONE, 2, dec!(1.5)), leg(GONE2, -1, dec!(0))],
+        );
+        i.trade_ids = vec!["e-2026-11-20".into()];
+        let p = plan(&i).unwrap();
+        let (rows, _, _) = sheet::parse_csv(&p.text, RowOrigin::Csv);
+        let today = date(2026, 12, 11);
+        let (assembled, warnings) = legs::assemble(rows, &info_for(today), today);
+        assert!(
+            warnings.iter().all(|w| w.severity() != Severity::Error),
+            "{warnings:?}"
+        );
+        let trade = &assembled[0];
+        // short: (8.00 − 1.50) × 2 × 100; long: (0 − 3.00) × 1 × 100
+        let expected = (dec!(8.00) - dec!(1.50)) * dec!(2) * dec!(100)
+            + (dec!(0) - dec!(3.00)) * dec!(1) * dec!(100);
+        assert_eq!(trade.position.realized, expected);
+        // only the live December 18 leg is still held; nothing is left
+        // expired and unsettled
+        assert!(trade.is_open());
+        let held: Vec<String> = trade
+            .position
+            .legs
+            .iter()
+            .map(|l| l.contract.to_tos_code())
+            .collect();
+        assert_eq!(held, vec![IC2.to_string()]);
+        assert!(trade.position.expired_legs.is_empty());
+    }
+
+    #[test]
+    fn an_expired_close_of_a_row_opened_after_the_expiry_is_refused() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,X,,SELL,1,2026-12-08,1.00,,,,Open,1.26,2026-12-04,{GONE},,X 2026-12-08||\n"
+        );
+        let mut i = input(&text, vec![leg(GONE, 1, dec!(0))]);
+        i.trade_ids = vec!["x-2026-12-08".into()];
+        assert!(matches!(plan(&i), Err(CommitError::Invalid(m)) if m.contains("Opened")));
+    }
+
     #[test]
     fn prices_keep_their_precision_and_two_decimal_floor() {
         assert_eq!(fmt_price(dec!(12.375)), "12.375");
@@ -1178,8 +1457,169 @@ mod properties {
         m
     }
 
+    /// Expired (2026-12-04) SPXW and XSP contracts beside a live one; today
+    /// is 2026-12-11. Every row of a contract opens at one price, so the
+    /// realized P&L a close adds is known whatever lots it matches.
+    const MIXED: [(&str, &str); 3] = [
+        ("SPXW261204P6500", "5.00"),
+        ("XSP261204P650", "0.50"),
+        ("SPXW261218P6400", "3.00"),
+    ];
+
+    fn mixed_today() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, 11).unwrap()
+    }
+
+    /// `(trade 0|1, contract, |qty|)` rows; each (trade, contract) has one
+    /// direction, `long[trade][contract]`, so a trade never nets a contract
+    /// against itself.
+    fn mixed_file(rows: &[(usize, usize, u32)], long: [[bool; 3]; 2]) -> String {
+        use std::fmt::Write as _;
+        let mut text = format!("{CANONICAL_HEADER}\n");
+        for (t, c, q) in rows {
+            let name = ["A", "B"][*t];
+            let side = if long[*t][*c] { "BUY" } else { "SELL" };
+            let (code, price) = MIXED[*c];
+            let fees = Decimal::from(*q) * dec!(1.26);
+            let expiry = OptionContract::from_tos_code_any(code, 100).unwrap().expiry;
+            let _ = writeln!(
+                text,
+                "{},{name},,{side},{q},2026-11-20,{price},,,,Open,{fees},{expiry},{code},,{name} 2026-11-20||2026-11-20 10:00:00",
+                t + 1
+            );
+        }
+        text
+    }
+
+    fn realized(text: &str) -> Decimal {
+        let (rows, _, _) = sheet::parse_csv(text, RowOrigin::Csv);
+        let today = mixed_today();
+        let (assembled, _) = legs::assemble(rows, &info_for(today), today);
+        assembled.iter().map(|t| t.position.realized).sum()
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Closing expired contracts, alone or beside live legs: an expired
+        /// leg either closes completely (dated its expiry, no fee) or the
+        /// whole commit is refused; the result reads back as the old
+        /// positions plus the legs, the fee total grows by the plan's fees
+        /// only, and realized P&L grows by exactly Σ (close − open) × qty ×
+        /// 100 × the closed row's sign.
+        #[test]
+        fn expired_legs_only_close_dated_their_expiry_without_a_fee(
+            rows in proptest::collection::vec((0usize..2, 0usize..3, 1u32..4), 1..8),
+            long in proptest::array::uniform2(proptest::array::uniform3(any::<bool>())),
+            legs in proptest::collection::vec((0usize..3, -6i32..=6, 0u32..1500), 1..4),
+            name_it in any::<bool>(),
+        ) {
+            let text = mixed_file(&rows, long);
+            let today = mixed_today();
+            let mut netted: BTreeMap<usize, (i32, Decimal)> = BTreeMap::new();
+            for (c, q, cents) in &legs {
+                let e = netted.entry(*c).or_insert((0, Decimal::new(i64::from(*cents), 2)));
+                e.0 += q;
+            }
+            let legs: Vec<CommitLeg> = netted
+                .iter()
+                .filter(|(_, (q, _))| *q != 0)
+                .map(|(c, (q, p))| CommitLeg {
+                    contract: OptionContract::from_tos_code_any(MIXED[*c].0, 100).unwrap(),
+                    qty: *q,
+                    price: *p,
+                })
+                .collect();
+            prop_assume!(!legs.is_empty());
+            let mut trade_ids: Vec<String> = rows
+                .iter()
+                .map(|(t, _, _)| format!("{}-2026-11-20", ["a", "b"][*t]))
+                .collect();
+            trade_ids.sort();
+            trade_ids.dedup();
+
+            // What the held rows can absorb, per contract, in the leg's
+            // opposing direction.
+            let opposing = |c: usize, qty: i32| -> u32 {
+                rows.iter()
+                    .filter(|(t, rc, _)| *rc == c && long[*t][c] == (qty < 0))
+                    .map(|(_, _, q)| *q)
+                    .sum()
+            };
+            let expired_overflow = netted.iter().any(|(c, (q, _))| {
+                *q != 0 && *c < 2 && q.unsigned_abs() > opposing(*c, *q)
+            });
+
+            let input = CommitInput {
+                text: &text,
+                legs: legs.clone(),
+                trade_ids,
+                new_trade_name: name_it.then(|| "Fresh".to_string()),
+                today,
+                instant: today.and_hms_opt(9, 0, 0).unwrap(),
+                fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70) },
+            };
+            let plan = match plan(&input) {
+                Ok(plan) => plan,
+                Err(CommitError::Invalid(why)) => {
+                    // Refused: either an expired leg would open, or a live
+                    // one has nowhere to open into.
+                    if expired_overflow {
+                        prop_assert!(why.contains("expired on 2026-12-04"), "{why}");
+                    }
+                    return Ok(());
+                }
+                Err(other) => return Err(TestCaseError::fail(other.to_string())),
+            };
+            prop_assert!(!expired_overflow, "an expired leg opened: {:?}", plan.lines);
+
+            let expiry = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+            for line in &plan.lines {
+                let gone = line.tos_code != MIXED[2].0;
+                if gone {
+                    prop_assert_eq!(line.action, LineAction::Close);
+                    prop_assert_eq!(line.date, expiry);
+                    prop_assert_eq!(line.fees, Decimal::ZERO);
+                } else {
+                    prop_assert_eq!(line.date, today);
+                    prop_assert!(line.fees > Decimal::ZERO);
+                }
+            }
+
+            let (old_rows, _, _) = sheet::parse_csv(&text, RowOrigin::Csv);
+            let (new_rows, summary, _) = sheet::parse_csv(&plan.text, RowOrigin::Csv);
+            prop_assert_eq!(summary.rows_skipped, 0);
+            let mut expected = total_by_contract(&old_rows);
+            for l in &legs {
+                *expected.entry(l.contract.to_tos_code()).or_insert(0) += i64::from(l.qty);
+            }
+            expected.retain(|_, q| *q != 0);
+            prop_assert_eq!(total_by_contract(&new_rows), expected);
+            for row in &new_rows {
+                if let Some(closed) = row.closed_on {
+                    let want = if row.contract.expiry < today { row.contract.expiry } else { today };
+                    prop_assert_eq!(closed, want);
+                }
+            }
+            let old_fees: Decimal = old_rows.iter().map(|r| r.fees).sum();
+            let new_fees: Decimal = new_rows.iter().map(|r| r.fees).sum();
+            prop_assert_eq!(new_fees, old_fees + plan.fees);
+
+            let open_price = |code: &str| -> Decimal {
+                MIXED.iter().find(|(c, _)| *c == code).unwrap().1.parse().unwrap()
+            };
+            let gained: Decimal = plan
+                .lines
+                .iter()
+                .filter(|l| l.action == LineAction::Close)
+                .map(|l| {
+                    // A sell closes a long row: + (exit − entry).
+                    let sign = if l.side == FillSide::Sell { Decimal::ONE } else { -Decimal::ONE };
+                    sign * (l.price - open_price(&l.tos_code)) * Decimal::from(l.qty) * dec!(100)
+                })
+                .sum();
+            prop_assert_eq!(realized(&plan.text), realized(&text) + gained);
+        }
 
         /// Commit after commit, every result reads back as the old positions
         /// plus the legs; rows the commit did not touch are byte-identical;

@@ -9,9 +9,9 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 
@@ -52,7 +52,13 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/accounts",
             get(accounts).post(create_account).patch(update_account),
         )
-        .route("/accounts/active", put(select_account))
+        // A model account named "Active" has the slug `active`: its DELETE
+        // lands on this static route, which therefore deletes it too.
+        .route(
+            "/accounts/active",
+            put(select_account).delete(delete_account_named_active),
+        )
+        .route("/accounts/{id}", delete(delete_account))
         .route("/reconciliation", get(reconciliation))
         .route("/warnings", get(warnings))
         .route("/config", get(config))
@@ -246,6 +252,34 @@ async fn update_account(
     Ok(Json(wingspan_app::service::update_account(
         &state, request,
     )?))
+}
+
+/// `DELETE /accounts/{id}` — delete a model account (its registry entry, CSV
+/// and `.bak`). The id is the path's one segment, so it never needs a body;
+/// it is only ever looked up, never joined onto a path.
+async fn delete_account(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<dto::DeleteAccountResponse>> {
+    Ok(Json(
+        wingspan_app::service::delete_account(&state, dto::DeleteAccountRequest { id }).await?,
+    ))
+}
+
+/// `DELETE /accounts/active` — the account whose slug is `active` (the
+/// static `PUT /accounts/active` route shadows `/accounts/{id}` for it).
+async fn delete_account_named_active(
+    State(state): State<Arc<AppState>>,
+) -> ApiResult<Json<dto::DeleteAccountResponse>> {
+    Ok(Json(
+        wingspan_app::service::delete_account(
+            &state,
+            dto::DeleteAccountRequest {
+                id: "active".to_string(),
+            },
+        )
+        .await?,
+    ))
 }
 
 /// `POST /model/commit` — write the modeled legs into the active model

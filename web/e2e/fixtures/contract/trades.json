@@ -19,6 +19,7 @@
       "cost": 11420.0,
       "dit": 7,
       "dte": 46,
+      "expired_legs": [],
       "fees": 2.52,
       "greeks": {
         "delta": -3.28363,
@@ -105,6 +106,7 @@
       "cost": 4440.0,
       "dit": 5,
       "dte": 81,
+      "expired_legs": [],
       "fees": 10.08,
       "greeks": {
         "delta": -3.123838,
@@ -247,6 +249,7 @@
       "cost": 3800.0,
       "dit": 5,
       "dte": 109,
+      "expired_legs": [],
       "fees": 12.6,
       "greeks": {
         "delta": -7.438402,

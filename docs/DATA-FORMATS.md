@@ -216,7 +216,8 @@ present. A missing one refuses the commit — the writer never adds a column.
 **Closing a row.** An open row (a row the parser read with no `Closed`
 date) closed completely keeps every cell except: `Closed` = the valuation
 date, `Close Price` = the fill price, `Status` = `Closed` (when the column
-exists), `Fees` = its old fees + `|qty| ×` the per-contract fee, and `P/L`
+exists), `Fees` = its old fees + `|qty| ×` the per-contract fee (nothing
+for an expired contract, below), and `P/L`
 emptied (when the column exists — the old figure no longer describes the
 row; `Mark` is kept). Rows close oldest first: by `Opened`, then `Key`'s
 instant, then position in the file.
@@ -233,6 +234,20 @@ becomes two records, in place, the closed one first:
 Same `#`, `Trade`, `Side`, `Opened`, `Open Price` and `Key`, so both stay
 in the trade, the cost basis is unchanged, and the trade's fee total is the
 old one plus the closing fee exactly.
+
+**Closing an expired contract** (since 0.6.1). A contract whose expiry is
+before the valuation date is written only when the trader closes it
+explicitly (Close + Commit) — never on its own, and never as an opening
+row: a commit leaving any of its quantity to open is refused. Its rows are
+closed (or split) exactly as above except that `Closed` = the contract's
+**expiry date** (the day it settled, not the valuation date), `Close Price`
+= the price given or the settlement value the book holds the leg at
+(`docs/DOMAIN.md`), and **no closing fee** is added — `Fees` keeps the
+row's own (a split's closed part takes its round(old fees × *k*/*n*) share
+plus nothing). A contract expiring on the valuation date itself is not
+expired and closes like any other. A row the expired close would hit whose
+`Opened` is after the expiry is refused rather than written with `Closed`
+before `Opened`.
 
 **`Key`.** `<name> <open date>||<YYYY-MM-DD HH:MM:SS>`: field 0 names the
 trade instance and field 2 dates the row's own event; field 1 is empty —

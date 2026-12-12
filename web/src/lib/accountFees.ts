@@ -4,6 +4,16 @@
  * re-checks, this only spares a round trip for an obvious typo).
  */
 
+import type { AccountFees } from '../api/types'
+
+/**
+ * The built-in fees, what a fresh `accounts` answers as `default_fees`: the
+ * dialogs' fallback while that list loads (or fails), and the mock's
+ * default. XSP has defaulted to the SPX fee since 0.6.1 (it was 0.70); an
+ * account keeps whatever fees it was created or edited with.
+ */
+export const BUILTIN_FEES: Readonly<AccountFees> = { fee_per_contract: 1.26, fee_per_contract_xsp: 1.26 }
+
 export type FeeParse = { ok: true; value: number } | { ok: false; error: string }
 
 export function parseFee(text: string): FeeParse {

@@ -223,6 +223,10 @@ function commandToRequest(command: string, args?: Record<string, unknown>): [str
     // The route has no `{id}` segment: the id travels in the body.
     case 'update_account':
       return ['/accounts', { method: 'PATCH', body: JSON.stringify(request) }]
+    // The id is a path segment here (a DELETE has no body); `sheet:`/`csv:`
+    // ids carry a colon, which is legal in a segment but encoded anyway.
+    case 'delete_account':
+      return [`/accounts/${encodeURIComponent(String(request.id ?? ''))}`, { method: 'DELETE' }]
     case 'commit_model':
       return ['/model/commit', post(request)]
     default:

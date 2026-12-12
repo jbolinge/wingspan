@@ -91,26 +91,44 @@ export function positionByContract(trades: readonly Trade[], ids: readonly strin
  * counted trades hold, at minus the net held quantity — a short strangle's
  * two −1 legs become +1 and +1 — in the order the legs are first met. A
  * contract that nets to zero across the trades is already flat, so it has
- * no closing leg; one that expired before `valuationDate` (the server's
- * date) cannot be priced, so it is left out too. Empty when nothing is held.
+ * no closing leg. Empty when nothing is held.
+ *
+ * A held leg the `valuationDate` rule (`isLiveModelLeg`) no longer calls
+ * live cannot be priced, so it is left out.
+ *
+ * A contract that expired before the **server's** New York date is not in
+ * `legs` at all: the server lists it in `expired_legs` (valued at its
+ * settlement). Those are closed only when `includeExpired` — which the Model
+ * tab passes on a model account, the one place an expired leg has somewhere
+ * to go: Commit books it at its settlement (nothing is ever committed for it
+ * otherwise). It is then flagged `expiredClose`, which keeps it out of every
+ * pricing request and in the store. The split is the server's own, never a
+ * date compared here: in the evening the UTC date runs a day ahead of New
+ * York's, and a contract settling today must not be flagged expired when
+ * Commit would book it like any live leg.
  */
 export function closingLegs(
   trades: readonly Trade[],
   ids: readonly string[],
   valuationDate: IsoDate | null = null,
+  includeExpired = false,
 ): ModelLeg[] {
   const wanted = new Set(ids)
   const net = new Map<string, ModelLeg>()
+  const add = (contract: OptionContract, qty: number, expiredClose: boolean): void => {
+    if (qty === 0) return
+    const key = contractKey(contract)
+    const held = net.get(key)
+    if (held) held.qty -= qty
+    else net.set(key, expiredClose ? { contract, qty: -qty, expiredClose: true } : { contract, qty: -qty })
+  }
   for (const trade of trades) {
     if (!wanted.has(trade.id)) continue
     for (const leg of trade.legs) {
-      if (leg.qty === 0) continue
       if (valuationDate !== null && !isLiveModelLeg(leg, valuationDate)) continue
-      const key = contractKey(leg.contract)
-      const held = net.get(key)
-      if (held) held.qty -= leg.qty
-      else net.set(key, { contract: leg.contract, qty: -leg.qty })
+      add(leg.contract, leg.qty, false)
     }
+    if (includeExpired) for (const leg of trade.expired_legs) add(leg.contract, leg.qty, true)
   }
   return [...net.values()].filter((leg) => leg.qty !== 0)
 }
@@ -129,7 +147,9 @@ export function closingLines(legs: readonly ModelLeg[]): string[] {
       legs: [],
     }
     section.legs.push(
-      `${fmtSignedQty(leg.qty)} ${fmtStrike(leg.contract.strike)}${leg.contract.right === 'call' ? 'C' : 'P'}`,
+      `${fmtSignedQty(leg.qty)} ${fmtStrike(leg.contract.strike)}${leg.contract.right === 'call' ? 'C' : 'P'}${
+        leg.expiredClose === true ? ' (expired)' : ''
+      }`,
     )
     sections.set(key, section)
   }
@@ -212,9 +232,16 @@ export function valuationDateOf(asOf: string | null | undefined): IsoDate | null
  * never drops a live leg: the UTC date is never behind New York's, and on the
  * evening it runs ahead, every contract dated the New York day has already
  * settled.
+ *
+ * An `expiredClose` leg is never live, whatever the date says — entering
+ * the demo book (pinned months back) must not put it into a request. It
+ * goes to `commit_model` only.
  */
-export function isLiveModelLeg(leg: Pick<ModelLeg, 'contract'>, valuationDate: IsoDate): boolean {
-  return leg.contract.expiry >= valuationDate
+export function isLiveModelLeg(
+  leg: Pick<ModelLeg, 'contract'> & { expiredClose?: true },
+  valuationDate: IsoDate,
+): boolean {
+  return leg.expiredClose !== true && leg.contract.expiry >= valuationDate
 }
 
 /** A stable string for a set of contracts — what the universe sync compares. */
@@ -346,13 +373,19 @@ export function parseModelQty(text: string): number | null {
  * The model's net premium in dollars: Σ qty × mark × multiplier, so a debit
  * (buying) is positive and a credit negative. Null while any leg has no mark
  * — a partial sum would be a number that is simply wrong.
+ *
+ * An `expiredClose` leg has no chain and no mark: it is booked at its
+ * settlement, which only Commit's preview states, so it is left out of the
+ * sum. Null when nothing else is modeled — there is nothing to price.
  */
 export function modelNetCost(
   legs: readonly ModelLeg[],
   marksByTosCode: ReadonlyMap<string, number | null>,
 ): number | null {
+  const priced = legs.filter((leg) => leg.expiredClose !== true)
+  if (priced.length === 0 && legs.length > 0) return null
   let total = 0
-  for (const leg of legs) {
+  for (const leg of priced) {
     const mark = marksByTosCode.get(contractKey(leg.contract))
     if (mark === null || mark === undefined || !Number.isFinite(mark)) return null
     total += leg.qty * mark * leg.contract.multiplier

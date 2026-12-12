@@ -133,6 +133,20 @@ describe('the browser transport', () => {
     expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe('DELETE')
   })
 
+  it('delete_account is a DELETE on /accounts/{id}, the id encoded and no body', () => {
+    setMockMode('off')
+    const fetchSpy = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => new Promise<Response>(() => {}))
+    vi.stubGlobal('fetch', fetchSpy)
+
+    void call('delete_account', { request: { id: 'iron-fly-lab' } })
+    void call('delete_account', { request: { id: 'sheet:0123456789ab' } })
+
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe('/api/v1/accounts/iron-fly-lab')
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe('DELETE')
+    expect(fetchSpy.mock.calls[0]?.[1]?.body).toBeUndefined()
+    expect(fetchSpy.mock.calls[1]?.[0]).toBe('/api/v1/accounts/sheet%3A0123456789ab')
+  })
+
   /** The browser half of the model's three new commands, and `portfolio`'s
    *  move to a POST body (always, so there is one code path). */
   it.each([

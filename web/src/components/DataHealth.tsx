@@ -57,7 +57,7 @@ const SOURCE_LABEL: Record<TradeSourceKind, string> = {
  *  zero unless no SPX level at all is known. Exported for the test that pins
  *  it. */
 export const EXPIRED_LEG_HINT =
-  'No settlement was recorded for an expired leg, so it was valued at intrinsic against the SPX level recorded for its expiry date (an estimate for an AM leg, or when the app was not running at that day’s close) or, failing that, the current SPX level — or at zero when neither is known. Record the settlement as a Closed row in the Legs sheet.'
+  'No settlement was recorded for an expired leg, so it was valued at intrinsic against the SPX level recorded for its expiry date (an estimate for an AM leg, or when the app was not running at that day’s close) or, failing that, the current SPX level — or at zero when neither is known. Record the settlement as a Closed row in the Legs sheet — on a model account, Close the trade on the Model tab, then Commit.'
 
 /** Fix hints keyed by warning code; shown inline under the message. */
 const FIX_HINTS: Record<string, string> = {

@@ -205,12 +205,23 @@ Assembly, in order:
    intrinsic against the current SPX level. The estimates
    raise `expired_leg_unknown_settlement` naming what the leg was valued
    against and asking for the settlement to be recorded as a Closed row in
-   the Legs sheet; with no level at all the leg is worth 0 and the warning
+   the Legs sheet (on a model account: Close, then Commit); with no level at all the leg is worth 0 and the warning
    says that. **Once settled, the leg's result is banked**: it is in
    `realized` and `pnl_total`, never in `pnl_open`, and the risk graph and
    what-if carry it the same way — as cash on every include-realized line,
    flat across the price axis, and on no open-only line — so the T+0-at-spot
    invariant holds whatever the leg settled at.
+
+   This holds for **every source, a model account included**, and nothing
+   is ever written for an expired leg on its own: the file stays as the
+   trader left it (a backtest replayed past an expiry needs exactly that).
+   On a model account the settlement can be recorded explicitly with
+   **Close + Commit** (since 0.6.1): `commit_model` accepts the expired
+   contract only to close open rows (never to open), writes `Closed` = its
+   **expiry date** and `Close Price` = the price given or, by default, the
+   settlement value above, and adds **no fee** — an expiration is not a
+   trade. The money does not move: the banked settlement becomes a recorded
+   close at the same price (`docs/IPC.md` §commit_model).
 
    **A leg that settled earlier today** (an SPX AM monthly after 09:30 ET on
    its expiry day, an SPXW/XSP leg after the close) is still an open leg, but
@@ -451,9 +462,13 @@ selected it is disabled, so the whole book is never closed by surprise
 (the Pos column still counts the book then): one leg per held
 contract at **minus the net held quantity**, so a short strangle's −1/−1 is
 modeled +1/+1 and two trades long and short the same contract net first (a
-flat contract has no closing leg; a leg expired before the valuation date
-is left out). It replaces the model like a setup does and opens the first
-leg's expiration. Over the selected trades the risk graph then draws a flat
+flat contract has no closing leg). A contract that expired before the
+valuation date (listed in the trade's `expired_legs`, not its `legs`) is
+left out — except on a **model account**, where it is modeled too, flagged as an expired close: it is never priced, drawn or
+ordered (no read command takes an expired contract) and the ticket marks it
+"expired", but Commit books it at its settlement, dated its expiry, with no
+fee (the expired-leg rule above; `docs/IPC.md` §commit_model). It replaces the
+model like a setup does and opens the first live leg's expiration. Over the selected trades the risk graph then draws a flat
 line (the position plus its close), the ticket's Total greeks read zero,
 and the Orders block writes the closing order — `BUY +1 STRANGLE …` for
 that strangle.

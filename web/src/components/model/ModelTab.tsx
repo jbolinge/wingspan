@@ -26,10 +26,11 @@
  */
 
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback, useLayoutEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { errorSlug } from '../../api/client'
 import {
   CHAIN_KEYS,
+  useActiveAccount,
   useChainExpirations,
   useOptionChains,
   useSnapshot,
@@ -175,6 +176,14 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   const setGraphMaximized = useAppStore((s) => s.setGraphMaximized)
   const snapshot = useSnapshot()
   const listing = useChainExpirations()
+  const { writable, known: accountKnown } = useActiveAccount()
+  const dropExpiredCloses = useAppStore((s) => s.dropExpiredCloses)
+  // An expired close is for Commit alone: once the active account is known
+  // not to be a model account (switched to the live sheet, or deleted),
+  // nothing could book it, so it leaves the ticket rather than wait there.
+  useEffect(() => {
+    if (accountKnown && !writable) dropExpiredCloses()
+  }, [accountKnown, writable, dropExpiredCloses])
 
   // `trades` is a fresh array on every poll; the Pos map is rebuilt only when
   // the quantities it would hold actually change, so the (memoised) chain
@@ -187,8 +196,10 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   // ones the graph draws under the model — each held contract at minus its
   // quantity; nothing (the button is disabled) with none selected, so a
   // click never models closing the whole book by surprise. A few legs, read
-  // only on the click, so it is simply recomputed with the render.
-  const closing = closingLegs(trades, selectedIds, valuationDateOf(snapshot.data?.as_of))
+  // only on the click, so it is simply recomputed with the render. On a
+  // model account a held contract that has expired is closed too (at its
+  // settlement, by Commit); on any other account nothing could book it.
+  const closing = closingLegs(trades, selectedIds, valuationDateOf(snapshot.data?.as_of), writable)
   const positionsKey = JSON.stringify([...positionByContract(trades, ids)])
   const positions = useMemo(
     () => new Map<string, number>(JSON.parse(positionsKey) as [string, number][]),

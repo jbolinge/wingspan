@@ -313,7 +313,8 @@ impl Warning {
                 valued_against: Some(basis),
             } => format!(
                 "{trade_id}: {contract} expired with no settlement price on file; valued at \
-                 intrinsic against {basis} — record the settlement as a Closed row in the Legs sheet"
+                 intrinsic against {basis} — record the settlement as a Closed row in the Legs sheet \
+                 (on a model account: Close the trade, then Commit)"
             ),
             Warning::UnassignedAccountPosition { contract, qty } => format!(
                 "account holds {qty:+} {contract} that no trade file accounts for"

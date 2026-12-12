@@ -330,9 +330,9 @@ pub async fn set_model_contracts(
 
 // ---------------------------------------------------------------- accounts
 //
-// None takes a path. `select_account`, `create_account` and `commit_model`
-// reload a book or write a file (awaiting I/O), so they go through
-// [`off_runtime_async`]; the list and a fee edit are synchronous.
+// None takes a path. `select_account`, `create_account`, `delete_account`
+// and `commit_model` reload a book or write a file (awaiting I/O), so they go
+// through [`off_runtime_async`]; the list and a fee edit are synchronous.
 
 #[tauri::command]
 pub async fn accounts(slot: State<'_, AppSlot>) -> Answer<dto::AccountsResponse> {
@@ -365,6 +365,18 @@ pub async fn update_account(
 ) -> Answer<dto::AccountDto> {
     let rt = slot.ready().await?;
     off_runtime(move || service::update_account(&rt.state, request)).await
+}
+
+/// Delete a model account — its registry entry, CSV and `.bak`, by id; the
+/// service refuses a live sheet, an import and a configured CSV. The
+/// confirmation dialog is the SPA's: this command is the act itself.
+#[tauri::command]
+pub async fn delete_account(
+    slot: State<'_, AppSlot>,
+    request: dto::DeleteAccountRequest,
+) -> Answer<dto::DeleteAccountResponse> {
+    let rt = slot.ready().await?;
+    off_runtime_async(async move { service::delete_account(&rt.state, request).await }).await
 }
 
 /// Commit the Model ticket to the active model account's CSV. The service

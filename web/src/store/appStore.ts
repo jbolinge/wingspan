@@ -90,6 +90,13 @@ export const DEFAULT_GRAPH: GraphSettings = {
 export interface ModelLeg {
   contract: OptionContract
   qty: number
+  /** Set by Close on a model account for a held contract that expired before
+   *  the valuation date: a leg modeled only to be committed — `commit_model`
+   *  books it at its settlement, dated its expiry, with no fee. It is never
+   *  priced and never sent in `model_legs` (no read command takes an expired
+   *  contract), and `pruneExpiredModel` keeps it, so it waits in the ticket
+   *  until it is committed or removed. Absent on every other leg. */
+  expiredClose?: true
 }
 
 /** Strikes shown around ATM per chain section; `null` = every listed strike. */
@@ -173,7 +180,7 @@ function sanitizeModel(saved: Partial<ModelSettings> | undefined): ModelSettings
     const qty = normalizeModelQty(Number(leg.qty))
     if (qty === 0) continue
     seen.add(code)
-    legs.push({ contract: leg.contract, qty })
+    legs.push(leg.expiredClose === true ? { contract: leg.contract, qty, expiredClose: true } : { contract: leg.contract, qty })
     if (legs.length === MAX_MODEL_LEGS) break
   }
   return {
@@ -278,8 +285,15 @@ export interface AppState {
   moveModelLeg: (fromTosCode: string, to: OptionContract) => void
   /** Drops every leg that expired before `valuationDate` (the server's date,
    *  `valuationDateOf(snapshot.as_of)`): a persisted 0DTE leg must not make
-   *  every graph request a 422 the next day. A no-op when nothing expired. */
+   *  every graph request a 422 the next day. An `expiredClose` leg is kept —
+   *  it is there to be committed, and is never in a request. A no-op when
+   *  nothing expired. */
   pruneExpiredModel: (valuationDate: string) => void
+  /** Drops every `expiredClose` leg: they are there only for Commit, so
+   *  once the active account is known not to be a model account (the
+   *  trader switched to the live sheet, or the account was deleted) nothing
+   *  could ever book them. A no-op when there are none. */
+  dropExpiredCloses: () => void
   /** Empties the legs only — the chain layout and the toggles stay. */
   clearModel: () => void
   /** Opens one chain section, replacing the one on screen; `null` closes it. */
@@ -432,7 +446,7 @@ export const useAppStore = create<AppState>()(
             next === 0
               ? s.model.legs.filter((_, i) => i !== index)
               : // Edited in place, so the ticket keeps the order legs were added in.
-                s.model.legs.map((leg, i) => (i === index ? { contract, qty: next } : leg))
+                s.model.legs.map((leg, i) => (i === index ? { ...leg, contract, qty: next } : leg))
           return { model: { ...s.model, legs } }
         }),
       stepModelQty: (contract, delta) => {
@@ -445,12 +459,15 @@ export const useAppStore = create<AppState>()(
           for (const leg of next) {
             const qty = normalizeModelQty(leg.qty)
             const index = legs.findIndex((l) => l.contract.tos_code === leg.contract.tos_code)
+            // An expired close keeps its flag (Close sets it; nothing else
+            // can model an expired contract).
+            const flag = leg.expiredClose === true ? { expiredClose: true as const } : {}
             if (index === -1) {
-              if (qty !== 0 && legs.length < MAX_MODEL_LEGS) legs.push({ contract: leg.contract, qty })
+              if (qty !== 0 && legs.length < MAX_MODEL_LEGS) legs.push({ contract: leg.contract, qty, ...flag })
             } else {
               const netted = normalizeModelQty((legs[index]?.qty ?? 0) + qty)
               if (netted === 0) legs.splice(index, 1)
-              else legs[index] = { contract: leg.contract, qty: netted }
+              else legs[index] = { contract: leg.contract, qty: netted, ...flag }
             }
           }
           return { model: { ...s.model, legs } }
@@ -474,7 +491,14 @@ export const useAppStore = create<AppState>()(
         }),
       pruneExpiredModel: (valuationDate) =>
         set((s) => {
-          const legs = s.model.legs.filter((leg) => isLiveModelLeg(leg, valuationDate))
+          const legs = s.model.legs.filter(
+            (leg) => leg.expiredClose === true || isLiveModelLeg(leg, valuationDate),
+          )
+          return legs.length === s.model.legs.length ? {} : { model: { ...s.model, legs } }
+        }),
+      dropExpiredCloses: () =>
+        set((s) => {
+          const legs = s.model.legs.filter((leg) => leg.expiredClose !== true)
           return legs.length === s.model.legs.length ? {} : { model: { ...s.model, legs } }
         }),
       clearModel: () =>
