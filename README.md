@@ -41,6 +41,17 @@ your machine except the market-data and sheet requests you configure.
   for thinkorswim. **Close** models the trade that closes the selected
   trades (every held contract at minus its quantity), so the exit is on
   the graph and in thinkorswim's order form in one click too.
+- **Accounts** — the status bar's **account** button switches between
+  books in one click, as OptionNet Explorer does. Your Google Sheet is the
+  **live** account (tagged *live trades*): it tracks the real brokerage
+  account and Wingspan never writes to it. **New account…** creates a
+  **model** account — a CSV Wingspan keeps in its own state folder, with
+  its own per-contract fees — where you can trade ideas and track them
+  over time. On the Model tab, **Commit** books the modeled legs into the
+  active model account as if they had been filled now (at the mark, or a
+  price you type), closing against the selected trades first; it is
+  greyed out on the live account. A CSV you import is read in place and
+  never written either.
 - **Market data** — Schwab or tastytrade live quotes, falling back to a
   yfinance bridge, a cached snapshot or statement marks, each labelled
   honestly with a status pill and per-cell staleness.
@@ -59,8 +70,10 @@ configure it.
 On first run choose **Load demo book** (a wholly synthetic book, valued on
 its own day) or **Import trades…** and paste the link of your tracker's
 **Legs** tab, shared as anyone-with-link → Viewer, or pick a CSV export of
-it. Wingspan shows which columns it found before loading anything, caches
-the last fetch so an offline launch still shows the book (marked stale),
+it (both live behind the status bar's **account** button, which also offers
+**New account…** for a model account). Wingspan shows which columns it
+found before loading anything, caches the last fetch so an offline launch
+still shows the book (marked stale),
 and **Clear trades** deletes nothing of yours. Market data is configured in
 **Settings**; see [`docs/SCHWAB.md`](docs/SCHWAB.md),
 [`docs/TASTYTRADE.md`](docs/TASTYTRADE.md) and

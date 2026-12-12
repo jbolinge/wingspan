@@ -242,13 +242,15 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// path: a `csv` request is admitted only when it names a file Wingspan
 /// already knows about.
 ///
-/// Four origins, and no others:
+/// Five origins, and no others:
 /// 1. a [`pick_csv_file`] pick this process confirmed with the user;
 /// 2. `[trades] csv_path`, which only the picker (or the deployer, by hand)
 ///    writes;
 /// 3. the CSV backing the book on screen;
 /// 4. a `recent` entry in `<state_dir>/trade_source.json` — the one-click
-///    re-import the dialog offers, which is a path the user chose before.
+///    re-import the dialog offers, which is a path the user chose before;
+/// 5. a model account's own file in `<state_dir>/accounts/` — Rust created
+///    it and holds it in the registry.
 ///
 /// A sheet request needs no gate: [`wingspan_app::sheet_url::parse`] refuses
 /// anything that is not a `docs.google.com` spreadsheet id.
@@ -293,6 +295,9 @@ fn admitted(state: &AppState, path: &Path) -> bool {
         .path()
         .is_some_and(|active| same_file(&active, path))
     {
+        return true;
+    }
+    if state.is_account_file(path) {
         return true;
     }
     state.recent_sources().iter().any(|entry| {

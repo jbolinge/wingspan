@@ -328,6 +328,56 @@ pub async fn set_model_contracts(
     off_runtime_async(async move { service::set_model_contracts(&rt.state, request).await }).await
 }
 
+// ---------------------------------------------------------------- accounts
+//
+// None takes a path. `select_account`, `create_account` and `commit_model`
+// reload a book or write a file (awaiting I/O), so they go through
+// [`off_runtime_async`]; the list and a fee edit are synchronous.
+
+#[tauri::command]
+pub async fn accounts(slot: State<'_, AppSlot>) -> Answer<dto::AccountsResponse> {
+    let rt = slot.ready().await?;
+    off_runtime_infallible(move || service::accounts(&rt.state)).await
+}
+
+#[tauri::command]
+pub async fn select_account(
+    slot: State<'_, AppSlot>,
+    request: dto::SelectAccountRequest,
+) -> Answer<dto::TradeSourceDto> {
+    let rt = slot.ready().await?;
+    off_runtime_async(async move { service::select_account(&rt.state, request).await }).await
+}
+
+#[tauri::command]
+pub async fn create_account(
+    slot: State<'_, AppSlot>,
+    request: dto::CreateAccountRequest,
+) -> Answer<dto::CreateAccountResponse> {
+    let rt = slot.ready().await?;
+    off_runtime_async(async move { service::create_account(&rt.state, request).await }).await
+}
+
+#[tauri::command]
+pub async fn update_account(
+    slot: State<'_, AppSlot>,
+    request: dto::UpdateAccountRequest,
+) -> Answer<dto::AccountDto> {
+    let rt = slot.ready().await?;
+    off_runtime(move || service::update_account(&rt.state, request)).await
+}
+
+/// Commit the Model ticket to the active model account's CSV. The service
+/// refuses unless that account is one Wingspan created.
+#[tauri::command]
+pub async fn commit_model(
+    slot: State<'_, AppSlot>,
+    request: dto::CommitModelRequest,
+) -> Answer<dto::CommitModelResponse> {
+    let rt = slot.ready().await?;
+    off_runtime_async(async move { service::commit_model(&rt.state, request).await }).await
+}
+
 // ------------------------------------------------------------------- shell
 
 /// The most text one `copy_text` puts on the clipboard. A full 64-leg ticket

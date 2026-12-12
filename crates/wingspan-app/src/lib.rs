@@ -31,6 +31,7 @@
 //! # Ok(()) }
 //! ```
 
+pub mod accounts;
 pub mod closes;
 pub mod config;
 pub mod demo;

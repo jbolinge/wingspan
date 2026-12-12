@@ -24,6 +24,11 @@ one kept on disk. So importing a local CSV does put a copy of its rows
 inside the state directory; the file itself is never moved, renamed or
 changed. `[trades] cache = false` opts out, and Clear deletes it.
 
+The one exception to "Wingspan never writes a trade file" is a **model
+account** (0.6.0, see [Accounts](#accounts-and-commit)): a Legs CSV that
+Wingspan itself created under `<state_dir>/accounts/`. A Google Sheet, an
+imported CSV and `[trades] csv_path` are still only ever read.
+
 Everything below the service layer is pure, synchronous, unit-testable Rust;
 I/O (files, HTTP, the Python bridge) sits at the edges behind traits. Every
 response body is produced by `service.rs`, which takes an `&AppState` and
@@ -35,10 +40,10 @@ code stops producing it.
 
 | crate | contents | depends on |
 |---|---|---|
-| `wingspan-core` | domain model, a source-agnostic `LegRow` intermediate and the Legs CSV parser, trade assembly, P&L, reconciliation, warnings; shared market value types (`market.rs`); the TOS order *formatter* (`tos_format.rs`, the Model ticket's order lines) (TOS order and statement parsers, now reached only from the core tests and `wingspan-cli export-legs`) | — |
+| `wingspan-core` | domain model, a source-agnostic `LegRow` intermediate and the Legs CSV parser, trade assembly, P&L, reconciliation, warnings; shared market value types (`market.rs`); the TOS order *formatter* (`tos_format.rs`, the Model ticket's order lines); the commit planner/writer (`commit.rs`, pure: Legs text in, new Legs text out) (TOS order and statement parsers, now reached only from the core tests and `wingspan-cli export-legs`) | — |
 | `wingspan-pricing` | BSM, IV solver, forward calibration (put-call parity), bump-and-reprice greeks, weighted vega, risk-graph engine, what-if | core |
 | `wingspan-marketdata` | `SpotSource`/`OptionQuoteSource` traits; Schwab, tastytrade, yfinance bridge, cached snapshot, statement-IV, fixture providers; fallback chain + refresh loop | core, pricing |
-| `wingspan-app` | transport-free library: figment config, state, the service layer (`service.rs`), events, trade sources (sheet fetch, CSV, demo) + the on-disk source cache, diagnostics, demo book | all |
+| `wingspan-app` | transport-free library: figment config, state, the service layer (`service.rs`), events, trade sources (sheet fetch, CSV, demo) + the on-disk source cache, the account registry (`accounts.rs`), diagnostics, demo book | all |
 | `wingspan-cli` | `wingspan-cli` binary: `validate`, `risk`, `doctor`, `dump-contract`, `export-legs` | wingspan-app |
 | `wingspan-devserver` | **dev-only** `wingspan-devserver` binary: axum API + SSE over `wingspan-app`'s service layer, embedded SPA (`embed-ui`) — for Playwright and the Vite dev loop, never shipped, always bound to `127.0.0.1` | wingspan-app |
 | `web/src-tauri` (crate `wingspan-desktop`) | the shipped product: Tauri desktop app, shipped executable `wingspan` | wingspan-app |
@@ -206,6 +211,48 @@ on a worker thread — the webview's `navigator.clipboard` cannot be relied
 on under WebKitGTK, and no clipboard plugin permission is granted), in the
 browser through `navigator.clipboard` (`web/src/lib/clipboard.ts`).
 
+## Accounts and commit
+
+An **account** (0.6.0; `docs/IPC.md` §Accounts) is a trade source the
+status bar's account menu switches to by id: `live` (a Google Sheet — the
+real brokerage account), `model` (a Legs CSV Wingspan created) or `import`
+(a picked or configured CSV). `wingspan-app/src/accounts.rs` owns the
+registry, `<state_dir>/accounts.json` (`0600`, atomic), and builds the menu
+from the active source, the `[trades]` default, `trade_source.json`'s
+`recent` list and the registry. Selecting an account is `set_source` with a
+request Rust already holds — no path and no share link comes from JS — so it
+behaves exactly as an import of that source does. A model account's
+own file is kept out of `recent`, so switching between model accounts can
+never push the live sheet off the menu.
+
+**`commit_model` is the only code that writes a trade file**, and it writes
+only a registered model account's own `<state_dir>/accounts/<slug>.csv`
+(created header-only, `0600`, by `create_account`). The layering:
+
+- `wingspan_core::commit` is pure and synchronous: Legs text + netted,
+  priced legs + target trades → the new Legs text and the lines it changed.
+  Untouched records are copied byte-for-byte (record byte offsets from the
+  same `csv` reader config the parser uses); a closed row gets `Closed` /
+  `Close Price`, a partly closed row is split, new rows follow the header's
+  own column order. Before it returns, the new text is **parsed back through
+  `sheet::parse_csv` + `legs::assemble`** and must yield exactly the old
+  positions plus the committed quantities, with no new error and no new
+  skipped row; anything else is refused and nothing is written. Unit tests
+  per rule plus a proptest over random commits hold that to account.
+  `legs::trade_ids` shares `assemble`'s grouping, so a commit names trades
+  by the very ids the book shows.
+- `AppState::commit_model_legs` holds the `source_change` lock for the whole
+  commit, re-reads the file from disk (a regular file inside the accounts
+  directory, no symlink, under the 8 MiB limit), plans, keeps one
+  `<slug>.csv.bak`, writes atomically, and reloads the book exactly as
+  `reload` does (`trades_changed { reload }`, the quote universe and the
+  cache following).
+- `service::commit_model` validates and nets the legs with the same helper
+  as Model legs, prices an unpriced leg at its `value_now` only when the
+  snapshot quotes it with a mark (never an interpolated value), and refuses
+  with `account-read-only` unless the active source is a registered model
+  account — dry runs included.
+
 ## Invariants
 
 - All displayed greeks and all risk-graph curves use **our solved IVs** — the
@@ -214,6 +261,9 @@ browser through `navigator.clipboard` (`web/src/lib/clipboard.ts`).
   current mark.
 - Every order line `tos_format` writes parses back, through `tos_order`, to
   exactly the legs it was written from.
+- Every file `commit_model` writes parses back, through the Legs parser and
+  assembler, to exactly the old positions plus what was committed — and it
+  is never a sheet, an imported CSV or `[trades] csv_path`.
 - Warnings are data with severity + anchors, surfaced in the UI; malformed
   input never panics.
 - Per-trade attribution knowingly differs from broker/tax lots (the account

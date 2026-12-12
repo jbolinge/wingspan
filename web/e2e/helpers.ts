@@ -240,3 +240,18 @@ export async function expectNumberNear(
     )
     .toBe(expected)
 }
+
+/** Opens the account menu from the status-bar button named `buttonName`
+ *  (`Account: <name>`) and returns the menu. */
+export async function openAccountMenu(page: Page, buttonName: string | RegExp): Promise<Locator> {
+  await page.getByRole('button', { name: buttonName }).click()
+  const menu = page.getByRole('menu', { name: 'Accounts' })
+  await expect(menu).toBeVisible()
+  return menu
+}
+
+/** Account menu → "Import sheet or CSV…": the unchanged import dialog. */
+export async function openImportDialog(page: Page, buttonName: string | RegExp): Promise<void> {
+  const menu = await openAccountMenu(page, buttonName)
+  await menu.getByRole('menuitem', { name: 'Import sheet or CSV…' }).click()
+}

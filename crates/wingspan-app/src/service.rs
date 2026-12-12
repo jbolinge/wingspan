@@ -21,7 +21,9 @@ use wingspan_pricing::{PricingWarning, Valuation};
 use crate::dto;
 use crate::error::{ApiError, ApiResult, ErrorKind};
 use crate::source::{SourceError, SourceRef, SourceRequest};
-use crate::state::{AppState, BookState, PricedMarket, TradesChangedReason};
+use crate::state::{
+    AppState, BookState, CommitDone, CommitJob, JobLeg, PricedMarket, TradesChangedReason,
+};
 use crate::VERSION;
 
 /// The most price points a graph will draw. A chart is a couple of thousand
@@ -1053,6 +1055,352 @@ pub fn trade_source(state: &AppState) -> dto::TradeSourceDto {
             .iter()
             .map(dto::RecentSourceDto::of)
             .collect(),
+        account: crate::accounts::active_entry(state).map(|entry| dto::TradeSourceAccountDto {
+            writable: entry.model.is_some(),
+            id: entry.id,
+            name: entry.name,
+            kind: entry.kind,
+        }),
+    }
+}
+
+// --------------------------------------------------------------- accounts
+
+/// Every account the status-bar menu offers (`docs/IPC.md` §accounts).
+/// Never fails: a registry that cannot be read simply lists no model
+/// accounts.
+#[must_use]
+pub fn accounts(state: &AppState) -> dto::AccountsResponse {
+    let entries = crate::accounts::entries(state);
+    dto::AccountsResponse {
+        active_id: entries.iter().find(|e| e.active).map(|e| e.id.clone()),
+        accounts: entries.iter().map(dto::AccountDto::of).collect(),
+        default_fees: dto::AccountFeesDto::of(crate::accounts::Fees::default()),
+    }
+}
+
+/// Switch to an account by id — `set_trade_source` with the request Rust
+/// already holds for it. Answers like it.
+pub async fn select_account(
+    state: &Arc<AppState>,
+    request: dto::SelectAccountRequest,
+) -> ApiResult<dto::TradeSourceDto> {
+    tracing::info!(account = %request.id, "select_account: switching");
+    state.select_account(&request.id).await?;
+    Ok(trade_source(state))
+}
+
+fn fees_from(
+    base: crate::accounts::Fees,
+    standard: Option<f64>,
+    xsp: Option<f64>,
+) -> ApiResult<crate::accounts::Fees> {
+    Ok(crate::accounts::Fees {
+        fee_per_contract: standard
+            .map(|f| crate::accounts::fee_from_f64(f, "fee_per_contract"))
+            .transpose()?
+            .unwrap_or(base.fee_per_contract),
+        fee_per_contract_xsp: xsp
+            .map(|f| crate::accounts::fee_from_f64(f, "fee_per_contract_xsp"))
+            .transpose()?
+            .unwrap_or(base.fee_per_contract_xsp),
+    })
+}
+
+/// Create a model account (and, by default, switch to it).
+pub async fn create_account(
+    state: &Arc<AppState>,
+    request: dto::CreateAccountRequest,
+) -> ApiResult<dto::CreateAccountResponse> {
+    let fees = fees_from(
+        crate::accounts::Fees::default(),
+        request.fee_per_contract,
+        request.fee_per_contract_xsp,
+    )?;
+    let created = crate::accounts::create(&state.state_dir(), &request.name, fees, state.now())?;
+    let trade_source = if request.select {
+        state.select_account(&created.id).await?;
+        Some(trade_source(state))
+    } else {
+        None
+    };
+    let account = crate::accounts::entries(state)
+        .iter()
+        .find(|entry| entry.id == created.id)
+        .map(dto::AccountDto::of)
+        .ok_or_else(|| ApiError::internal("the new account is missing from the list"))?;
+    Ok(dto::CreateAccountResponse {
+        account,
+        trade_source,
+    })
+}
+
+/// Rename a model account or change its fees. Registry only: no reload and
+/// no event.
+///
+/// Takes the request by value like every other command: the transports hand
+/// over what they deserialised.
+#[allow(clippy::needless_pass_by_value)]
+pub fn update_account(
+    state: &AppState,
+    request: dto::UpdateAccountRequest,
+) -> ApiResult<dto::AccountDto> {
+    let entries = crate::accounts::entries(state);
+    let Some(entry) = entries.iter().find(|entry| entry.id == request.id) else {
+        return Err(ApiError::not_found(format!("no account `{}`", request.id)));
+    };
+    let Some(model) = entry.model.as_ref() else {
+        return Err(crate::accounts::read_only(
+            "only a model account has a name or fees of Wingspan's to edit",
+        ));
+    };
+    let fees = fees_from(
+        model.fees(),
+        request.fee_per_contract,
+        request.fee_per_contract_xsp,
+    )?;
+    crate::accounts::update(
+        &state.state_dir(),
+        &request.id,
+        request.name.as_deref(),
+        Some(fees.fee_per_contract),
+        Some(fees.fee_per_contract_xsp),
+    )?;
+    crate::accounts::entries(state)
+        .iter()
+        .find(|entry| entry.id == request.id)
+        .map(dto::AccountDto::of)
+        .ok_or_else(|| ApiError::internal("the account is missing from the list"))
+}
+
+// ----------------------------------------------------------------- commit
+
+fn invalid_commit(detail: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorKind::Unprocessable, "invalid-commit", detail)
+}
+
+/// The most trades one commit may name.
+const MAX_COMMIT_TRADES: usize = 64;
+/// The largest price a commit will write.
+const MAX_COMMIT_PRICE: Decimal = Decimal::from_parts(100_000, 0, 0, false, 0);
+
+/// Book the model legs into the active model account as if they had been
+/// traded now — `commit_model`. See `docs/IPC.md` for the order the checks
+/// run in, which this follows.
+///
+/// `dry_run` plans and answers without writing a byte; a real commit
+/// replaces the account's file, reloads the book and emits `trades_changed`.
+pub async fn commit_model(
+    state: &AppState,
+    request: dto::CommitModelRequest,
+) -> ApiResult<dto::CommitModelResponse> {
+    // 1. The account.
+    let account = state.active_model_account().ok_or_else(|| {
+        crate::accounts::read_only(
+            "Commit is for model accounts: the active account is not one, so nothing can be \
+             written to it",
+        )
+    })?;
+    let today = state.today();
+
+    // 2. The legs: validated and netted exactly as the graph's are.
+    let model_legs: Vec<dto::ModelLegDto> = request
+        .legs
+        .iter()
+        .map(|leg| dto::ModelLegDto {
+            contract: leg.contract.clone(),
+            qty: leg.qty,
+        })
+        .collect();
+    let netted = netted_model_legs(&model_legs, &state.underlying, today)?;
+    let mut given: BTreeMap<OptionContract, Option<f64>> = BTreeMap::new();
+    for leg in &request.legs {
+        let contract = model_contract(&leg.contract, &state.underlying, today)?;
+        if !netted.contains_key(&contract) {
+            continue;
+        }
+        if contract.multiplier != 100 {
+            return Err(invalid_commit(format!(
+                "{} has multiplier {}; a Legs row cannot carry one other than 100",
+                contract.to_tos_code(),
+                contract.multiplier
+            )));
+        }
+        match given.get(&contract) {
+            None => {
+                given.insert(contract, leg.price);
+            }
+            Some(first) if *first == leg.price => {}
+            Some(_) => {
+                return Err(invalid_commit(format!(
+                    "{} has two different prices; give it one",
+                    contract.to_tos_code()
+                )));
+            }
+        }
+    }
+    if netted.is_empty() {
+        return Err(invalid_commit("nothing to commit: the legs net to nothing"));
+    }
+    let mut legs: Vec<JobLeg> = Vec::with_capacity(netted.len());
+    for (contract, qty) in &netted {
+        let price = match given.get(contract).copied().flatten() {
+            None => None,
+            Some(raw) => {
+                let price = Decimal::from_f64(raw)
+                    .filter(|_| raw.is_finite())
+                    .map(|d| d.normalize())
+                    .filter(|d| *d >= Decimal::ZERO && *d <= MAX_COMMIT_PRICE && d.scale() <= 4)
+                    .ok_or_else(|| {
+                        out_of_range(format!(
+                            "a price of {raw} is not between 0 and {MAX_COMMIT_PRICE} with at \
+                             most 4 decimals"
+                        ))
+                    })?;
+                Some(price)
+            }
+        };
+        legs.push(JobLeg {
+            contract: contract.clone(),
+            qty: *qty,
+            price,
+        });
+    }
+
+    // 3. The trades.
+    let mut trade_ids: Vec<String> = Vec::new();
+    for id in &request.trade_ids {
+        if !trade_ids.contains(id) {
+            trade_ids.push(id.clone());
+        }
+    }
+    if trade_ids.len() > MAX_COMMIT_TRADES {
+        return Err(out_of_range(format!(
+            "{} trades is more than the {MAX_COMMIT_TRADES} a commit may name",
+            trade_ids.len()
+        )));
+    }
+
+    // 4. The new trade's name, trimmed; empty means none.
+    let new_trade_name = match request.new_trade_name.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(name) => {
+            Some(wingspan_core::commit::validate_trade_name(name).map_err(invalid_commit)?)
+        }
+    };
+
+    // 5 + 6. Prices for legs without one, the plan, and (unless a dry run)
+    // the write — all under the source-change lock inside the state.
+    let done = state
+        .commit_model_legs(
+            CommitJob {
+                account_id: account.id.clone(),
+                legs,
+                trade_ids,
+                new_trade_name,
+                dry_run: request.dry_run,
+            },
+            |missing| mark_prices(state, missing),
+        )
+        .await?;
+    Ok(commit_response(&done))
+}
+
+/// The mark each contract would be booked at: `value_now` to the cent
+/// (halves away from zero), but only for a contract the snapshot quotes with
+/// a mark — an interpolated model value is never written as a fill.
+fn mark_prices(state: &AppState, contracts: &[OptionContract]) -> ApiResult<Vec<Decimal>> {
+    let priced = state.priced()?;
+    let valuation = priced.valuation();
+    let mut unpriced: Vec<String> = Vec::new();
+    let mut prices: Vec<Decimal> = Vec::with_capacity(contracts.len());
+    for contract in contracts {
+        let value = valuation.value_now(contract);
+        let price = Decimal::from_f64(value)
+            .filter(|_| value.is_finite())
+            .filter(|_| is_quoted(&priced, contract));
+        match price {
+            Some(price) => {
+                prices.push(price.round_dp_with_strategy(
+                    2,
+                    rust_decimal::RoundingStrategy::MidpointAwayFromZero,
+                ));
+            }
+            None => unpriced.push(contract.to_tos_code()),
+        }
+    }
+    if unpriced.is_empty() {
+        Ok(prices)
+    } else {
+        Err(ApiError::new(
+            ErrorKind::Unprocessable,
+            "commit-unpriced",
+            format!(
+                "no quote with a mark for {}: give each a price, or wait for the market",
+                unpriced.join(", ")
+            ),
+        ))
+    }
+}
+
+fn commit_response(done: &CommitDone) -> dto::CommitModelResponse {
+    use wingspan_core::commit::{FillSide, LineAction};
+    let plan = &done.plan;
+    dto::CommitModelResponse {
+        committed: done.committed,
+        account: dto::CommitAccountDto {
+            id: done.account.id.clone(),
+            name: done.account.name.clone(),
+        },
+        date: done.today,
+        trade: plan.trade.as_ref().map(|trade| dto::CommitTradeDto {
+            id: trade.id.clone(),
+            name: trade.name.clone(),
+            new: trade.is_new,
+        }),
+        legs: done
+            .priced
+            .iter()
+            .map(|(leg, given)| dto::CommitPricedLegDto {
+                contract: dto::ContractDto::of(&leg.contract),
+                qty: leg.qty,
+                price: dto::money(leg.price),
+                price_source: if *given {
+                    dto::CommitPriceSource::Given
+                } else {
+                    dto::CommitPriceSource::Mark
+                },
+            })
+            .collect(),
+        lines: plan
+            .lines
+            .iter()
+            .map(|line| dto::CommitLineDto {
+                action: match line.action {
+                    LineAction::Open => "open",
+                    LineAction::Close => "close",
+                },
+                trade_id: line.trade_id.clone(),
+                side: match line.side {
+                    FillSide::Buy => "buy",
+                    FillSide::Sell => "sell",
+                },
+                qty: line.qty,
+                tos_code: line.tos_code.clone(),
+                price: dto::money(line.price),
+                fees: dto::money(line.fees),
+            })
+            .collect(),
+        rows_closed: plan.rows_closed,
+        rows_split: plan.rows_split,
+        rows_added: plan.rows_added,
+        fees: dto::money(plan.fees),
+        net_cash: dto::money(
+            plan.net_cash
+                .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero),
+        ),
+        trades_open: plan.trades_open,
+        trades_closed: plan.trades_closed,
     }
 }
 

@@ -530,6 +530,14 @@ export interface TradeSourceResponse {
   detail: string | null
   auto_refresh_secs: number | null
   recent: RecentSource[]
+  /**
+   * The active source as an account (additive since 0.6.0): the same values
+   * its row in `accounts` carries. `null` under the demo book or with
+   * nothing loaded. A model account still answers `kind: "csv"` above —
+   * this is what tells it apart from an imported CSV. Optional so an older
+   * answer still type-checks.
+   */
+  account?: TradeSourceAccount | null
 }
 
 export interface ProbeTrades {
@@ -569,6 +577,178 @@ export type TradeSourceRequest =
 /** `pick_csv_file` (desktop only): the native chooser's answer, or `null` on a cancel. */
 export interface PickedCsv {
   path: string
+}
+
+/* ---------- Accounts (additive since 0.6.0) ---------- */
+
+/**
+ * `live`: a Google Sheet source — the real brokerage account, never written.
+ * `model`: a Legs CSV Wingspan created and owns under `<state_dir>/accounts/`
+ * — the only kind `commit_model` writes. `import`: a picked or configured
+ * CSV, read in place, never written.
+ */
+export type AccountKind = 'live' | 'model' | 'import'
+
+/** A model account's fees: dollars per contract per side. */
+export interface AccountFees {
+  /** SPX/SPXW; the built-in default is 1.26. */
+  fee_per_contract: number
+  /** XSP; the built-in default is 0.70. */
+  fee_per_contract_xsp: number
+}
+
+/** One row of the account menu — `accounts`. */
+export interface Account {
+  /** Opaque and stable: a model account's slug (`iron-fly-lab`),
+   *  `sheet:<12 hex>` for a live sheet, `csv:<12 hex>` for an import. Never
+   *  a spreadsheet id, never a path. */
+  id: string
+  kind: AccountKind
+  /** Model: the display name. Live: the masked sheet label. Import: the
+   *  file's basename. */
+  name: string
+  /** The menu's second line. Model: `accounts/<slug>.csv`. Live: the masked
+   *  sheet label. Import: the full path. */
+  label: string
+  /** The sheet's tab for a live account; null otherwise. */
+  tab: string | null
+  active: boolean
+  /** True exactly for `model` — the only kind Commit is enabled on. */
+  writable: boolean
+  /** Non-null exactly for `model`. */
+  fees: AccountFees | null
+  /** Non-null exactly for `model`. */
+  created_at: Instant | null
+}
+
+/** `accounts` — `GET /api/v1/accounts`. */
+export interface AccountsResponse {
+  /** Live first, then model (by name), then imports. */
+  accounts: Account[]
+  /** The active row's id; null under the demo book or with nothing loaded. */
+  active_id: string | null
+  /** What the New account dialog prefills. */
+  default_fees: AccountFees
+}
+
+/** `trade_source`'s additive `account` field. */
+export interface TradeSourceAccount {
+  id: string
+  name: string
+  kind: AccountKind
+  writable: boolean
+}
+
+/** `select_account` — `PUT /api/v1/accounts/active`. Answers `TradeSourceResponse`. */
+export interface SelectAccountRequest {
+  id: string
+}
+
+/** `create_account` — `POST /api/v1/accounts`. Only `name` is required. */
+export interface CreateAccountRequest {
+  /** Display name; Rust derives the slug (and so the file name) from it. */
+  name: string
+  /** Defaults to `default_fees.fee_per_contract`. 0–100, at most 2 decimals. */
+  fee_per_contract?: number
+  /** Defaults to `default_fees.fee_per_contract_xsp`. 0–100, at most 2 decimals. */
+  fee_per_contract_xsp?: number
+  /** Switch to the new account at once; defaults to true. */
+  select?: boolean
+}
+
+export interface CreateAccountResponse {
+  account: Account
+  /** What `select_account` answered; null when `select` was false. */
+  trade_source: TradeSourceResponse | null
+}
+
+/** `update_account` — `PATCH /api/v1/accounts`. Model accounts only; answers
+ *  the account's `Account` row. Changes the registry only — fees apply to
+ *  later commits. */
+export interface UpdateAccountRequest {
+  id: string
+  name?: string
+  fee_per_contract?: number
+  fee_per_contract_xsp?: number
+}
+
+/* ---------- Commit (additive since 0.6.0) ---------- */
+
+/** One leg to commit: a model leg plus, optionally, the fill price. */
+export interface CommitLeg {
+  contract: ModelContract
+  /** Signed, non-zero, |qty| ≤ 999 — exactly a model leg's. */
+  qty: number
+  /** Per contract, in the contract's own dollars; ≥ 0, ≤ 100000, at most 4
+   *  decimals. Absent or null = the current mark (refused with
+   *  `commit-unpriced` when the snapshot does not quote the contract). */
+  price?: number | null
+}
+
+/** `commit_model` — `POST /api/v1/model/commit`. */
+export interface CommitModelRequest {
+  legs: CommitLeg[]
+  /** Trades the legs may close against and/or add to; `[]` = none. */
+  trade_ids: string[]
+  /** Non-empty (after trimming) = opening rows go to a new trade of this
+   *  name; otherwise to the one trade `trade_ids` names. */
+  new_trade_name: string | null
+  /** True: plan and answer, write nothing — the dialog's live preview. */
+  dry_run: boolean
+}
+
+export type CommitPriceSource = 'given' | 'mark'
+
+/** A netted leg with the price it is booked at. */
+export interface CommitPricedLeg {
+  contract: OptionContract
+  qty: number
+  price: number
+  price_source: CommitPriceSource
+}
+
+export type CommitAction = 'open' | 'close'
+
+/** One row closed (fully or partly) or added. */
+export interface CommitLine {
+  action: CommitAction
+  trade_id: string
+  /** The fill's side: closing a short row is a `buy`. */
+  side: OrderSide
+  /** Unsigned. */
+  qty: number
+  tos_code: string
+  price: number
+  fees: number
+}
+
+/** Where the opening rows go; `new: true` for a trade the commit creates
+ *  (its `id` is the one it will have). */
+export interface CommitTrade {
+  id: string
+  name: string
+  new: boolean
+}
+
+export interface CommitModelResponse {
+  /** True only when the account file was written. */
+  committed: boolean
+  account: { id: string; name: string }
+  /** The valuation date written as Opened / Closed. */
+  date: IsoDate
+  /** Null when nothing opens (a pure close). */
+  trade: CommitTrade | null
+  legs: CommitPricedLeg[]
+  lines: CommitLine[]
+  rows_closed: number
+  rows_split: number
+  rows_added: number
+  fees: number
+  /** Credit positive, debit negative, after fees. */
+  net_cash: number
+  /** The account's counts after the commit (a dry run: as they would be). */
+  trades_open: number
+  trades_closed: number
 }
 
 /** Part of `settings_read`: what `wingspan.toml` alone would use, without

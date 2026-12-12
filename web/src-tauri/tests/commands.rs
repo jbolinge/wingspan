@@ -56,6 +56,15 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("set_model_contracts", r#"{"request": {"contracts": []}}"#),
     ("model_orders", r#"{"request": {"model_legs": []}}"#),
+    // Accounts. A fresh boot has none; each answers without a path.
+    ("accounts", "{}"),
+    ("select_account", r#"{"request": {"id": "nope"}}"#),
+    ("create_account", r#"{"request": {"name": "!!!"}}"#),
+    ("update_account", r#"{"request": {"id": "nope"}}"#),
+    (
+        "commit_model",
+        r#"{"request": {"legs": [], "trade_ids": [], "new_trade_name": null, "dry_run": true}}"#,
+    ),
     // The clipboard. It awaits the boot like the rest, so on the failed
     // boot these tests run on it never reaches the (absent) display.
     ("copy_text", r#"{"request": {"text": "BUY +1 SPX 100"}}"#),
@@ -1504,4 +1513,47 @@ fn reveal_folder_refuses_a_path_that_is_not_one_of_the_three_it_knows() {
             .is_some_and(|detail| detail.contains("not a folder Wingspan can open")),
         "{rejection}"
     );
+}
+
+/// **A model account is created, listed, selected and committed to through
+/// the real command surface** — and its own file passes the CSV provenance
+/// gate although the picker never saw it, because Rust created it.
+#[test]
+fn a_model_account_is_created_listed_and_its_file_admitted() {
+    let tmp = tempfile::tempdir().expect("a temp dir");
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&state_dir).expect("a state dir");
+    let options = wingspan_app::state::AppOptions {
+        source_override: None,
+        ..wingspan_app::demo::demo_options()
+    };
+    let (_app, window, _slot) = boot(offline_config(&state_dir), options);
+
+    let created = invoke(
+        &window,
+        "create_account",
+        json(r#"{"request": {"name": "Paper Trades", "fee_per_contract": 1.0}}"#),
+    )
+    .expect("an account is created");
+    assert_eq!(created["account"]["id"], "paper-trades", "{created}");
+    assert_eq!(created["trade_source"]["account"]["writable"], true);
+
+    let listed = invoke(&window, "accounts", json("{}")).expect("the list");
+    assert_eq!(listed["active_id"], "paper-trades", "{listed}");
+
+    // Its own file is admitted by the gate (re-selection by path).
+    let file = state_dir.join("accounts").join("paper-trades.csv");
+    let body = serde_json::json!({
+        "request": { "source": { "kind": "csv", "path": file } }
+    });
+    invoke(&window, "probe_trade_source", body).expect("the account file is admitted");
+
+    // An empty ticket is a refusal from the service, not the ACL.
+    let refused = invoke(
+        &window,
+        "commit_model",
+        json(r#"{"request": {"legs": [], "trade_ids": [], "new_trade_name": null, "dry_run": true}}"#),
+    )
+    .expect_err("nothing to commit");
+    assert_eq!(refused["status"], 422, "{refused}");
 }

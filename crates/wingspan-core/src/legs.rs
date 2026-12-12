@@ -112,81 +112,137 @@ fn instance_key(row: &LegRow) -> InstanceKey {
     }
 }
 
-/// Turn flat leg rows into assembled trades.
+/// One trade instance's worth of rows: the group's key, the indices of its
+/// rows in the input slice (file order), and the [`Trade`] they make.
+struct Group {
+    name: String,
+    key: InstanceKey,
+    rows: Vec<usize>,
+    trade: Trade,
+}
+
+/// Group rows into trade instances and mint each trade's id — the one
+/// implementation [`assemble`] and [`trade_ids`] share, so the id a commit
+/// names a trade by can never drift from the one the book gives it.
 ///
 /// Grouping is linear: a `HashMap<(trade, instance key), index>` indexes into
 /// a first-seen-order `Vec` so a 10k-row sheet never scans previously-seen
 /// groups per row.
-#[must_use]
-pub fn assemble(
-    rows: Vec<LegRow>,
-    info: &LegSourceInfo,
-    valuation_date: NaiveDate,
-) -> (Vec<AssembledTrade>, Vec<Warning>) {
+fn group_rows(rows: &[LegRow], info: &LegSourceInfo, warnings: &mut Vec<Warning>) -> Vec<Group> {
     let mut index: HashMap<(String, InstanceKey), usize> = HashMap::new();
-    let mut groups: Vec<((String, InstanceKey), Vec<LegRow>)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
 
-    for row in rows {
-        let key = (row.trade.clone(), instance_key(&row));
+    for (at, row) in rows.iter().enumerate() {
+        let key = (row.trade.clone(), instance_key(row));
         if let Some(&i) = index.get(&key) {
-            groups[i].1.push(row);
+            groups[i].rows.push(at);
         } else {
             let i = groups.len();
             index.insert(key.clone(), i);
-            groups.push((key, vec![row]));
-        }
-    }
-
-    let mut warnings = Vec::new();
-    for ((name, key), group_rows) in &groups {
-        if *key == InstanceKey::Name && group_rows.len() >= 2 {
-            warnings.push(Warning::SheetTradeInstanceUnverified {
-                trade: name.clone(),
-                rows: group_rows.len(),
+            groups.push(Group {
+                name: key.0,
+                key: key.1,
+                rows: vec![at],
+                // Filled in below, once every row is in.
+                trade: Trade {
+                    id: String::new(),
+                    name: String::new(),
+                    opened_on: info.as_of,
+                    closed_on: None,
+                    status: TradeStatus::Open,
+                    source_path: PathBuf::new(),
+                    orders: Vec::new(),
+                },
             });
         }
     }
 
-    let mut trades: Vec<Trade> = Vec::with_capacity(groups.len());
-    for ((name, _key), group_rows) in &groups {
-        let opened_on = group_rows[0]
+    for group in &groups {
+        if group.key == InstanceKey::Name && group.rows.len() >= 2 {
+            warnings.push(Warning::SheetTradeInstanceUnverified {
+                trade: group.name.clone(),
+                rows: group.rows.len(),
+            });
+        }
+    }
+
+    for group in &mut groups {
+        let members: Vec<&LegRow> = group.rows.iter().map(|&i| &rows[i]).collect();
+        let opened_on = members[0]
             .instance
-            .or_else(|| group_rows.iter().filter_map(|r| r.opened_on).min())
+            .or_else(|| members.iter().filter_map(|r| r.opened_on).min())
             .unwrap_or(info.as_of);
-        let closed_on = group_rows
+        let closed_on = members
             .iter()
             .all(|r| r.closed_on.is_some())
-            .then(|| group_rows.iter().filter_map(|r| r.closed_on).max())
+            .then(|| members.iter().filter_map(|r| r.closed_on).max())
             .flatten();
         let status = if closed_on.is_some() {
             TradeStatus::Closed
         } else {
             TradeStatus::Open
         };
-        let row_nums: Vec<u64> = group_rows
+        let row_nums: Vec<u64> = members
             .iter()
             .map(|r| r.origin.row().unwrap_or(0))
             .collect();
         let first = row_nums.iter().min().copied().unwrap_or(0);
         let last = row_nums.iter().max().copied().unwrap_or(0);
-        trades.push(Trade {
-            id: Trade::slug(name, opened_on),
-            name: name.clone(),
+        group.trade = Trade {
+            id: Trade::slug(&group.name, opened_on),
+            name: group.name.clone(),
             opened_on,
             closed_on,
             status,
             source_path: PathBuf::from(format!("{}!Legs:rows {first}-{last}", info.label)),
             orders: Vec::new(),
-        });
+        };
     }
 
-    // Make every id unique before anything is keyed on one; `groups` and
-    // `trades` stay index-aligned so the zip below still lines each trade up
-    // with its own rows.
-    crate::book::disambiguate_trade_ids(&mut trades, &mut warnings);
+    // Make every id unique before anything is keyed on one.
+    let mut trades: Vec<Trade> = groups.iter().map(|g| g.trade.clone()).collect();
+    crate::book::disambiguate_trade_ids(&mut trades, warnings);
+    for (group, trade) in groups.iter_mut().zip(trades) {
+        group.trade = trade;
+    }
+    groups
+}
 
-    let mut assembled: Vec<AssembledTrade> = Vec::with_capacity(trades.len());
-    for (trade, (_key, group_rows)) in trades.into_iter().zip(groups) {
+/// The trade id [`assemble`] gives each row's trade — one entry per input
+/// row, in input order. The commit writer names trades by these ids, so it
+/// has to ask the same grouping the book is built with.
+#[must_use]
+pub fn trade_ids(rows: &[LegRow], as_of: NaiveDate) -> Vec<String> {
+    let info = LegSourceInfo {
+        label: String::new(),
+        as_of,
+        timezone: chrono_tz::UTC,
+    };
+    let mut ignored = Vec::new();
+    let mut out = vec![String::new(); rows.len()];
+    for group in group_rows(rows, &info, &mut ignored) {
+        for &i in &group.rows {
+            out[i].clone_from(&group.trade.id);
+        }
+    }
+    out
+}
+
+/// Turn flat leg rows into assembled trades.
+#[must_use]
+pub fn assemble(
+    rows: Vec<LegRow>,
+    info: &LegSourceInfo,
+    valuation_date: NaiveDate,
+) -> (Vec<AssembledTrade>, Vec<Warning>) {
+    let mut warnings = Vec::new();
+    let groups = group_rows(&rows, info, &mut warnings);
+    let mut rows: Vec<Option<LegRow>> = rows.into_iter().map(Some).collect();
+
+    let mut assembled: Vec<AssembledTrade> = Vec::with_capacity(groups.len());
+    for group in groups {
+        let trade = group.trade;
+        let group_rows: Vec<LegRow> = group.rows.iter().filter_map(|&i| rows[i].take()).collect();
         let mut events: Vec<LegEvent> = Vec::with_capacity(group_rows.len() * 2);
         let mut commission = Decimal::ZERO;
         for row in &group_rows {

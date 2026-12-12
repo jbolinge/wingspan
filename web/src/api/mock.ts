@@ -31,6 +31,16 @@ import { bsmGreeks, bsmPrice, intrinsic, normCdf, ZERO_GREEKS } from '../lib/bsm
 import { addDays, daysBetween, formatExpiry, yearFraction } from '../lib/dates'
 import { DROPPED_DATE_WARNING } from '../lib/lines'
 import type {
+  Account,
+  AccountFees,
+  AccountsResponse,
+  CommitLine,
+  CommitModelRequest,
+  CommitModelResponse,
+  CommitPriceSource,
+  CommitTrade,
+  CreateAccountResponse,
+  TradeSourceAccount,
   ChainExpirationsResponse,
   ChainExpiry,
   ChainQuote,
@@ -1356,6 +1366,8 @@ let mockSource: {
   tab: string | null
   path: string | null
   chosen_at: string
+  /** Set when the CSV is a model account's file. */
+  accountId?: string
 } | null = null
 
 /** Recently forgotten trade sources, most-recent-first (cap 5, de-duplicated by label). */
@@ -1365,6 +1377,7 @@ const MOCK_RECENT_SOURCES: RecentSource[] = []
 export function resetMockTradeSource(): void {
   mockSource = null
   MOCK_RECENT_SOURCES.length = 0
+  resetMockAccounts()
 }
 
 function totalLegs(): number {
@@ -1388,16 +1401,19 @@ function tradeSourceResponse(): TradeSourceResponse {
       detail: null,
       auto_refresh_secs: null,
       recent: [...MOCK_RECENT_SOURCES],
+      account: null,
     }
   }
+  const model = activeModel()
+  const counts = model ? bookCounts(model) : null
   return {
     kind: mockSource.kind,
     label: mockSource.label,
     tab: mockSource.tab,
     path: mockSource.path,
-    open_trades: openTrades().length,
-    closed_trades: closedTrades().length,
-    legs: totalLegs(),
+    open_trades: counts ? counts.open : openTrades().length,
+    closed_trades: counts ? counts.closed : closedTrades().length,
+    legs: counts ? counts.legs : totalLegs(),
     rows_skipped: 0,
     chosen_at: mockSource.chosen_at,
     fetched_at: nowIso(),
@@ -1405,6 +1421,7 @@ function tradeSourceResponse(): TradeSourceResponse {
     detail: null,
     auto_refresh_secs: null,
     recent: [...MOCK_RECENT_SOURCES],
+    account: activeAccount(),
   }
 }
 
@@ -1508,6 +1525,8 @@ function putTradeSource(source: TradeSourceRequest): TradeSourceResponse {
     path: source.kind === 'csv' ? source.path : null,
     chosen_at: nowIso(),
   }
+  if (source.kind === 'sheet') mockLiveSeen = true
+  else mockImports.set(`csv:${tinyHash(source.path)}`, source.path)
   return tradeSourceResponse()
 }
 
@@ -1519,6 +1538,7 @@ function putTradeSource(source: TradeSourceRequest): TradeSourceResponse {
  */
 function deleteTradeSource(): TradeSourceResponse {
   if (mockSource !== null) {
+    if (mockSource.kind === 'sheet') mockLiveSeen = true
     const forgotten: RecentSource = {
       kind: mockSource.kind,
       label: mockSource.label,
@@ -1939,6 +1959,446 @@ function mockModelOrders(req: ModelOrdersRequest): ModelOrdersResponse {
 }
 
 /* ------------------------------------------------------------------ *
+ * Accounts and commit (0.6.0)
+ *
+ * An in-memory stand-in for the account registry. A model account carries
+ * its own little book (open quantity per contract per trade) so a commit
+ * visibly changes `trade_source`'s counts and a second commit can close
+ * what the first opened. The demo trades behind `/trades` are not part of
+ * any model account's book: a mock limitation, not a contract fact.
+ * ------------------------------------------------------------------ */
+
+const MOCK_DEFAULT_FEES: AccountFees = { fee_per_contract: 1.26, fee_per_contract_xsp: 0.7 }
+const MAX_ACCOUNTS = 64
+
+interface MockCommitRow {
+  key: string
+  contract: OptionContract
+  /** Signed open quantity (long positive). */
+  qty: number
+}
+
+interface MockBookTrade {
+  id: string
+  name: string
+  rows: MockCommitRow[]
+}
+
+interface MockModelAccount {
+  id: string
+  name: string
+  created_at: string
+  fees: AccountFees
+  book: MockBookTrade[]
+}
+
+const mockModels: MockModelAccount[] = []
+/** Imported CSVs seen so far, by account id (the id never reveals the path). */
+const mockImports = new Map<string, string>()
+let mockLiveSeen = false
+
+function resetMockAccounts(): void {
+  mockModels.length = 0
+  mockImports.clear()
+  mockLiveSeen = false
+}
+
+function tinyHash(text: string): string {
+  let h = 0x811c9dc5
+  let out = ''
+  for (let round = 0; round < 2; round++) {
+    for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0
+    out += h.toString(16).padStart(8, '0')
+    h = Math.imul(h, 31) >>> 0
+  }
+  return out.slice(0, 12)
+}
+
+const MOCK_LIVE_ID = `sheet:${tinyHash(MOCK_SHEET_LABEL)}`
+
+function invalidAccountName(detail: string): MockProblem {
+  return new MockProblem(422, 'Unprocessable Entity', detail, 'invalid-account-name')
+}
+
+function slugFor(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  if (slug.length <= 48) return slug
+  const cut = slug.slice(0, 48)
+  const dash = cut.lastIndexOf('-')
+  return (dash > 0 ? cut.slice(0, dash) : cut).replace(/-+$/, '')
+}
+
+function checkAccountName(raw: unknown): string {
+  const name = typeof raw === 'string' ? raw.trim() : ''
+  // eslint-disable-next-line no-control-regex
+  if (name.length < 1 || name.length > 64 || /[\u0000-\u001f\u007f]/.test(name)) {
+    throw invalidAccountName('an account name must be 1–64 characters with no control characters')
+  }
+  return name
+}
+
+function checkFee(value: unknown, fallback: number): number {
+  if (value === undefined || value === null) return fallback
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > 100 ||
+    Math.abs(value * 100 - Math.round(value * 100)) > 1e-6
+  ) {
+    throw outOfRange('a fee must be between 0 and 100 dollars with at most 2 decimals')
+  }
+  return value
+}
+
+function modelPath(slug: string): string {
+  return `${MOCK_STATE_DIR}/accounts/${slug}.csv`
+}
+
+function activeModel(): MockModelAccount | null {
+  const id = mockSource?.accountId
+  return id ? (mockModels.find((m) => m.id === id) ?? null) : null
+}
+
+function accountRow(m: MockModelAccount): Account {
+  return {
+    id: m.id,
+    kind: 'model',
+    name: m.name,
+    label: `accounts/${m.id}.csv`,
+    tab: null,
+    active: activeModel()?.id === m.id,
+    writable: true,
+    fees: { ...m.fees },
+    created_at: m.created_at,
+  }
+}
+
+function activeAccount(): TradeSourceAccount | null {
+  if (mockSource === null) return null
+  const model = activeModel()
+  if (model) return { id: model.id, name: model.name, kind: 'model', writable: true }
+  if (mockSource.kind === 'sheet') {
+    return { id: MOCK_LIVE_ID, name: mockSource.label, kind: 'live', writable: false }
+  }
+  const path = mockSource.path ?? mockSource.label
+  const id = `csv:${tinyHash(path)}`
+  return { id, name: path.split('/').pop() ?? path, kind: 'import', writable: false }
+}
+
+function accountsResponse(): AccountsResponse {
+  const active = activeAccount()
+  const accounts: Account[] = []
+  if (mockLiveSeen || active?.kind === 'live') {
+    accounts.push({
+      id: MOCK_LIVE_ID,
+      kind: 'live',
+      name: MOCK_SHEET_LABEL,
+      label: MOCK_SHEET_LABEL,
+      tab: 'Legs',
+      active: active?.id === MOCK_LIVE_ID,
+      writable: false,
+      fees: null,
+      created_at: null,
+    })
+  }
+  const models = [...mockModels].sort((a, b) =>
+    a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
+  )
+  for (const m of models) accounts.push(accountRow(m))
+  for (const [id, path] of mockImports) {
+    accounts.push({
+      id,
+      kind: 'import',
+      name: path.split('/').pop() ?? path,
+      label: path,
+      tab: null,
+      active: active?.id === id,
+      writable: false,
+      fees: null,
+      created_at: null,
+    })
+  }
+  return { accounts, active_id: active?.id ?? null, default_fees: { ...MOCK_DEFAULT_FEES } }
+}
+
+/** Counts a model account's book: a trade is open while any row is. */
+function bookCounts(m: MockModelAccount): { open: number; closed: number; legs: number } {
+  let open = 0
+  let closed = 0
+  let legs = 0
+  for (const t of m.book) {
+    const live = t.rows.filter((r) => r.qty !== 0)
+    legs += t.rows.length
+    if (live.length > 0) open++
+    else closed++
+  }
+  return { open, closed, legs }
+}
+
+function selectAccount(id: unknown): TradeSourceResponse {
+  const list = accountsResponse().accounts
+  const found = list.find((a) => a.id === id)
+  if (!found) throw new MockProblem(404, 'Not Found', 'no such account', 'not-found')
+  if (found.active) return tradeSourceResponse()
+  if (found.kind === 'model') {
+    mockSource = {
+      kind: 'csv',
+      label: modelPath(found.id),
+      tab: null,
+      path: modelPath(found.id),
+      chosen_at: nowIso(),
+      accountId: found.id,
+    }
+  } else if (found.kind === 'live') {
+    mockSource = { kind: 'sheet', label: MOCK_SHEET_LABEL, tab: 'Legs', path: null, chosen_at: nowIso() }
+  } else {
+    const path = mockImports.get(found.id) ?? found.label
+    mockSource = { kind: 'csv', label: path, tab: null, path, chosen_at: nowIso() }
+  }
+  return tradeSourceResponse()
+}
+
+function createAccount(req: Record<string, unknown>): CreateAccountResponse {
+  const name = checkAccountName(req.name)
+  const slug = slugFor(name)
+  if (slug === '') throw invalidAccountName('that name has no letters or digits to build a file name from')
+  if (mockModels.some((m) => m.id === slug)) {
+    throw invalidAccountName(`an account file called ${slug}.csv already exists`)
+  }
+  if (mockModels.length >= MAX_ACCOUNTS) throw outOfRange(`at most ${MAX_ACCOUNTS} model accounts`)
+  const fees: AccountFees = {
+    fee_per_contract: checkFee(req.fee_per_contract, MOCK_DEFAULT_FEES.fee_per_contract),
+    fee_per_contract_xsp: checkFee(req.fee_per_contract_xsp, MOCK_DEFAULT_FEES.fee_per_contract_xsp),
+  }
+  const account: MockModelAccount = { id: slug, name, created_at: nowIso(), fees, book: [] }
+  mockModels.push(account)
+  const trade_source = req.select === false ? null : selectAccount(slug)
+  return { account: accountRow(account), trade_source }
+}
+
+function updateAccount(req: Record<string, unknown>): Account {
+  const found = mockModels.find((m) => m.id === req.id)
+  if (!found) {
+    if (accountsResponse().accounts.some((a) => a.id === req.id)) {
+      throw new MockProblem(422, 'Unprocessable Entity', 'only a model account can be edited', 'account-read-only')
+    }
+    throw new MockProblem(404, 'Not Found', 'no such account', 'not-found')
+  }
+  if (req.name !== undefined) {
+    const name = checkAccountName(req.name)
+    if (mockModels.some((m) => m !== found && m.name.toLowerCase() === name.toLowerCase())) {
+      throw invalidAccountName('another account already has that name')
+    }
+    found.name = name
+  }
+  found.fees = {
+    fee_per_contract: checkFee(req.fee_per_contract, found.fees.fee_per_contract),
+    fee_per_contract_xsp: checkFee(req.fee_per_contract_xsp, found.fees.fee_per_contract_xsp),
+  }
+  return accountRow(found)
+}
+
+function invalidCommit(detail: string): MockProblem {
+  return new MockProblem(422, 'Unprocessable Entity', detail, 'invalid-commit')
+}
+
+function contractOf(c: ModelContract): OptionContract {
+  const root = c.root || c.underlying
+  return {
+    underlying: c.underlying,
+    root,
+    expiry: c.expiry,
+    settlement: c.settlement,
+    strike: c.strike,
+    right: c.right,
+    multiplier: c.multiplier,
+    osi: `${root.padEnd(6)}${c.expiry.slice(2).replace(/-/g, '')}${c.right === 'call' ? 'C' : 'P'}${String(Math.round(c.strike * 1000)).padStart(8, '0')}`,
+    tos_code: tosCode(root, c.expiry, c.right, c.strike),
+  }
+}
+
+/** `POST /model/commit` — plans (and unless `dry_run`, applies) a commit. */
+function commitModel(req: CommitModelRequest): CommitModelResponse {
+  const account = activeModel()
+  if (account === null) {
+    throw new MockProblem(
+      422,
+      'Unprocessable Entity',
+      'Commit is for model accounts: the active account is not one',
+      'account-read-only',
+    )
+  }
+  const legs = Array.isArray(req?.legs) ? req.legs : []
+  if (legs.length > MAX_MODEL_LEGS) throw outOfRange(`at most ${MAX_MODEL_LEGS} legs`)
+  // Net like `model_legs`: the same contract summed, zero totals dropped.
+  const merged = new Map<string, { contract: ModelContract; qty: number; price: number | null }>()
+  for (const leg of legs) {
+    const index = leg.contract.underlying
+    if (index !== 'SPX' && index !== 'XSP') {
+      throw badRequest(`a modeled contract must be on SPX or XSP, not ${String(index)}`)
+    }
+    if (!Number.isInteger(leg.qty) || leg.qty === 0 || Math.abs(leg.qty) > MAX_MODEL_QTY) {
+      throw outOfRange(`a leg's qty must be a non-zero integer of at most ${MAX_MODEL_QTY}`)
+    }
+    if (leg.contract.multiplier !== MULT) throw invalidCommit('only multiplier-100 contracts can be committed')
+    const key = modelKey(leg.contract)
+    const prev = merged.get(key)
+    const price = leg.price ?? null
+    // As Rust: an absent price ("at the mark") beside a given one is a
+    // conflict too, not a merge (docs/IPC.md §commit_model).
+    if (prev && prev.price !== price) {
+      throw invalidCommit('two different prices were given for one contract')
+    }
+    merged.set(key, { contract: leg.contract, qty: (prev?.qty ?? 0) + leg.qty, price })
+  }
+  const netted = [...merged.entries()].filter(([, v]) => v.qty !== 0)
+  if (netted.length === 0) throw invalidCommit('the legs net to nothing')
+  for (const [, v] of netted) {
+    const p = v.price
+    if (p !== null && (p < 0 || p > 100000 || Math.abs(p * 10000 - Math.round(p * 10000)) > 1e-6)) {
+      throw outOfRange('a price must be between 0 and 100000 with at most 4 decimals')
+    }
+  }
+
+  const ids = [...new Set(req.trade_ids ?? [])]
+  if (ids.length > 64) throw outOfRange('at most 64 trades')
+  const existing = ids.map((id) => {
+    const inBook = account.book.find((t) => t.id === id)
+    if (inBook) return inBook
+    const demo = openTrades().find((t) => t.id === id)
+    if (!demo) throw new MockProblem(404, 'Not Found', `no such trade ${id}`, 'not-found')
+    // A demo trade the account's own book has not met yet: nothing to close.
+    return { id: demo.id, name: demo.name, rows: [] } as MockBookTrade
+  })
+  const rawName = typeof req.new_trade_name === 'string' ? req.new_trade_name.trim() : ''
+  if (
+    rawName !== '' &&
+    // eslint-disable-next-line no-control-regex
+    (rawName.length > 64 || /[|\u0000-\u001f\u007f]/.test(rawName) || /^[=+\-@]/.test(rawName))
+  ) {
+    throw invalidCommit('that trade name cannot be written to a CSV')
+  }
+
+  // Prices: given, or the mark the model enters the leg at.
+  const priced = netted.map(([key, v]) => {
+    const spec: LegSpec = {
+      expiry: v.contract.expiry,
+      strike: v.contract.strike,
+      right: v.contract.right,
+      qty: v.qty,
+      root: v.contract.root,
+      settlement: v.contract.settlement,
+      underlying: indexOf(v.contract.underlying),
+    }
+    const price = v.price ?? Math.round(legMark(spec, spot, MOCK_TODAY) * 100) / 100
+    return { key, v, price, source: (v.price === null ? 'mark' : 'given') as CommitPriceSource }
+  })
+
+  const lines: CommitLine[] = []
+  let rowsClosed = 0
+  let rowsSplit = 0
+  let rowsAdded = 0
+  const opens: { key: string; contract: OptionContract; qty: number; price: number }[] = []
+  const closes: { trade: MockBookTrade; row: MockCommitRow; k: number }[] = []
+  for (const { key, v, price } of priced) {
+    const c = contractOf(v.contract)
+    const fee = v.contract.underlying === 'XSP' ? account.fees.fee_per_contract_xsp : account.fees.fee_per_contract
+    let left = v.qty
+    for (const t of existing) {
+      for (const row of t.rows) {
+        if (row.key !== key || left === 0 || Math.sign(row.qty) === Math.sign(left) || row.qty === 0) continue
+        const k = Math.min(Math.abs(left), Math.abs(row.qty)) * Math.sign(left)
+        closes.push({ trade: t, row, k })
+        if (Math.abs(k) < Math.abs(row.qty)) rowsSplit++
+        rowsClosed++
+        left -= k
+        lines.push({
+          action: 'close',
+          trade_id: t.id,
+          side: k > 0 ? 'buy' : 'sell',
+          qty: Math.abs(k),
+          tos_code: c.tos_code,
+          price,
+          fees: round2(Math.abs(k) * fee),
+        })
+      }
+    }
+    if (left !== 0) {
+      opens.push({ key, contract: c, qty: left, price })
+    }
+  }
+  let target: CommitTrade | null = null
+  let targetTrade: MockBookTrade | null = null
+  if (opens.length > 0) {
+    if (rawName !== '') {
+      const id = `${slugFor(rawName)}-${MOCK_TODAY}`
+      if (account.book.some((t) => t.id === id)) throw invalidCommit(`a trade ${id} already exists`)
+      target = { id, name: rawName, new: true }
+      targetTrade = { id, name: rawName, rows: [] }
+    } else if (existing.length === 1 && existing[0]) {
+      targetTrade = existing[0]
+      target = { id: targetTrade.id, name: targetTrade.name, new: false }
+    } else {
+      throw invalidCommit('name the new trade the remaining quantity opens in')
+    }
+    for (const o of opens) {
+      const fee = o.contract.underlying === 'XSP' ? account.fees.fee_per_contract_xsp : account.fees.fee_per_contract
+      rowsAdded++
+      lines.push({
+        action: 'open',
+        trade_id: target.id,
+        side: o.qty > 0 ? 'buy' : 'sell',
+        qty: Math.abs(o.qty),
+        tos_code: o.contract.tos_code,
+        price: o.price,
+        fees: round2(Math.abs(o.qty) * fee),
+      })
+    }
+  }
+
+  const fees = round2(lines.reduce((a, l) => a + l.fees, 0))
+  const netCash = round2(
+    lines.reduce((a, l) => a + (l.side === 'sell' ? 1 : -1) * l.qty * l.price * MULT, 0) - fees,
+  )
+
+  let committed = false
+  if (!req.dry_run) {
+    for (const { row, k } of closes) row.qty += k
+    if (targetTrade !== null) {
+      if (target?.new) account.book.push(targetTrade)
+      else if (!account.book.includes(targetTrade)) account.book.push(targetTrade)
+      for (const o of opens) targetTrade.rows.push({ key: o.key, contract: o.contract, qty: o.qty })
+    }
+    committed = true
+  }
+  const counts = bookCounts(account)
+  return {
+    committed,
+    account: { id: account.id, name: account.name },
+    date: MOCK_TODAY,
+    trade: target,
+    legs: priced.map((p) => ({
+      contract: contractOf(p.v.contract),
+      qty: p.v.qty,
+      price: p.price,
+      price_source: p.source,
+    })),
+    lines,
+    rows_closed: rowsClosed,
+    rows_split: rowsSplit,
+    rows_added: rowsAdded,
+    fees,
+    net_cash: netCash,
+    trades_open: counts.open,
+    trades_closed: counts.closed,
+  }
+}
+
+/* ------------------------------------------------------------------ *
  * Simulated event stream
  * ------------------------------------------------------------------ */
 
@@ -2030,14 +2490,24 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
 
   if (method === 'PUT') {
     if (route === '/trades/source') return putTradeSource(body.source as TradeSourceRequest)
+    if (route === '/accounts/active') return selectAccount(body.id)
     if (route === '/model/contracts') {
       return setModelContracts(body as unknown as SetModelContractsRequest)
     }
     throw new MockNotFound(`mock: no PUT route for ${route}`)
   }
 
+  if (method === 'PATCH') {
+    if (route === '/accounts') return updateAccount(body)
+    throw new MockNotFound(`mock: no PATCH route for ${route}`)
+  }
+
   if (method === 'POST') {
     switch (route) {
+      case '/accounts':
+        return createAccount(body)
+      case '/model/commit':
+        return commitModel(body as unknown as CommitModelRequest)
       case '/risk-graph':
         return mockRiskGraph(body as unknown as RiskGraphRequest)
       case '/what-if':
@@ -2073,6 +2543,8 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
       return closedResponse()
     case '/trades/source':
       return tradeSourceResponse()
+    case '/accounts':
+      return accountsResponse()
     case '/portfolio': {
       const ids = new URLSearchParams(search).get('ids')
       const wanted = ids ? ids.split(',').filter(Boolean) : []

@@ -308,6 +308,75 @@ fn parse_date(cell: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(cell, "%b %d %Y").ok()
 }
 
+/// Pick the header among the first five records: the first that resolves
+/// every required column, else the best candidate (the most required columns
+/// resolved, ties to the earliest) so the report can still say *which*
+/// column is missing. `records` must be non-empty. The bool is whether every
+/// required column resolved.
+fn scan_header(records: &[csv::StringRecord]) -> (usize, HeaderResolution, bool) {
+    let mut best: Option<(usize, HeaderResolution, usize)> = None;
+    for (idx, record) in records.iter().enumerate().take(5) {
+        let res = resolve_header(record, idx == 0);
+        let resolved = Column::ALL
+            .into_iter()
+            .filter(|c| c.is_required())
+            .filter(|c| res.found.contains_key(c))
+            .count();
+        if resolved == REQUIRED_COLUMNS {
+            return (idx, res, true);
+        }
+        if best.as_ref().is_none_or(|(_, _, most)| resolved > *most) {
+            best = Some((idx, res, resolved));
+        }
+    }
+    best.map_or_else(
+        || (0, HeaderResolution::default(), false),
+        |(idx, res, _)| (idx, res, false),
+    )
+}
+
+/// Where the header sits and which field each logical column is in — what
+/// the commit writer needs to put a cell where [`parse_csv`] will read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderLayout {
+    /// 0-based index into the record list ([`read_records`]).
+    pub index: usize,
+    /// The header record's field count: appended rows are this wide.
+    pub width: usize,
+    /// First occurrence of each logical column, by field index — the one
+    /// the parser reads.
+    pub columns: BTreeMap<Column, usize>,
+}
+
+/// The records [`parse_csv`] sees, read with exactly its reader
+/// configuration (`has_headers(false)`, `flexible(true)`). A `LegRow`'s
+/// `origin.row()` is the 1-based index into this list.
+#[must_use]
+pub fn read_records(text: &str) -> Vec<csv::StringRecord> {
+    csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .from_reader(text.as_bytes())
+        .records()
+        .filter_map(Result::ok)
+        .collect()
+}
+
+/// The header [`parse_csv`] would use, when it resolves every required
+/// column; `None` otherwise.
+#[must_use]
+pub fn locate_header(records: &[csv::StringRecord]) -> Option<HeaderLayout> {
+    if records.is_empty() {
+        return None;
+    }
+    let (index, resolution, ok) = scan_header(records);
+    ok.then(|| HeaderLayout {
+        index,
+        width: records[index].len(),
+        columns: resolution.found,
+    })
+}
+
 /// Parse a Legs table (a Google-Sheet tab exported to CSV, or a CSV file
 /// with the same columns) into source-agnostic leg rows. See
 /// `docs/DATA-FORMATS.md`'s "The Legs table" for the full rule set; this
@@ -317,11 +386,7 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
     let mut warnings: Vec<Warning> = Vec::new();
     let mut summary = SheetSummary::default();
 
-    let mut reader = csv::ReaderBuilder::new()
-        .has_headers(false)
-        .flexible(true)
-        .from_reader(text.as_bytes());
-    let records: Vec<csv::StringRecord> = reader.records().filter_map(Result::ok).collect();
+    let records = read_records(text);
 
     if records.is_empty() {
         for col in Column::ALL.into_iter().filter(|c| c.is_required()) {
@@ -346,30 +411,7 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
     // columns the sheet plainly carries. The probe panel is the one place a
     // user learns what is wrong with a paste; it must not describe the wrong
     // row.
-    let mut best: Option<(usize, HeaderResolution, usize)> = None;
-    let mut chosen: Option<(usize, HeaderResolution)> = None;
-    for (idx, record) in records.iter().enumerate().take(5) {
-        let res = resolve_header(record, idx == 0);
-        let resolved = Column::ALL
-            .into_iter()
-            .filter(|c| c.is_required())
-            .filter(|c| res.found.contains_key(c))
-            .count();
-        if resolved == REQUIRED_COLUMNS {
-            chosen = Some((idx, res));
-            break;
-        }
-        if best.as_ref().is_none_or(|(_, _, most)| resolved > *most) {
-            best = Some((idx, res, resolved));
-        }
-    }
-
-    let (header_idx, resolution, header_ok) = if let Some((idx, res)) = chosen {
-        (idx, res, true)
-    } else {
-        let (idx, res, _) = best.expect("records is non-empty in this branch");
-        (idx, res, false)
-    };
+    let (header_idx, resolution, header_ok) = scan_header(&records);
 
     summary.header_row = header_idx + 1;
 
@@ -655,6 +697,10 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
         });
     }
 
+    // A header with no data row is an empty book, not a book of blank
+    // columns: there is nothing for "all blank" to describe yet.
+    let opened_all_blank = opened_all_blank && summary.rows > 0;
+    let open_price_all_blank = open_price_all_blank && summary.rows > 0;
     if opened_all_blank {
         warnings.push(Warning::SheetColumnAbsent {
             column: Column::Opened.display().into(),

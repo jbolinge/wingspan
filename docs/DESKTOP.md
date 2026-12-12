@@ -72,8 +72,8 @@ With nothing configured yet, a dialog opens once, offering two choices:
 
 ## 5. Importing your trades
 
-Open the **Trades** menu (or the status bar's Trade source control) →
-**Import trades…**. This is a two-step choice:
+Open the **Trades** menu → **Import trades…** (or the status bar's
+**account** button → **Import sheet or CSV…**). This is a two-step choice:
 
 1. **Check.** Paste the sheet link — any of an `/edit` link, a gviz/export
    URL, a published link, or the bare spreadsheet id, Wingspan extracts the
@@ -111,6 +111,33 @@ unplugged, shows the book you had, marked stale; `[trades] cache = false`
 turns that off. Your own file is never moved, renamed or changed — but its
 rows are copied into that cache unless you turn it off.
 
+### Accounts: live and model
+
+The status bar's **account** button names the book on screen and opens the
+account menu — one row per account, the active one checked, each tagged:
+
+- **live trades** — your Google Sheet, the real brokerage account. Wingspan
+  never writes to it.
+- **model** — a model account: a CSV Wingspan created in
+  `<state_dir>/accounts/<name>.csv` (mode `0600`, listed in
+  `<state_dir>/accounts.json`) to try trades in and track them over time.
+- **csv** — a CSV you imported; read in place, never written.
+
+Clicking a row switches to it; the live sheet stays in the menu while a
+model account is active, so switching back is one click. **New account…**
+asks for a name and the account's fees per contract per side (prefilled
+with $1.26 for SPX/SPXW and $0.70 for XSP; **Edit fees** changes them
+later), creates the empty account and switches to it.
+
+On the **Model** tab, **Commit** (right of the ticket's header) books the
+modeled legs into the active model account as if they had been filled now:
+each leg at its mark unless you type a price, closing against the trades
+selected on Positions first and opening the rest in a new trade you name
+(or in the one selected trade). A dry-run preview shows the rows it will
+close and add, the fees and the net debit or credit before anything is
+written; the previous file is kept as `<name>.csv.bak`. Commit is greyed
+out on the live account and on imported CSVs. **Clear trades** never
+deletes an account's file.
 ## 6. Clear
 
 **"Clear trades" stops Wingspan showing the trades, and deletes nothing of
@@ -270,7 +297,7 @@ deploy for it beyond the interpreter.
 | what | path |
 |---|---|
 | config | `~/.config/wingspan/wingspan.toml` |
-| state | `~/.local/share/com.jbolinge.wingspan/state/` (mode `0700`): `snapshot.json`, `closes.json`, `trade_source.json`, `trade_source_cache.csv`, `trade_source_cache.json`, the self-installed `yfinance_bridge.py`, `demo/` |
+| state | `~/.local/share/com.jbolinge.wingspan/state/` (mode `0700`): `snapshot.json`, `closes.json`, `trade_source.json`, `trade_source_cache.csv`, `trade_source_cache.json`, `accounts.json` and `accounts/` (model accounts: `<name>.csv` + `<name>.csv.bak`, directory `0700`, files `0600`), the self-installed `yfinance_bridge.py`, `demo/` |
 | logs | `~/.local/share/com.jbolinge.wingspan/logs/` — daily-rolled, 7 kept; honours `RUST_LOG` |
 | window geometry | `~/.config/com.jbolinge.wingspan/` |
 
@@ -459,7 +486,7 @@ automates the container half; everything else here is manual.
       itself, and importing from it loads a book *(not verifiable in CI: the
       Playwright servers all boot with a source, and `--demo` is the
       devserver's floor — `DELETE /api/v1/trades/source` falls back to it —
-      so `kind: "empty"` is unreachable from a spec. `TradeSourceControl`'s
+      so `kind: "empty"` is unreachable from a spec. `AccountControl`'s
       vitest covers the dialog-opens half against a mock; nothing covers the
       whole path end to end)*
 - [ ] paste a published `/d/e/<id>/pub` link for a multi-tab sheet → the
@@ -475,6 +502,13 @@ automates the container half; everything else here is manual.
 - [ ] kill the network and relaunch → the cached book comes back marked
       stale and the full sheet id is absent from `app_config`, `settings_read`,
       the log file and the `trade_source` DTO *(not verifiable in CI)*
+- [ ] **accounts** with the real sheet loaded: the account button shows the
+      sheet tagged *live trades*; New account… creates and switches to an
+      empty model account; the live sheet is still in the menu and one click
+      brings it back (fetched again over the network); Commit on the Model
+      tab is greyed out on the sheet *(not verifiable in CI: Playwright has
+      no Google Sheet, so switching back to a live account over the network
+      is only covered by the Rust list tests)*
 
 ### Cutting a release
 

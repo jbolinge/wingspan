@@ -13,7 +13,7 @@
  *
  * So the answer is parked here, by `usePickCsvFile`'s *mutation-level*
  * callbacks — those the mutation itself runs, whether or not anything is
- * listening. `TradeSourceControl` reopens the dialog for a pick that outlived
+ * listening. `AccountControl` reopens the dialog for a pick that outlived
  * it, and the reopened `TradeSourceDialog` claims the outcome from here.
  *
  * Not app state: nothing here is persisted, and an outcome is claimed once.

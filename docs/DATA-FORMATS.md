@@ -1,7 +1,9 @@
 # Data formats
 
 Wingspan's input is the **Legs table** — a Google-Sheet tab or a CSV with
-the same columns — and this document is the parsing spec for it.
+the same columns — and this document is the parsing spec for it, and (for
+a model account's own CSV, since 0.6.0) the writing spec too
+(§[Writing rows](#writing-rows-commit)).
 
 The three thinkorswim (TOS) formats documented below are **no longer read
 by the application**. Their parsers stay in `wingspan-core` as test-only
@@ -154,6 +156,100 @@ carry:
 A tracker's own Legs tab typically carries more than this (`P/L`, `Days`,
 `Band`); the extra columns are cross-checks or silently ignored, and the
 table above is the contract.
+
+**A header with no rows is an empty book.** A Legs table whose header
+resolves and which has no data row (what `create_account` writes for a new
+model account: the example header and nothing else) loads as a valid book
+of 0 trades with **no warning at all** — in particular no
+`sheet_column_absent`, which describes data that is blank, and there is no
+data yet. Once the table has a row, an entirely blank `Opened`/`Open Price`
+column warns as usual.
+
+### Writing rows (commit)
+
+Since 0.6.0 Wingspan *writes* the Legs table in exactly one place: the
+Model tab's **Commit** (`commit_model`, `docs/IPC.md`) into a **model
+account**'s own file, `<state_dir>/accounts/<slug>.csv`, which Wingspan
+created. It never writes a Google Sheet, an imported CSV or `[trades]
+csv_path`. The writer is the parser's inverse — the rows it writes read
+back, through the rules above, as exactly the position committed — and
+`wingspan_core::commit` proves it by parsing its own output before the app
+writes a byte.
+
+**The file is rewritten whole, preserving everything it does not change.**
+Each record the parser reads is located by its byte offset; every record
+the commit does not touch — the header, a title block above it, rows of
+other trades, skipped rows, blank lines, columns Wingspan does not know,
+the UTF-8 BOM, the quoting and the line endings — is copied byte for byte.
+A modified record is re-serialised with standard CSV quoting (a field is
+quoted only when it holds a `,`, `"`, CR or LF). New records are appended at
+the end, with as many fields as the header record, in its column order, and
+terminated with the file's own line ending (CRLF when the header line ends
+in CRLF, else LF); a file whose last record has no line ending gets one
+before the first appended record. Cells are written into the column the
+parser reads — the first occurrence of a duplicated logical column. Cells
+for columns the writer does not fill (`Leg`, `Mark`, `Structure`, `P/L`,
+unknown ones) are empty on a new row.
+
+A commit needs the header to carry `#`, `Trade`, `Side`, `Qty`, `Opened`,
+`Open Price`, `Closed`, `Close Price`, `Fees`, `OCC Symbol` and `Key` (the
+file `create_account` writes does); `Status` and `Expiry` are written when
+present. A missing one refuses the commit — the writer never adds a column.
+
+**An opening row** (one per contract left to open after the closes):
+
+| column | written |
+|---|---|
+| `#` | the target trade's `#` (copied from its first row); for a new trade, the largest `#` in the file + 1 (1 in an empty file) |
+| `Trade` | the trade's name — the existing trade's `Trade` cell as the parser read it, or the new trade's name |
+| `Side` | `BUY` for a long (+) quantity, `SELL` for a short (−) one |
+| `Qty` | the unsigned quantity |
+| `Opened` | the valuation date, `YYYY-MM-DD` |
+| `Open Price` | the fill price per contract, in the contract's own dollars (an XSP row's are XSP's) |
+| `Closed`, `Close Price` | empty |
+| `Status` | `Open` |
+| `Fees` | the quantity × the account's per-contract fee for the row's underlying, to the cent |
+| `Expiry` | the contract's expiry, `YYYY-MM-DD` |
+| `OCC Symbol` | the compact TOS code (`SPXW261218P6500`, `SPX270219P6625`, `XSP261218P650`) |
+| `Key` | `<name> <open date>`, two pipes, then `YYYY-MM-DD HH:MM:SS` (below) |
+
+**Closing a row.** An open row (a row the parser read with no `Closed`
+date) closed completely keeps every cell except: `Closed` = the valuation
+date, `Close Price` = the fill price, `Status` = `Closed` (when the column
+exists), `Fees` = its old fees + `|qty| ×` the per-contract fee, and `P/L`
+emptied (when the column exists — the old figure no longer describes the
+row; `Mark` is kept). Rows close oldest first: by `Opened`, then `Key`'s
+instant, then position in the file.
+
+**Splitting a row.** An open row of quantity *n* closed by *k* < *n*
+becomes two records, in place, the closed one first:
+
+- the **closed** part — every cell copied, then `Qty` = *k*, `Closed`,
+  `Close Price`, `Status` as above, `P/L` emptied, and `Fees` = round(old
+  fees × *k*/*n*, cents, halves away from zero) + *k* × the per-contract fee;
+- the still-**open** remainder — every cell copied, then `Qty` = *n* − *k*,
+  `P/L` emptied, and `Fees` = old fees − round(old fees × *k*/*n*).
+
+Same `#`, `Trade`, `Side`, `Opened`, `Open Price` and `Key`, so both stay
+in the trade, the cost basis is unchanged, and the trade's fee total is the
+old one plus the closing fee exactly.
+
+**`Key`.** `<name> <open date>||<YYYY-MM-DD HH:MM:SS>`: field 0 names the
+trade instance and field 2 dates the row's own event; field 1 is empty —
+`Oct Strangle 2026-08-24||2026-08-24 10:12:35`, as `export-legs` writes it. A new trade's rows carry `<name>
+<valuation date>`; a row added to an existing trade copies field 0 from the
+trade's first row (no `Key` at all when that row has none, so the instance
+grouping cannot change). Field 2 is the commit's instant on the `[trades]
+timezone` clock (America/Chicago by default, like statement times),
+`%Y-%m-%d %H:%M:%S`. Its date can differ from `Opened` around midnight —
+`Opened` is the **valuation date** (New York's calendar, `docs/IPC.md`
+"Valuation date") — which is harmless: the instant only orders events
+within one date.
+
+**Numbers.** Prices are written as plain decimals with at least two
+decimals and no trailing zeros past them (`12.35`, `4.90`, `0.05`,
+`12.375`), never `$`, thousands separators or parentheses; fees always to
+the cent; quantities as integers.
 
 **Warnings.** Warnings are data with a severity and an anchor; malformed
 input never panics.
