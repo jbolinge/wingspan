@@ -214,6 +214,17 @@ function commandToRequest(command: string, args?: Record<string, unknown>): [str
       return ['/trades/source', { method: 'PUT', body: JSON.stringify({ source: request.source }) }]
     case 'clear_trade_source':
       return ['/trades/source', { method: 'DELETE' }]
+    case 'accounts':
+      return ['/accounts', get]
+    case 'select_account':
+      return ['/accounts/active', { method: 'PUT', body: JSON.stringify({ id: request.id }) }]
+    case 'create_account':
+      return ['/accounts', post(request)]
+    // The route has no `{id}` segment: the id travels in the body.
+    case 'update_account':
+      return ['/accounts', { method: 'PATCH', body: JSON.stringify(request) }]
+    case 'commit_model':
+      return ['/model/commit', post(request)]
     default:
       throw new Error(`unknown command ${command}`)
   }

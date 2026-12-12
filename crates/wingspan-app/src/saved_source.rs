@@ -285,6 +285,9 @@ pub fn recent(state_dir: &Path) -> Vec<RecentEntry> {
     let stored = read_record(state_dir).ok().flatten();
     let mut out: Vec<RecentEntry> = Vec::new();
     for entry in stored.map(|record| record.recent).unwrap_or_default() {
+        if is_model_entry(state_dir, &entry) {
+            continue;
+        }
         if entry.kind == SourceKind::Csv {
             if let Some(file) = &entry.path {
                 if !file.is_file() {
@@ -304,6 +307,26 @@ pub fn recent(state_dir: &Path) -> Vec<RecentEntry> {
         }
     }
     out
+}
+
+/// Whether `entry` is a model account's own file. Model accounts are listed
+/// from their registry, never from `recent` — otherwise switching between
+/// them would push the live sheet off the five-entry list.
+#[must_use]
+pub fn is_model_entry(state_dir: &Path, entry: &RecentEntry) -> bool {
+    entry.kind == SourceKind::Csv
+        && entry
+            .path
+            .as_deref()
+            .is_some_and(|file| crate::accounts::is_in_accounts_dir(state_dir, file))
+}
+
+/// [`push_recent`], except that a model account's own file is not
+/// remembered.
+pub fn push_recent_in(state_dir: &Path, list: &mut Vec<RecentEntry>, entry: RecentEntry) {
+    if !is_model_entry(state_dir, &entry) {
+        push_recent(list, entry);
+    }
 }
 
 /// Put `entry` at the front, remove any earlier mention of the same

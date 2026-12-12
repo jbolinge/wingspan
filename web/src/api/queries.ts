@@ -49,6 +49,15 @@ import type {
   WarningsResponse,
   WhatIfRequest,
   WhatIfResponse,
+  Account,
+  AccountsResponse,
+  CommitModelRequest,
+  CommitModelResponse,
+  CreateAccountRequest,
+  CreateAccountResponse,
+  SelectAccountRequest,
+  TradeSourceAccount,
+  UpdateAccountRequest,
 } from './types'
 
 export const queryKeys = {
@@ -67,6 +76,7 @@ export const queryKeys = {
   tradeSource: ['trades', 'source'] as const,
   warnings: ['warnings'] as const,
   config: ['config'] as const,
+  accounts: ['accounts'] as const,
   settings: ['settings'] as const,
   chainExpirations: ['chain-expirations'] as const,
   /** The underlying is part of the key: the same `(expiry, root)` is a different
@@ -526,10 +536,12 @@ export function useModelUniverseSync(): void {
  * selection or expansion pointing at a trade the new book does not have is
  * dropped. Called by `adoptNewSource` after it sets its own query data.
  */
-async function adoptBook(client: QueryClient): Promise<void> {
+export async function adoptBook(client: QueryClient): Promise<void> {
   await Promise.all([
     ...TRADE_DEPENDENT_KEYS.map((queryKey) => client.invalidateQueries({ queryKey })),
     client.invalidateQueries({ queryKey: queryKeys.config }),
+    // The account menu's active row follows the book.
+    client.invalidateQueries({ queryKey: queryKeys.accounts }),
   ])
   // Fetched, not read from cache: the import dialog can be the only thing
   // mounted, and an inactive query is invalidated without being refetched.
@@ -590,6 +602,112 @@ export function useSetTradeSource(): UseMutationResult<TradeSourceResponse, Erro
     mutationFn: (source: TradeSourceRequest) =>
       call<TradeSourceResponse>('set_trade_source', { request: { source } }),
     onSuccess: (data) => adoptNewSource(client, data),
+  })
+}
+
+/* ---------- accounts and commit (0.6.0) ---------- */
+
+/** `accounts` — the account menu's rows. Never fails server-side; a failed
+ *  transport simply leaves the menu on whatever `trade_source` says. */
+export function useAccounts(): UseQueryResult<AccountsResponse> {
+  return useQuery({
+    queryKey: queryKeys.accounts,
+    queryFn: () => call<AccountsResponse>('accounts'),
+  })
+}
+
+/**
+ * Is the active account one Commit may write to? True exactly for a model
+ * account, read from `trade_source.account` (so it is right before the
+ * `accounts` list has loaded). False for live, import, demo and empty.
+ */
+export function useActiveAccount(): {
+  account: TradeSourceAccount | null
+  writable: boolean
+  isLoading: boolean
+} {
+  const source = useTradeSource()
+  const account = source.data?.account ?? null
+  return { account, writable: account?.writable === true, isLoading: source.isLoading }
+}
+
+/** `select_account` — switch to an account by id; adopted like `set_trade_source`. */
+export function useSelectAccount(): UseMutationResult<TradeSourceResponse, Error, string> {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (id: string) =>
+      call<TradeSourceResponse>('select_account', { request: { id } satisfies SelectAccountRequest }),
+    onSuccess: (data) => adoptNewSource(client, data),
+  })
+}
+
+/** `create_account` — a new model account; selected at once unless `select: false`. */
+export function useCreateAccount(): UseMutationResult<
+  CreateAccountResponse,
+  Error,
+  CreateAccountRequest
+> {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: CreateAccountRequest) =>
+      call<CreateAccountResponse>('create_account', { request }),
+    onSuccess: async (data) => {
+      if (data.trade_source !== null) await adoptNewSource(client, data.trade_source)
+      else await client.invalidateQueries({ queryKey: queryKeys.accounts })
+    },
+  })
+}
+
+/** `update_account` — rename or change fees. Registry only: no book reload. */
+export function useUpdateAccount(): UseMutationResult<Account, Error, UpdateAccountRequest> {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: UpdateAccountRequest) => call<Account>('update_account', { request }),
+    onSuccess: () => client.invalidateQueries({ queryKey: queryKeys.accounts }),
+  })
+}
+
+/**
+ * `commit_model` — plan and, unless `dry_run`, write the legs to the active
+ * model account. A real commit reloads the book, so everything the book
+ * feeds is invalidated exactly like a source change; a dry run changes
+ * nothing and invalidates nothing. For the dialog's live preview prefer
+ * `useCommitPreview`; use this one's `mutate` for the real commit.
+ *
+ * The committed legs are cleared from the model **here**, not in the caller's
+ * `mutate` callback: React Query drops a `mutate`-level callback once the
+ * component that called it has unmounted, and legs left behind after a write
+ * that did happen would be one click away from being committed twice.
+ */
+export function useCommitModel(): UseMutationResult<CommitModelResponse, Error, CommitModelRequest> {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: CommitModelRequest) =>
+      call<CommitModelResponse>('commit_model', { request }),
+    onSuccess: (data, request) => {
+      if (request.dry_run || !data.committed) return undefined
+      useAppStore.getState().clearModel()
+      return adoptBook(client)
+    },
+  })
+}
+
+/**
+ * The Commit dialog's live preview: `commit_model` with `dry_run: true`,
+ * re-run whenever the request changes. Pass `null` to hold it (nothing to
+ * preview yet). `dry_run` is forced on here — this hook can never write.
+ */
+export function useCommitPreview(
+  request: Omit<CommitModelRequest, 'dry_run'> | null,
+): UseQueryResult<CommitModelResponse> {
+  return useQuery({
+    queryKey: ['commit-preview', request] as const,
+    queryFn: () =>
+      call<CommitModelResponse>('commit_model', { request: { ...request, dry_run: true } }),
+    enabled: request !== null,
+    retry: false,
+    gcTime: 0,
+    staleTime: 0,
   })
 }
 

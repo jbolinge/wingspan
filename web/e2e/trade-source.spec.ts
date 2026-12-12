@@ -25,7 +25,7 @@
  *  transport — every Playwright server boots with a source, and `DELETE
  *  /api/v1/trades/source` falls back to `--demo` rather than to nothing, so
  *  there is no way to reach the state where the dialog opens by itself.
- *  `web/src/components/TradeSourceControl.test.tsx` covers that half against
+ *  `web/src/components/AccountControl.test.tsx` covers that half against
  *  a mock; the end-to-end walk is a manual release-checklist item
  *  (`docs/DESKTOP.md` §15). Closing the gap properly needs a devserver flag
  *  that boots with no source at all, and a fourth web server to run it. */
@@ -34,7 +34,7 @@ import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import type { TradeSourceProbe, TradeSourceResponse } from '../src/api/types'
-import { gotoApp, REPO_ROOT, stageLegsCsv, tradeRows } from './helpers'
+import { gotoApp, REPO_ROOT, stageLegsCsv, tradeRows, openImportDialog } from './helpers'
 
 const STAGE_ROOT = resolve(REPO_ROOT, 'target/e2e-source')
 /** A plain copy of the committed fixture — same trades, a different path, so
@@ -46,7 +46,7 @@ const NOT_LEGS = resolve(STAGE_ROOT, 'not-legs.csv')
  *  `sheet_column_absent` warning for each of `Opened`/`Open Price`. */
 const MINIMAL_LEGS = resolve(STAGE_ROOT, 'minimal-legs.csv')
 
-const DEMO_LABEL = 'Trade source: demo book'
+const DEMO_LABEL = 'Account: demo book'
 const IMPORT_DIALOG = 'Import trades'
 
 async function sourceOf(request: APIRequestContext): Promise<TradeSourceResponse> {
@@ -83,7 +83,7 @@ test.describe('importing a trade source', () => {
     await gotoApp(page)
     await expect(page.getByRole('button', { name: DEMO_LABEL })).toBeVisible()
 
-    await page.getByRole('button', { name: DEMO_LABEL }).click()
+    await openImportDialog(page, DEMO_LABEL)
     const dialog = page.getByRole('dialog', { name: IMPORT_DIALOG })
     await dialog.getByRole('textbox', { name: 'CSV path' }).fill(ALT_LEGS)
     await dialog.getByRole('button', { name: 'Go' }).click()
@@ -108,7 +108,7 @@ test.describe('importing a trade source', () => {
     await dialog.getByRole('button', { name: 'Load & analyze' }).click()
     await expect(dialog).toBeHidden()
 
-    await expect(page.getByRole('button', { name: 'Trade source: alt-legs.csv' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Account: alt-legs.csv' })).toBeVisible()
     const after = await sourceOf(request)
     expect(after.kind).toBe('csv')
     expect(after.path).toMatch(/alt-legs\.csv$/)
@@ -117,7 +117,7 @@ test.describe('importing a trade source', () => {
   test('a CSV that is not a Legs table is refused inline', async ({ page, request }) => {
     await gotoApp(page)
 
-    await page.getByRole('button', { name: DEMO_LABEL }).click()
+    await openImportDialog(page, DEMO_LABEL)
     const dialog = page.getByRole('dialog', { name: IMPORT_DIALOG })
     await dialog.getByRole('textbox', { name: 'CSV path' }).fill(NOT_LEGS)
     await dialog.getByRole('button', { name: 'Go' }).click()
@@ -154,12 +154,12 @@ test.describe('importing a trade source', () => {
     expect(put.ok()).toBeTruthy()
 
     await gotoApp(page)
-    await expect(page.getByRole('button', { name: 'Trade source: alt-legs.csv' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Account: alt-legs.csv' })).toBeVisible()
     const before = await tradeRows(page).count()
 
     await page.getByRole('button', { name: '↻ reload' }).click()
 
-    await expect(page.getByRole('button', { name: 'Trade source: alt-legs.csv' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Account: alt-legs.csv' })).toBeVisible()
     await expect(tradeRows(page)).toHaveCount(before)
     const after = await sourceOf(request)
     expect(after.kind).toBe('csv')
@@ -168,7 +168,7 @@ test.describe('importing a trade source', () => {
 
   // A test proving the first-run empty state ("Import trades…" opens the
   // dialog on its own) is deliberately not here: it is already covered by
-  // `web/src/components/TradeSourceControl.test.tsx`. A Playwright version
+  // `web/src/components/AccountControl.test.tsx`. A Playwright version
   // would need a devserver that boots with no source at all, and the
   // documented `serve --demo [--legs <csv>]` surface does not provide one —
   // `DELETE /api/v1/trades/source` always falls back to the `--demo` book.

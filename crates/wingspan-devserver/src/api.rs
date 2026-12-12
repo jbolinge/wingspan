@@ -47,6 +47,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/chain", post(option_chain))
         .route("/model/contracts", put(set_model_contracts))
         .route("/model/orders", post(model_orders))
+        .route("/model/commit", post(commit_model))
+        .route(
+            "/accounts",
+            get(accounts).post(create_account).patch(update_account),
+        )
+        .route("/accounts/active", put(select_account))
         .route("/reconciliation", get(reconciliation))
         .route("/warnings", get(warnings))
         .route("/config", get(config))
@@ -197,6 +203,60 @@ async fn model_orders(
     JsonBody(request): JsonBody<dto::ModelOrdersRequest>,
 ) -> ApiResult<Json<dto::ModelOrdersResponse>> {
     Ok(Json(wingspan_app::service::model_orders(&state, &request)?))
+}
+
+// ---------------------------------------------------------------- accounts
+//
+// The account menu and the Model tab's Commit. No admission gate here, unlike
+// the desktop: no route takes a path — Rust derives every file from an id or
+// a display name, and a commit refuses unless the active source is a
+// registered model account.
+
+/// `GET /accounts` — the menu's rows. Never fails.
+async fn accounts(State(state): State<Arc<AppState>>) -> Json<dto::AccountsResponse> {
+    Json(wingspan_app::service::accounts(&state))
+}
+
+/// `PUT /accounts/active` — switch to an account by id.
+async fn select_account(
+    State(state): State<Arc<AppState>>,
+    JsonBody(request): JsonBody<dto::SelectAccountRequest>,
+) -> ApiResult<Json<dto::TradeSourceDto>> {
+    Ok(Json(
+        wingspan_app::service::select_account(&state, request).await?,
+    ))
+}
+
+/// `POST /accounts` — create a model account.
+async fn create_account(
+    State(state): State<Arc<AppState>>,
+    JsonBody(request): JsonBody<dto::CreateAccountRequest>,
+) -> ApiResult<Json<dto::CreateAccountResponse>> {
+    Ok(Json(
+        wingspan_app::service::create_account(&state, request).await?,
+    ))
+}
+
+/// `PATCH /accounts` — rename a model account or change its fees; the id is
+/// in the body.
+async fn update_account(
+    State(state): State<Arc<AppState>>,
+    JsonBody(request): JsonBody<dto::UpdateAccountRequest>,
+) -> ApiResult<Json<dto::AccountDto>> {
+    Ok(Json(wingspan_app::service::update_account(
+        &state, request,
+    )?))
+}
+
+/// `POST /model/commit` — write the modeled legs into the active model
+/// account's CSV (or, with `dry_run`, only say what it would write).
+async fn commit_model(
+    State(state): State<Arc<AppState>>,
+    JsonBody(request): JsonBody<dto::CommitModelRequest>,
+) -> ApiResult<Json<dto::CommitModelResponse>> {
+    Ok(Json(
+        wingspan_app::service::commit_model(&state, request).await?,
+    ))
 }
 
 /// 404 for an unknown API path, so a typo does not silently return the SPA.

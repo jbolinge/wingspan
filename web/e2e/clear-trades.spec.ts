@@ -21,13 +21,14 @@ import {
   stageLegsCsv,
   tradeRow,
   tradeRows,
+  openImportDialog,
 } from './helpers'
 
 const CLEAR_LOCAL_DIR = resolve(REPO_ROOT, 'target/e2e-source/clear-local')
 const CLEAR_LOCAL_CSV = resolve(CLEAR_LOCAL_DIR, 'clear-local-legs.csv')
 
-const DEMO_LABEL = 'Trade source: demo book'
-const LOCAL_LABEL = 'Trade source: clear-local-legs.csv'
+const DEMO_LABEL = 'Account: demo book'
+const LOCAL_LABEL = 'Account: clear-local-legs.csv'
 
 // The status-bar button is lowercase "clear trades", the dialog's confirm is
 // "Clear trades" — `exact` keeps role-name matching case-sensitive so the two
@@ -79,10 +80,14 @@ test.describe('with a CSV imported from this computer', () => {
     request,
   }) => {
     await gotoApp(page)
+    // Count only once the book has rendered: a bare count() right after
+    // navigation can read the table before its rows arrive and record 0.
+    await expect(tradeRow(page, 'BSH')).toBeVisible()
     const demoCount = await tradeRows(page).count()
+    expect(demoCount).toBeGreaterThan(0)
 
     // Load through the real dialog.
-    await page.getByRole('button', { name: DEMO_LABEL }).click()
+    await openImportDialog(page, DEMO_LABEL)
     const importDialog = page.getByRole('dialog', { name: 'Import trades' })
     await importDialog.getByRole('textbox', { name: 'CSV path' }).fill(CLEAR_LOCAL_CSV)
     await importDialog.getByRole('button', { name: 'Go' }).click()

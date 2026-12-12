@@ -11,10 +11,10 @@
  * up; above it, compact, on a narrower window.
  */
 
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { errorDetail } from '../../api/client'
-import { useModelSyncStatus, usePortfolio, useValuationDate } from '../../api/queries'
+import { useActiveAccount, useModelSyncStatus, usePortfolio, useValuationDate } from '../../api/queries'
 import type { PortfolioStats } from '../../api/types'
 import { fmtNumber, fmtQuote } from '../../lib/format'
 import {
@@ -29,6 +29,7 @@ import {
 import { RAIL_QUERY, useMediaQuery } from '../../lib/useMediaQuery'
 import { MAX_MODEL_LEGS, useAppStore, type ModelLeg } from '../../store/appStore'
 import { GREEK_UNITS } from '../units'
+import { CommitDialog } from './CommitDialog'
 import { ModelOrders } from './ModelOrders'
 
 /** A model is usually a lot or two, so its greeks get two decimals (four for
@@ -168,6 +169,9 @@ export function ModelTicket({
 }) {
   const removeModelLeg = useAppStore((s) => s.removeModelLeg)
   const sync = useModelSyncStatus()
+  const { account, writable } = useActiveAccount()
+  const [committing, setCommitting] = useState(false)
+  const canCommit = writable && legs.length > 0
   const rail = useMediaQuery(RAIL_QUERY)
   // The greeks are asked for on the legs still live on the server's date —
   // none until the first snapshot gives that date (the dashes stay up) — so
@@ -233,6 +237,25 @@ export function ModelTicket({
         <span className="num text-[10px] text-muted">
           {legs.length} leg{legs.length === 1 ? '' : 's'}
         </span>
+        {/* Always rendered, so the trader sees it exists: only a model
+            account takes a commit — the live account tracks the brokerage. */}
+        <button
+          type="button"
+          className="ws-btn ml-auto"
+          aria-disabled={!canCommit}
+          title={
+            !writable
+              ? 'Commit is for model accounts — the live account tracks the brokerage'
+              : legs.length === 0
+                ? 'Model a leg first'
+                : `Commit the modeled legs to ${account?.name ?? 'the account'}`
+          }
+          onClick={() => {
+            if (canCommit) setCommitting(true)
+          }}
+        >
+          Commit
+        </button>
       </header>
       {/* Its own line, sentence case and truncated (the whole story on hover):
           as a pill in the 18rem rail it wrapped to three uppercase lines and
@@ -350,6 +373,15 @@ export function ModelTicket({
             </p>
           ) : null}
         </footer>
+      ) : null}
+      {committing ? (
+        <CommitDialog
+          legs={legs}
+          marks={marks}
+          selectedIds={selectedIds}
+          accountName={account?.name ?? 'account'}
+          onClose={() => setCommitting(false)}
+        />
       ) : null}
     </section>
   )

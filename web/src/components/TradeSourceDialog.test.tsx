@@ -35,7 +35,7 @@ async function checkSheet(
   await user.click(screen.getByRole('button', { name: 'Check' }))
 }
 
-/** Wraps the dialog behind an opener button, the way `TradeSourceControl` does. */
+/** Wraps the dialog behind an opener button, the way `AccountControl` does. */
 function Opener() {
   const [open, setOpen] = useState(false)
   return (
@@ -192,7 +192,7 @@ describe('TradeSourceDialog', () => {
    * chooser: the native chooser is a window of its own, so the dialog can be
    * closed (Escape, the backdrop, the ✕) while it is still up. The pick has
    * to survive that — `usePickedFile` parks it outside React,
-   * `TradeSourceControl` reopens the dialog, and the file gets probed.
+   * `AccountControl` reopens the dialog, and the file gets probed.
    */
   it('a pick that lands after the dialog closed still reaches the app', async () => {
     enterTauri()
@@ -215,7 +215,7 @@ describe('TradeSourceDialog', () => {
     answer({ path: GOOD_CSV })
 
     // Nothing is mounted to claim the pick until something reopens the
-    // dialog — mirroring `TradeSourceControl`'s subscription to `usePickedFile`.
+    // dialog — mirroring `AccountControl`'s subscription to `usePickedFile`.
     // The mutation's own `onSuccess` (in `usePickCsvFile`) parks it
     // regardless, so give its promise chain a turn to flush.
     await waitFor(() => expect(usePickedFile.getState().pending).not.toBeNull())

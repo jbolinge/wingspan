@@ -388,6 +388,204 @@ pub struct TradeSourceDto {
     pub auto_refresh_secs: Option<u64>,
     /// Sources loaded before, most recent first, capped and de-duplicated.
     pub recent: Vec<RecentSourceDto>,
+    /// The active source as an account (additive since 0.6.0); `null` for
+    /// the demo book or nothing loaded.
+    pub account: Option<TradeSourceAccountDto>,
+}
+
+/// `trade_source.account`: `{ id, name, kind, writable }` — no floats, so
+/// [`TradeSourceDto`] keeps its `Eq`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TradeSourceAccountDto {
+    pub id: String,
+    pub name: String,
+    pub kind: crate::accounts::AccountKind,
+    pub writable: bool,
+}
+
+// ---------------------------------------------------------------- accounts
+
+/// A model account's fees, as numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct AccountFeesDto {
+    pub fee_per_contract: f64,
+    pub fee_per_contract_xsp: f64,
+}
+
+impl AccountFeesDto {
+    #[must_use]
+    pub fn of(fees: crate::accounts::Fees) -> Self {
+        Self {
+            fee_per_contract: money(fees.fee_per_contract),
+            fee_per_contract_xsp: money(fees.fee_per_contract_xsp),
+        }
+    }
+}
+
+/// One `accounts` row.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AccountDto {
+    pub id: String,
+    pub kind: crate::accounts::AccountKind,
+    /// The display name (model), the masked sheet label (live) or the
+    /// file's basename (import).
+    pub name: String,
+    /// `accounts/<slug>.csv` (model), the masked label (live) or the full
+    /// path (import).
+    pub label: String,
+    pub tab: Option<String>,
+    pub active: bool,
+    /// `true` exactly for a model account.
+    pub writable: bool,
+    pub fees: Option<AccountFeesDto>,
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+impl AccountDto {
+    #[must_use]
+    pub fn of(entry: &crate::accounts::Entry) -> Self {
+        let model = entry.model.as_ref();
+        Self {
+            id: entry.id.clone(),
+            kind: entry.kind,
+            name: entry.name.clone(),
+            label: entry.label.clone(),
+            tab: entry.tab.clone(),
+            active: entry.active,
+            writable: model.is_some(),
+            fees: model.map(|m| AccountFeesDto::of(m.fees())),
+            created_at: model.map(|m| m.created_at),
+        }
+    }
+}
+
+/// `accounts`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AccountsResponse {
+    pub accounts: Vec<AccountDto>,
+    pub active_id: Option<String>,
+    pub default_fees: AccountFeesDto,
+}
+
+/// `select_account`'s request.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SelectAccountRequest {
+    pub id: String,
+}
+
+/// `create_account`'s request — only `name` is required.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CreateAccountRequest {
+    pub name: String,
+    #[serde(default)]
+    pub fee_per_contract: Option<f64>,
+    #[serde(default)]
+    pub fee_per_contract_xsp: Option<f64>,
+    #[serde(default = "yes")]
+    pub select: bool,
+}
+
+/// `create_account`'s answer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CreateAccountResponse {
+    pub account: AccountDto,
+    /// What `select_account` answered; `null` when `select` was false.
+    pub trade_source: Option<TradeSourceDto>,
+}
+
+/// `update_account`'s request.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct UpdateAccountRequest {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub fee_per_contract: Option<f64>,
+    #[serde(default)]
+    pub fee_per_contract_xsp: Option<f64>,
+}
+
+// ------------------------------------------------------------------ commit
+
+/// One leg of `commit_model`: a modeled leg plus the price it books at.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct CommitLegDto {
+    pub contract: ModelContractDto,
+    pub qty: i32,
+    /// Absent or `null` = the current mark.
+    #[serde(default)]
+    pub price: Option<f64>,
+}
+
+/// `commit_model`'s request.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct CommitModelRequest {
+    pub legs: Vec<CommitLegDto>,
+    #[serde(default)]
+    pub trade_ids: Vec<String>,
+    #[serde(default)]
+    pub new_trade_name: Option<String>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitAccountDto {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommitTradeDto {
+    pub id: String,
+    pub name: String,
+    pub new: bool,
+}
+
+/// Where a leg's price came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommitPriceSource {
+    Given,
+    Mark,
+}
+
+/// A netted leg and the price it is booked at.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CommitPricedLegDto {
+    pub contract: ContractDto,
+    pub qty: i32,
+    pub price: f64,
+    pub price_source: CommitPriceSource,
+}
+
+/// One row closed or added.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CommitLineDto {
+    pub action: &'static str,
+    pub trade_id: String,
+    pub side: &'static str,
+    pub qty: u32,
+    pub tos_code: String,
+    pub price: f64,
+    pub fees: f64,
+}
+
+/// `commit_model`'s answer, for a dry run and a real commit alike.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CommitModelResponse {
+    pub committed: bool,
+    pub account: CommitAccountDto,
+    pub date: NaiveDate,
+    pub trade: Option<CommitTradeDto>,
+    pub legs: Vec<CommitPricedLegDto>,
+    pub lines: Vec<CommitLineDto>,
+    pub rows_closed: usize,
+    pub rows_split: usize,
+    pub rows_added: usize,
+    pub fees: f64,
+    pub net_cash: f64,
+    pub trades_open: usize,
+    pub trades_closed: usize,
 }
 
 /// One `recent` entry — enough to show it, never enough to leak the link.

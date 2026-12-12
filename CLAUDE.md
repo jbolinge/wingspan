@@ -72,6 +72,11 @@ provider specs and the golden acceptance numbers.
   deliberate exception, `TAURI_WEBVIEW_AUTOMATION=true`, without which the
   WebDriver smoke (`just smoke`) cannot drive the shipped binary at all.
   Do not "tidy" that condition away; see `docs/DESKTOP.md` §13.
+- The only trade files Wingspan ever writes are the model-account CSVs it
+  created itself under `<state_dir>/accounts/` (`commit_model`, which parses
+  its output back before the atomic write and keeps one `.bak`). A Google
+  Sheet, an imported CSV and `[trades] csv_path` are read in place and never
+  written, moved or renamed; Clear never deletes an account file.
 - No `remove_dir_all` anywhere in application code (R2); `clippy.toml`
   enforces it.
 - Every Tauri command's payload passes as a single `request` argument —

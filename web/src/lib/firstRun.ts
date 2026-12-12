@@ -3,7 +3,7 @@
  *
  * Lives outside the component so that "have we already decided?" survives
  * remounts (a tab switch must not re-prompt) while staying resettable from
- * vitest. Keeping it here also keeps `TradeSourceControl.tsx` exporting
+ * vitest. Keeping it here also keeps `AccountControl.tsx` exporting
  * nothing but its component, which is what React Fast Refresh needs.
  */
 

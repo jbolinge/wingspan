@@ -1,0 +1,1275 @@
+//! The commit planner and writer: model legs booked into a Legs table "as if
+//! they had been traded right now" — the inverse of [`crate::sheet`]'s
+//! parser, for the one file Wingspan ever writes (a model account's own CSV).
+//!
+//! The module is pure and synchronous: it takes the file's current text and
+//! hands back the new text plus a plan of what changed. Nothing here touches
+//! a disk, a clock or a quote — the caller supplies today's date, the
+//! instant, the fees and a price for every leg. `docs/DATA-FORMATS.md`
+//! §"Writing rows (commit)" is the spec; the rules below follow it.
+//!
+//! **Round-trip safety is the point.** [`plan`] never returns text it has not
+//! parsed back through the same [`sheet::parse_csv`] and
+//! [`crate::legs::assemble`] the book loads through: no new error-severity
+//! warning, no new skipped row, the row count the plan promised, and every
+//! trade's open quantity per contract equal to the old one plus exactly what
+//! was committed. Anything else is [`CommitError::Verify`] and the caller
+//! writes nothing.
+//!
+//! **Untouched bytes stay untouched.** Each record is located by its byte
+//! offset and copied verbatim unless the commit closes or splits it; the
+//! text before the header (a title block, a BOM), blank lines, columns
+//! Wingspan does not know and the file's own quoting and line endings all
+//! survive.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::{NaiveDate, NaiveDateTime};
+use rust_decimal::{Decimal, RoundingStrategy};
+
+use crate::contract::OptionContract;
+use crate::legs::{self, LegRow, LegSourceInfo};
+use crate::sheet::{self, Column, HeaderLayout, RowOrigin};
+use crate::warning::Severity;
+
+/// The header `create_account` writes: the example header of
+/// `docs/DATA-FORMATS.md`, in its order.
+pub const CANONICAL_HEADER: &str =
+    "#,Trade,Leg,Side,Qty,Opened,Open Price,Closed,Close Price,Mark,Status,Fees,Expiry,OCC Symbol,Structure,Key";
+
+/// The longest trade name a commit will write.
+pub const MAX_TRADE_NAME_CHARS: usize = 64;
+
+/// Columns a commit writes into; a header missing one refuses the commit
+/// (the writer never adds a column). `Status` and `Expiry` are written only
+/// when present.
+const REQUIRED: [Column; 11] = [
+    Column::InstanceNo,
+    Column::Trade,
+    Column::Side,
+    Column::Qty,
+    Column::Opened,
+    Column::OpenPrice,
+    Column::Closed,
+    Column::ClosePrice,
+    Column::Fees,
+    Column::Occ,
+    Column::Key,
+];
+
+/// Per-contract, per-side fees in dollars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommitFees {
+    /// SPX / SPXW.
+    pub per_contract: Decimal,
+    /// XSP.
+    pub per_contract_xsp: Decimal,
+}
+
+impl CommitFees {
+    /// The fee for one contract of `contract`'s underlying.
+    #[must_use]
+    pub fn for_contract(&self, contract: &OptionContract) -> Decimal {
+        if contract.underlying == "XSP" {
+            self.per_contract_xsp
+        } else {
+            self.per_contract
+        }
+    }
+}
+
+/// One netted leg with the price it is booked at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommitLeg {
+    pub contract: OptionContract,
+    /// Signed: `+` buys, `-` sells.
+    pub qty: i32,
+    /// Per contract, in the contract's own dollars; never negative.
+    pub price: Decimal,
+}
+
+/// Everything [`plan`] reads.
+#[derive(Debug, Clone)]
+pub struct CommitInput<'a> {
+    /// The account file's current text.
+    pub text: &'a str,
+    /// Netted: at most one leg per contract.
+    pub legs: Vec<CommitLeg>,
+    /// Trades the legs may close against and, when there is exactly one and
+    /// no new name, open into.
+    pub trade_ids: Vec<String>,
+    /// Open rows go to a new trade of this name; blank means none.
+    pub new_trade_name: Option<String>,
+    /// The valuation date: `Opened` / `Closed`.
+    pub today: NaiveDate,
+    /// The commit's instant on the configured clock (naive wall time), for
+    /// the `Key` event timestamp.
+    pub instant: NaiveDateTime,
+    pub fees: CommitFees,
+}
+
+/// Why a commit was refused. The mapping to the wire is the caller's:
+/// `NotFound` is 404, `Invalid` 422 `invalid-commit`, `Header` 422
+/// `invalid-trade-source`, `Verify` 500.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CommitError {
+    #[error("{0}")]
+    NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    Header(String),
+    #[error("{0}")]
+    Verify(String),
+}
+
+/// A fill's side — a close of a short row is a `Buy`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillSide {
+    Buy,
+    Sell,
+}
+
+/// Whether a line closes an existing row or opens a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineAction {
+    Open,
+    Close,
+}
+
+/// One row closed (fully or partly) or added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitLine {
+    pub action: LineAction,
+    pub trade_id: String,
+    pub side: FillSide,
+    /// Unsigned.
+    pub qty: u32,
+    pub tos_code: String,
+    pub price: Decimal,
+    /// This line's fees: `qty ×` the per-contract fee.
+    pub fees: Decimal,
+}
+
+/// Where the opening rows went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedTrade {
+    pub id: String,
+    pub name: String,
+    pub is_new: bool,
+}
+
+/// What a commit would do, and the file it would leave.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommitPlan {
+    /// The complete new file text — already parsed back and verified.
+    pub text: String,
+    /// Closes in file order, then opens in leg order.
+    pub lines: Vec<CommitLine>,
+    /// Existing rows marked closed (a split row counts once).
+    pub rows_closed: usize,
+    /// Of those, partly closed: each adds one still-open remainder row.
+    pub rows_split: usize,
+    /// New opening rows appended.
+    pub rows_added: usize,
+    /// Σ line fees.
+    pub fees: Decimal,
+    /// Credit `+`, debit `-`, after fees: Σ(-signed fill qty × price ×
+    /// multiplier) - fees.
+    pub net_cash: Decimal,
+    /// `None` when nothing opens.
+    pub trade: Option<PlannedTrade>,
+    /// The account's trade counts after the commit.
+    pub trades_open: usize,
+    pub trades_closed: usize,
+}
+
+/// A trade name a commit may write: trimmed, 1–[`MAX_TRADE_NAME_CHARS`]
+/// characters, no `|` (it would split the `Key`), no control character, and
+/// not starting `=`, `+`, `-` or `@` (a spreadsheet would read a formula).
+pub fn validate_trade_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    let chars = name.chars().count();
+    if chars == 0 {
+        return Err("the new trade needs a name".to_string());
+    }
+    if chars > MAX_TRADE_NAME_CHARS {
+        return Err(format!(
+            "a trade name is at most {MAX_TRADE_NAME_CHARS} characters, not {chars}"
+        ));
+    }
+    if name.contains('|') {
+        return Err("a trade name cannot contain `|`".to_string());
+    }
+    if name.chars().any(char::is_control) {
+        return Err("a trade name cannot contain a control character".to_string());
+    }
+    if name.starts_with(['=', '+', '-', '@']) {
+        return Err("a trade name cannot start with `=`, `+`, `-` or `@`".to_string());
+    }
+    Ok(name.to_string())
+}
+
+fn cents(d: Decimal) -> Decimal {
+    d.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+}
+
+/// A fee or money cell: always to the cent.
+fn fmt_cents(d: Decimal) -> String {
+    let mut c = cents(d);
+    c.rescale(2);
+    c.to_string()
+}
+
+/// A price cell: at least two decimals, no trailing zeros beyond them.
+fn fmt_price(d: Decimal) -> String {
+    let mut n = d.normalize();
+    if n.scale() < 2 {
+        n.rescale(2);
+    }
+    n.to_string()
+}
+
+/// Write `value` into field `idx`, padding a short record with empties.
+fn set(cells: &mut Vec<String>, idx: usize, value: String) {
+    if cells.len() <= idx {
+        cells.resize(idx + 1, String::new());
+    }
+    cells[idx] = value;
+}
+
+/// Empty field `idx` when it is there and non-empty — never widens a row.
+fn clear(cells: &mut [String], idx: usize) {
+    if let Some(cell) = cells.get_mut(idx) {
+        cell.clear();
+    }
+}
+
+/// One record as CSV text, no terminator, minimal quoting.
+fn serialize(cells: &[String]) -> String {
+    let mut writer = csv::WriterBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .quote_style(csv::QuoteStyle::Necessary)
+        .from_writer(Vec::new());
+    // Writing to a Vec cannot fail; a failure would only lose a row the
+    // read-back verification then refuses.
+    let _ = writer.write_record(cells);
+    let bytes = writer.into_inner().unwrap_or_default();
+    let mut text = String::from_utf8(bytes).unwrap_or_default();
+    while text.ends_with(['\n', '\r']) {
+        text.pop();
+    }
+    text
+}
+
+/// Where `slice`'s own record ends and its line break (plus any blank lines
+/// after it) begins.
+fn split_suffix(slice: &str) -> (&str, &str) {
+    let body = slice.trim_end_matches(['\n', '\r']);
+    slice.split_at(body.len())
+}
+
+/// A planned closing: `k` contracts of the parsed row `row`.
+struct Closing {
+    row: usize,
+    k: i32,
+}
+
+/// An opening: signed quantity of a contract.
+struct Opening {
+    contract: OptionContract,
+    qty: i32,
+    price: Decimal,
+}
+
+/// Where opening rows go.
+enum Target {
+    New {
+        name: String,
+        id: String,
+        number: u64,
+    },
+    Existing {
+        id: String,
+        /// Index (into the parsed rows) of the trade's first row.
+        first: usize,
+    },
+}
+
+/// The open signed quantity per `(trade id, TOS code)`.
+fn open_positions(rows: &[LegRow], ids: &[String]) -> BTreeMap<(String, String), i64> {
+    let mut map: BTreeMap<(String, String), i64> = BTreeMap::new();
+    for (row, id) in rows.iter().zip(ids) {
+        if row.closed_on.is_none() {
+            *map.entry((id.clone(), row.contract.to_tos_code()))
+                .or_default() += i64::from(row.qty);
+        }
+    }
+    map.retain(|_, q| *q != 0);
+    map
+}
+
+fn info_for(today: NaiveDate) -> LegSourceInfo {
+    LegSourceInfo {
+        label: String::new(),
+        as_of: today,
+        timezone: chrono_tz::UTC,
+    }
+}
+
+/// The read-back: parse `text` the way the book does and check it against
+/// what the plan promised. Returns the trade counts on success.
+fn verify(
+    old_rows: &[LegRow],
+    old_summary: &sheet::SheetSummary,
+    old_errors: usize,
+    expected: &BTreeMap<(String, String), i64>,
+    promised_rows: usize,
+    text: &str,
+    today: NaiveDate,
+) -> Result<(usize, usize), CommitError> {
+    let refuse = |why: String| {
+        CommitError::Verify(format!(
+            "the commit would not read back as intended ({why}); nothing was written"
+        ))
+    };
+    let (rows, summary, parse_warnings) = sheet::parse_csv(text, RowOrigin::Csv);
+    if rows.len() != promised_rows {
+        return Err(refuse(format!(
+            "{} rows instead of {promised_rows}",
+            rows.len()
+        )));
+    }
+    if summary.rows_skipped > old_summary.rows_skipped {
+        return Err(refuse("a row would be skipped".to_string()));
+    }
+    let (assembled, assembly_warnings) = legs::assemble(rows.clone(), &info_for(today), today);
+    let errors = parse_warnings
+        .iter()
+        .chain(&assembly_warnings)
+        .filter(|w| w.severity() == Severity::Error)
+        .count();
+    if errors > old_errors {
+        return Err(refuse("a new error-level warning would appear".to_string()));
+    }
+    let new_ids = legs::trade_ids(&rows, today);
+    if &open_positions(&rows, &new_ids) != expected {
+        return Err(refuse("the open positions differ".to_string()));
+    }
+    let _ = old_rows;
+    let open = assembled.iter().filter(|t| t.is_open()).count();
+    Ok((open, assembled.len() - open))
+}
+
+/// Plan a commit and produce the new file text.
+///
+/// See the module docs for the rules; `docs/DATA-FORMATS.md` is the spec.
+#[allow(clippy::too_many_lines)]
+pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
+    let text = input.text;
+    let today = input.today;
+
+    // ---- the file as the parser reads it
+    let records = sheet::read_records(text);
+    let layout: HeaderLayout = sheet::locate_header(&records).ok_or_else(|| {
+        CommitError::Header("the account file has no readable Legs header".to_string())
+    })?;
+    for column in REQUIRED {
+        if !layout.columns.contains_key(&column) {
+            return Err(CommitError::Header(format!(
+                "the account file's header has no {} column; a commit never adds one",
+                column.display()
+            )));
+        }
+    }
+    let col = |c: Column| layout.columns.get(&c).copied();
+    let need = |c: Column| layout.columns[&c];
+
+    let mut starts: Vec<usize> = Vec::with_capacity(records.len());
+    for record in &records {
+        let byte = record
+            .position()
+            .and_then(|p| usize::try_from(p.byte()).ok())
+            .ok_or_else(|| {
+                CommitError::Verify("a record has no byte position; nothing was written".into())
+            })?;
+        // The csv crate can report the start of a record after a CRLF as the
+        // `\n` of that CRLF. A record never begins with a line break (blank
+        // lines are skipped), so step past any: they belong to the record
+        // before.
+        let skip = text.get(byte..).map_or(0, |rest| {
+            rest.len() - rest.trim_start_matches(['\r', '\n']).len()
+        });
+        starts.push(byte + skip);
+    }
+    let slice_of = |r: usize| -> Result<&str, CommitError> {
+        let end = starts.get(r + 1).copied().unwrap_or(text.len());
+        text.get(starts[r]..end).ok_or_else(|| {
+            CommitError::Verify("a record boundary is not valid text; nothing was written".into())
+        })
+    };
+    let prefix = text.get(..starts[0]).ok_or_else(|| {
+        CommitError::Verify("the file's start is not valid text; nothing was written".into())
+    })?;
+    let eol = if split_suffix(slice_of(layout.index)?).1.starts_with("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+
+    let (rows, old_summary, old_parse_warnings) = sheet::parse_csv(text, RowOrigin::Csv);
+    let ids = legs::trade_ids(&rows, today);
+    let (_, old_assembly_warnings) = legs::assemble(rows.clone(), &info_for(today), today);
+    let old_errors = old_parse_warnings
+        .iter()
+        .chain(&old_assembly_warnings)
+        .filter(|w| w.severity() == Severity::Error)
+        .count();
+
+    // ---- the legs
+    if input.legs.is_empty() {
+        return Err(CommitError::Invalid("nothing to commit".to_string()));
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for leg in &input.legs {
+        if leg.qty == 0 {
+            return Err(CommitError::Invalid("a leg has no quantity".to_string()));
+        }
+        if leg.contract.multiplier != 100 {
+            return Err(CommitError::Invalid(format!(
+                "{} has multiplier {}; a Legs row cannot carry one other than 100",
+                leg.contract.to_tos_code(),
+                leg.contract.multiplier
+            )));
+        }
+        if leg.price < Decimal::ZERO {
+            return Err(CommitError::Invalid(format!(
+                "{} has a negative price",
+                leg.contract.to_tos_code()
+            )));
+        }
+        if !seen.insert(leg.contract.to_tos_code()) {
+            return Err(CommitError::Invalid(format!(
+                "{} appears twice; net the legs first",
+                leg.contract.to_tos_code()
+            )));
+        }
+    }
+
+    // ---- the trades the legs may touch
+    let mut selected: Vec<String> = Vec::new();
+    for id in &input.trade_ids {
+        if !selected.contains(id) {
+            selected.push(id.clone());
+        }
+    }
+    let mut selected_rows: BTreeSet<usize> = BTreeSet::new();
+    for id in &selected {
+        let members: Vec<usize> = ids
+            .iter()
+            .enumerate()
+            .filter(|(_, rid)| *rid == id)
+            .map(|(i, _)| i)
+            .collect();
+        if members.is_empty() {
+            return Err(CommitError::NotFound(format!(
+                "no trade `{id}` in the account file"
+            )));
+        }
+        if members.iter().all(|&i| rows[i].closed_on.is_some()) {
+            return Err(CommitError::Invalid(format!(
+                "trade `{id}` is closed; there is nothing in it to close or add to"
+            )));
+        }
+        selected_rows.extend(members);
+    }
+
+    let new_name = match input.new_trade_name.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(name) => Some(validate_trade_name(name).map_err(CommitError::Invalid)?),
+    };
+
+    // ---- closing first, FIFO
+    let mut closings: Vec<Closing> = Vec::new();
+    let mut openings: Vec<Opening> = Vec::new();
+    for leg in &input.legs {
+        let code = leg.contract.to_tos_code();
+        let mut candidates: Vec<usize> = selected_rows
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let row = &rows[i];
+                row.closed_on.is_none()
+                    && row.contract.to_tos_code() == code
+                    && row.qty.signum() == -leg.qty.signum()
+            })
+            .collect();
+        candidates.sort_by_key(|&i| (rows[i].opened_on, rows[i].instant, i));
+        let mut remaining = leg.qty.unsigned_abs();
+        for i in candidates {
+            if remaining == 0 {
+                break;
+            }
+            let held = rows[i].qty.unsigned_abs();
+            let k = remaining.min(held);
+            closings.push(Closing {
+                row: i,
+                k: i32::try_from(k).unwrap_or(i32::MAX),
+            });
+            remaining -= k;
+        }
+        if remaining > 0 {
+            let signed = i32::try_from(remaining).unwrap_or(i32::MAX) * leg.qty.signum();
+            openings.push(Opening {
+                contract: leg.contract.clone(),
+                qty: signed,
+                price: leg.price,
+            });
+        }
+    }
+
+    // ---- where the opening rows go
+    let target: Option<Target> = if openings.is_empty() {
+        None
+    } else if let Some(name) = &new_name {
+        let id = crate::trade::Trade::slug(name, today);
+        if ids.contains(&id) {
+            return Err(CommitError::Invalid(format!(
+                "a trade `{id}` already exists; add to it instead of naming a new one"
+            )));
+        }
+        let number = rows
+            .iter()
+            .filter_map(|r| r.instance_no)
+            .max()
+            .map_or(1, |m| u64::from(m) + 1);
+        Some(Target::New {
+            name: name.clone(),
+            id,
+            number,
+        })
+    } else if selected.len() == 1 {
+        let first = ids
+            .iter()
+            .position(|id| *id == selected[0])
+            .unwrap_or_default();
+        Some(Target::Existing {
+            id: selected[0].clone(),
+            first,
+        })
+    } else {
+        return Err(CommitError::Invalid(
+            "name the new trade: these legs open a position and no single trade was chosen to \
+             add it to"
+                .to_string(),
+        ));
+    };
+
+    // ---- the lines (closes in file order, then opens)
+    let mut close_by_record: BTreeMap<usize, i32> = BTreeMap::new();
+    let mut closes: Vec<(usize, CommitLine)> = Vec::new();
+    let price_of: BTreeMap<String, Decimal> = input
+        .legs
+        .iter()
+        .map(|l| (l.contract.to_tos_code(), l.price))
+        .collect();
+    let mut rows_split = 0;
+    for closing in &closings {
+        let row = &rows[closing.row];
+        let record = row.origin.row().and_then(|n| usize::try_from(n).ok());
+        let Some(record) = record
+            .and_then(|n| n.checked_sub(1))
+            .filter(|&r| r < records.len())
+        else {
+            return Err(CommitError::Verify(
+                "a row has no record position; nothing was written".to_string(),
+            ));
+        };
+        close_by_record.insert(record, closing.k);
+        if closing.k < row.qty.abs() {
+            rows_split += 1;
+        }
+        let code = row.contract.to_tos_code();
+        let k = u32::try_from(closing.k).unwrap_or_default();
+        closes.push((
+            record,
+            CommitLine {
+                action: LineAction::Close,
+                trade_id: ids[closing.row].clone(),
+                // Closing a long row sells; closing a short row buys.
+                side: if row.qty > 0 {
+                    FillSide::Sell
+                } else {
+                    FillSide::Buy
+                },
+                qty: k,
+                price: price_of.get(&code).copied().unwrap_or_default(),
+                fees: Decimal::from(k) * input.fees.for_contract(&row.contract),
+                tos_code: code,
+            },
+        ));
+    }
+    closes.sort_by_key(|(record, _)| *record);
+
+    let (target_id, target_name, target_new) = match &target {
+        Some(Target::New { name, id, .. }) => (id.clone(), name.clone(), true),
+        Some(Target::Existing { id, first }) => (id.clone(), rows[*first].trade.clone(), false),
+        None => (String::new(), String::new(), false),
+    };
+    let mut lines: Vec<CommitLine> = closes.into_iter().map(|(_, line)| line).collect();
+    for opening in &openings {
+        let qty = opening.qty.unsigned_abs();
+        lines.push(CommitLine {
+            action: LineAction::Open,
+            trade_id: target_id.clone(),
+            side: if opening.qty > 0 {
+                FillSide::Buy
+            } else {
+                FillSide::Sell
+            },
+            qty,
+            tos_code: opening.contract.to_tos_code(),
+            price: opening.price,
+            fees: Decimal::from(qty) * input.fees.for_contract(&opening.contract),
+        });
+    }
+
+    // ---- the new text
+    let mut out = String::with_capacity(text.len() + 256 * (openings.len() + 1));
+    out.push_str(prefix);
+    let status_col = col(Column::Status);
+    let pnl_col = col(Column::Pnl);
+    let expiry_col = col(Column::Expiry);
+    let today_iso = today.format("%Y-%m-%d").to_string();
+    for (r, _) in records.iter().enumerate() {
+        let slice = slice_of(r)?;
+        let Some(&k) = close_by_record.get(&r) else {
+            out.push_str(slice);
+            continue;
+        };
+        let row = rows
+            .iter()
+            .find(|row| row.origin.row() == Some(r as u64 + 1))
+            .ok_or_else(|| {
+                CommitError::Verify("a closed row is missing from the parse".to_string())
+            })?;
+        let (_, suffix) = split_suffix(slice);
+        let held = row.qty.abs();
+        let fee = input.fees.for_contract(&row.contract);
+        let close_fee = Decimal::from(k) * fee;
+        let price = price_of
+            .get(&row.contract.to_tos_code())
+            .copied()
+            .unwrap_or_default();
+        let original: Vec<String> = records[r].iter().map(str::to_string).collect();
+
+        let mut closed = original.clone();
+        set(&mut closed, need(Column::Closed), today_iso.clone());
+        set(&mut closed, need(Column::ClosePrice), fmt_price(price));
+        if let Some(i) = status_col {
+            set(&mut closed, i, "Closed".to_string());
+        }
+        if let Some(i) = pnl_col {
+            clear(&mut closed, i);
+        }
+        if k == held {
+            set(
+                &mut closed,
+                need(Column::Fees),
+                fmt_cents(row.fees + close_fee),
+            );
+            out.push_str(&serialize(&closed));
+            out.push_str(if suffix.is_empty() { "" } else { suffix });
+        } else {
+            let share = cents(row.fees * Decimal::from(k) / Decimal::from(held));
+            set(&mut closed, need(Column::Qty), k.to_string());
+            set(
+                &mut closed,
+                need(Column::Fees),
+                fmt_cents(share + close_fee),
+            );
+            let mut rest = original;
+            set(&mut rest, need(Column::Qty), (held - k).to_string());
+            set(&mut rest, need(Column::Fees), fmt_cents(row.fees - share));
+            if let Some(i) = pnl_col {
+                clear(&mut rest, i);
+            }
+            out.push_str(&serialize(&closed));
+            out.push_str(eol);
+            out.push_str(&serialize(&rest));
+            out.push_str(suffix);
+        }
+    }
+
+    // ---- appended opening rows
+    let key_stamp = input.instant.format("%Y-%m-%d %H:%M:%S").to_string();
+    let (number_cell, trade_cell, key_prefix): (String, String, Option<String>) = match &target {
+        None => (String::new(), String::new(), None),
+        Some(Target::New { name, number, .. }) => (
+            number.to_string(),
+            name.clone(),
+            Some(format!("{name} {today_iso}")),
+        ),
+        Some(Target::Existing { first, .. }) => {
+            let record = rows[*first]
+                .origin
+                .row()
+                .and_then(|n| usize::try_from(n).ok())
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| records.get(n));
+            let cell = |c: Column| {
+                record
+                    .and_then(|rec| rec.get(need(c)))
+                    .map(str::trim)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let key0 = cell(Column::Key)
+                .split('|')
+                .next()
+                .map(|f| f.trim().to_string())
+                .filter(|f| !f.is_empty());
+            (cell(Column::InstanceNo), rows[*first].trade.clone(), key0)
+        }
+    };
+    for opening in &openings {
+        let mut cells = vec![String::new(); layout.width];
+        let qty = opening.qty.unsigned_abs();
+        let fee = Decimal::from(qty) * input.fees.for_contract(&opening.contract);
+        set(&mut cells, need(Column::InstanceNo), number_cell.clone());
+        set(&mut cells, need(Column::Trade), trade_cell.clone());
+        set(
+            &mut cells,
+            need(Column::Side),
+            if opening.qty > 0 { "BUY" } else { "SELL" }.to_string(),
+        );
+        set(&mut cells, need(Column::Qty), qty.to_string());
+        set(&mut cells, need(Column::Opened), today_iso.clone());
+        set(
+            &mut cells,
+            need(Column::OpenPrice),
+            fmt_price(opening.price),
+        );
+        set(&mut cells, need(Column::Fees), fmt_cents(fee));
+        set(
+            &mut cells,
+            need(Column::Occ),
+            opening.contract.to_tos_code(),
+        );
+        if let Some(i) = status_col {
+            set(&mut cells, i, "Open".to_string());
+        }
+        if let Some(i) = expiry_col {
+            set(
+                &mut cells,
+                i,
+                opening.contract.expiry.format("%Y-%m-%d").to_string(),
+            );
+        }
+        if let Some(key) = &key_prefix {
+            set(&mut cells, need(Column::Key), format!("{key}||{key_stamp}"));
+        }
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(eol);
+        }
+        out.push_str(&serialize(&cells));
+        out.push_str(eol);
+    }
+
+    // ---- verify
+    let rows_added = openings.len();
+    let mut expected = open_positions(&rows, &ids);
+    for closing in &closings {
+        let row = &rows[closing.row];
+        *expected
+            .entry((ids[closing.row].clone(), row.contract.to_tos_code()))
+            .or_default() -= i64::from(closing.k) * i64::from(row.qty.signum());
+    }
+    for opening in &openings {
+        *expected
+            .entry((target_id.clone(), opening.contract.to_tos_code()))
+            .or_default() += i64::from(opening.qty);
+    }
+    expected.retain(|_, q| *q != 0);
+    let (trades_open, trades_closed) = verify(
+        &rows,
+        &old_summary,
+        old_errors,
+        &expected,
+        rows.len() + rows_added + rows_split,
+        &out,
+        today,
+    )?;
+
+    let fees: Decimal = lines.iter().map(|l| l.fees).sum();
+    let gross: Decimal = lines
+        .iter()
+        .map(|l| {
+            let sign = match l.side {
+                FillSide::Sell => Decimal::ONE,
+                FillSide::Buy => -Decimal::ONE,
+            };
+            sign * Decimal::from(l.qty) * l.price * Decimal::from(100)
+        })
+        .sum();
+
+    Ok(CommitPlan {
+        text: out,
+        lines,
+        rows_closed: closings.len(),
+        rows_split,
+        rows_added,
+        fees,
+        net_cash: gross - fees,
+        trade: target.map(|_| PlannedTrade {
+            id: target_id,
+            name: target_name,
+            is_new: target_new,
+        }),
+        trades_open,
+        trades_closed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, d).unwrap()
+    }
+
+    fn contract(code: &str) -> OptionContract {
+        OptionContract::from_tos_code_any(code, 100).unwrap()
+    }
+
+    fn fees() -> CommitFees {
+        CommitFees {
+            per_contract: dec!(1.26),
+            per_contract_xsp: dec!(0.70),
+        }
+    }
+
+    fn leg(code: &str, qty: i32, price: Decimal) -> CommitLeg {
+        CommitLeg {
+            contract: contract(code),
+            qty,
+            price,
+        }
+    }
+
+    fn input(text: &str, legs: Vec<CommitLeg>) -> CommitInput<'_> {
+        CommitInput {
+            text,
+            legs,
+            trade_ids: Vec::new(),
+            new_trade_name: None,
+            today: date(2026, 12, 11),
+            instant: date(2026, 12, 11).and_hms_opt(9, 30, 5).unwrap(),
+            fees: fees(),
+        }
+    }
+
+    fn header_only() -> String {
+        format!("{CANONICAL_HEADER}\n")
+    }
+
+    const IC: &str = "SPXW261218P6500";
+    const IC2: &str = "SPXW261218P6400";
+
+    fn opened(name: &str, legs: Vec<CommitLeg>) -> String {
+        let text = header_only();
+        let mut i = input(&text, legs);
+        i.new_trade_name = Some(name.to_string());
+        plan(&i).unwrap().text
+    }
+
+    #[test]
+    fn a_header_only_file_opens_a_new_trade_in_the_documented_spelling() {
+        let text = header_only();
+        let mut i = input(
+            &text,
+            vec![leg(IC, -1, dec!(12.35)), leg(IC2, 1, dec!(3.1))],
+        );
+        i.new_trade_name = Some("Iron fly".to_string());
+        let p = plan(&i).unwrap();
+        let mut lines = p.text.lines();
+        assert_eq!(lines.next(), Some(CANONICAL_HEADER));
+        let a = lines.next().unwrap();
+        assert_eq!(
+            a,
+            "1,Iron fly,,SELL,1,2026-12-11,12.35,,,,Open,1.26,2026-12-18,SPXW261218P6500,,Iron fly 2026-12-11||2026-12-11 09:30:05"
+        );
+        assert!(lines.next().unwrap().contains(",BUY,1,2026-12-11,3.10,"));
+        assert_eq!(p.rows_added, 2);
+        assert_eq!(p.rows_closed, 0);
+        assert_eq!(p.fees, dec!(2.52));
+        // sold 12.35, bought 3.10, two 1.26 fees.
+        assert_eq!(p.net_cash, dec!(1235) - dec!(310) - dec!(2.52));
+        let trade = p.trade.unwrap();
+        assert!(trade.is_new);
+        assert_eq!(trade.id, "iron-fly-2026-12-11");
+        assert_eq!((p.trades_open, p.trades_closed), (1, 0));
+    }
+
+    #[test]
+    fn xsp_legs_carry_the_xsp_fee() {
+        let text = header_only();
+        let mut i = input(&text, vec![leg("XSP261218P650", 2, dec!(1.5))]);
+        i.new_trade_name = Some("X".to_string());
+        let p = plan(&i).unwrap();
+        assert_eq!(p.fees, dec!(1.40));
+        assert!(p.text.contains(",XSP261218P650,"));
+    }
+
+    #[test]
+    fn opening_with_no_name_and_no_single_trade_is_refused() {
+        let text = header_only();
+        let err = plan(&input(&text, vec![leg(IC, 1, dec!(1))])).unwrap_err();
+        assert!(matches!(err, CommitError::Invalid(m) if m.contains("name the new trade")));
+    }
+
+    #[test]
+    fn bad_names_are_refused() {
+        for bad in ["a|b", "=SUM(A1)", "+1", "-x", "@h", "a\nb", &"x".repeat(65)] {
+            assert!(validate_trade_name(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(validate_trade_name("  M200 CD  ").unwrap(), "M200 CD");
+        assert!(validate_trade_name("   ").is_err());
+    }
+
+    #[test]
+    fn a_full_close_keeps_every_cell_and_adds_the_closing_fee() {
+        let base = opened("T", vec![leg(IC, -2, dec!(10))]);
+        let mut i = input(&base, vec![leg(IC, 2, dec!(4.5))]);
+        i.trade_ids = vec!["t-2026-12-11".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!((p.rows_closed, p.rows_split, p.rows_added), (1, 0, 0));
+        let row = p.text.lines().nth(1).unwrap();
+        assert_eq!(
+            row,
+            "1,T,,SELL,2,2026-12-11,10.00,2026-12-11,4.50,,Closed,5.04,2026-12-18,SPXW261218P6500,,T 2026-12-11||2026-12-11 09:30:05"
+        );
+        assert_eq!(p.lines[0].side, FillSide::Buy);
+        assert_eq!(p.lines[0].fees, dec!(2.52));
+        assert!(p.trade.is_none());
+        assert_eq!((p.trades_open, p.trades_closed), (0, 1));
+        // short 2 at 10, bought back at 4.5: +1100 - 2.52 closing fee.
+        assert_eq!(p.net_cash, dec!(-900) - dec!(2.52));
+    }
+
+    #[test]
+    fn a_partial_close_splits_the_row_and_preserves_the_fee_total() {
+        let base = opened("T", vec![leg(IC, 3, dec!(10))]); // fees 3.78
+        let mut i = input(&base, vec![leg(IC, -1, dec!(12))]);
+        i.trade_ids = vec!["t-2026-12-11".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!((p.rows_closed, p.rows_split), (1, 1));
+        let rows: Vec<&str> = p.text.lines().skip(1).collect();
+        assert_eq!(rows.len(), 2);
+        // closed first: share round(3.78/3)=1.26 + 1.26 closing
+        assert!(
+            rows[0].contains(",BUY,1,2026-12-11,10.00,2026-12-11,12.00,,Closed,2.52,"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].contains(",BUY,2,2026-12-11,10.00,,,,Open,2.52,"),
+            "{}",
+            rows[1]
+        );
+        let (parsed, _, _) = sheet::parse_csv(&p.text, RowOrigin::Csv);
+        let total: Decimal = parsed.iter().map(|r| r.fees).sum();
+        assert_eq!(total, dec!(3.78) + dec!(1.26));
+    }
+
+    #[test]
+    fn closes_go_oldest_first_across_trades() {
+        let a = format!(
+            "{CANONICAL_HEADER}\n\
+             1,A,,BUY,1,2026-12-01,5.00,,,,Open,1.26,2026-12-18,{IC},,A 2026-12-01||2026-12-01 09:00:00\n\
+             2,B,,BUY,1,2026-11-20,5.00,,,,Open,1.26,2026-12-18,{IC},,B 2026-11-20||2026-11-20 09:00:00\n"
+        );
+        let mut i = input(&a, vec![leg(IC, -1, dec!(6))]);
+        i.trade_ids = vec!["a-2026-12-01".into(), "b-2026-11-20".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!(p.lines[0].trade_id, "b-2026-11-20");
+        let rows: Vec<&str> = p.text.lines().skip(1).collect();
+        assert!(rows[0].contains("Open"), "A untouched: {}", rows[0]);
+        assert!(rows[1].contains("Closed"), "B closed: {}", rows[1]);
+    }
+
+    #[test]
+    fn what_is_left_after_closing_opens_in_the_single_chosen_trade() {
+        let base = opened("T", vec![leg(IC, 1, dec!(10))]);
+        let mut i = input(&base, vec![leg(IC, -3, dec!(12))]);
+        i.trade_ids = vec!["t-2026-12-11".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!((p.rows_closed, p.rows_added), (1, 1));
+        let last = p.text.lines().last().unwrap();
+        // copies `#`, Trade and Key field 0 from the trade's first row
+        assert!(
+            last.starts_with("1,T,,SELL,2,2026-12-11,12.00,,,,Open,2.52,2026-12-18,"),
+            "{last}"
+        );
+        assert!(
+            last.ends_with("T 2026-12-11||2026-12-11 09:30:05"),
+            "{last}"
+        );
+        assert!(!p.trade.unwrap().is_new);
+    }
+
+    #[test]
+    fn untouched_bytes_survive_quoting_crlf_bom_title_and_unknown_columns() {
+        let text = "\u{feff}My account,,,\r\n\
+            Trade,Side,Qty,OCC Symbol,Opened,Open Price,Closed,Close Price,Fees,Key,#,Notes\r\n\
+            \"Odd, name\",BUY,2,SPXW261218P6500,2026-12-01,5,,,2.52,\"Odd, name 2026-12-01||2026-12-01 09:00:00\",7,\"a \"\"note\"\"\"\r\n\
+            \r\n\
+            Other,SELL,1,SPXW261218P6400,2026-12-02,6,,,1.26,,8,keep";
+        let mut i = input(text, vec![leg(IC, -1, dec!(7))]);
+        i.trade_ids = vec!["odd-name-2026-12-01".into()];
+        let p = plan(&i).unwrap();
+        assert!(p.text.starts_with("\u{feff}My account,,,\r\nTrade,Side"));
+        assert!(p
+            .text
+            .contains("\r\n\r\nOther,SELL,1,SPXW261218P6400,2026-12-02,6,,,1.26,,8,keep"));
+        // the split pair keeps the quoted name and the Notes cell
+        assert!(p
+            .text
+            .contains("\"Odd, name\",BUY,1,SPXW261218P6500,2026-12-01,5,2026-12-11,7.00,"));
+        assert!(p.text.contains("\"a \"\"note\"\"\""));
+        assert!(p.text.contains("\r\n"));
+        assert!(!p.text.replace("\r\n", "").contains('\n'), "{:?}", p.text);
+    }
+
+    #[test]
+    fn a_missing_required_column_is_a_header_error() {
+        let text = "Trade,Side,Qty,OCC Symbol\nM,BUY,1,SPXW261218P6500\n";
+        let mut i = input(text, vec![leg(IC, 1, dec!(1))]);
+        i.new_trade_name = Some("N".into());
+        let err = plan(&i).unwrap_err();
+        assert!(
+            matches!(&err, CommitError::Header(m) if m.contains('#')),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn unknown_and_closed_trades_are_refused() {
+        let base = opened("T", vec![leg(IC, 1, dec!(10))]);
+        let mut i = input(&base, vec![leg(IC, -1, dec!(10))]);
+        i.trade_ids = vec!["nope".into()];
+        assert!(matches!(plan(&i), Err(CommitError::NotFound(_))));
+        i.trade_ids = vec!["t-2026-12-11".into()];
+        let closed = plan(&i).unwrap().text;
+        let mut j = input(&closed, vec![leg(IC, 1, dec!(1))]);
+        j.trade_ids = vec!["t-2026-12-11".into()];
+        assert!(matches!(plan(&j), Err(CommitError::Invalid(m)) if m.contains("closed")));
+    }
+
+    #[test]
+    fn a_new_trade_whose_id_exists_is_refused() {
+        let base = opened("T", vec![leg(IC, 1, dec!(10))]);
+        let mut i = input(&base, vec![leg(IC2, 1, dec!(1))]);
+        i.new_trade_name = Some("t".into());
+        assert!(matches!(plan(&i), Err(CommitError::Invalid(m)) if m.contains("already exists")));
+    }
+
+    #[test]
+    fn bad_legs_are_refused() {
+        let text = header_only();
+        let mut i = input(&text, vec![]);
+        i.new_trade_name = Some("N".into());
+        assert!(matches!(plan(&i), Err(CommitError::Invalid(_))));
+        i.legs = vec![leg(IC, 0, dec!(1))];
+        assert!(matches!(plan(&i), Err(CommitError::Invalid(_))));
+        i.legs = vec![leg(IC, 1, dec!(1)), leg(IC, 1, dec!(1))];
+        assert!(matches!(plan(&i), Err(CommitError::Invalid(_))));
+        let mut odd = leg(IC, 1, dec!(1));
+        odd.contract.multiplier = 10;
+        i.legs = vec![odd];
+        assert!(matches!(plan(&i), Err(CommitError::Invalid(_))));
+    }
+
+    #[test]
+    fn a_header_only_file_is_an_empty_book_with_no_warnings() {
+        let (rows, summary, warnings) = sheet::parse_csv(&header_only(), RowOrigin::Csv);
+        assert!(rows.is_empty());
+        assert_eq!(summary.rows, 0);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_last_record_without_a_newline_gets_one_before_the_append() {
+        let text = format!("{CANONICAL_HEADER}\n1,T,,BUY,1,2026-12-11,1.00,,,,Open,1.26,2026-12-18,{IC},,T 2026-12-11||2026-12-11 09:00:00");
+        let mut i = input(&text, vec![leg(IC2, 1, dec!(1))]);
+        i.trade_ids = vec!["t-2026-12-11".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!(p.text.lines().count(), 3);
+        assert!(p.text.ends_with('\n'));
+    }
+
+    /// The ids a commit names trades by are the ids the book gives them —
+    /// including a repeated one, which `disambiguate_trade_ids` suffixes.
+    #[test]
+    fn trade_ids_are_the_ids_assemble_gives() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,A,,BUY,1,2026-12-01,5.00,,,,Open,1.26,2026-12-18,{IC},,A 2026-12-01||\n\
+             2,A,,BUY,1,2026-12-01,5.00,,,,Open,1.26,2026-12-18,{IC2},,A 2026-12-01||\n\
+             3,B,,SELL,1,2026-12-02,5.00,,,,Open,1.26,2026-12-18,{IC},,\n"
+        );
+        let (rows, _, _) = sheet::parse_csv(&text, RowOrigin::Csv);
+        let as_of = date(2026, 12, 11);
+        let ids = legs::trade_ids(&rows, as_of);
+        let (assembled, _) = legs::assemble(rows, &info_for(as_of), as_of);
+        let mut from_assemble: Vec<String> = assembled.iter().map(|t| t.trade.id.clone()).collect();
+        let mut from_ids = ids.clone();
+        from_assemble.sort();
+        from_ids.sort();
+        from_ids.dedup();
+        assert_eq!(from_ids, from_assemble);
+        assert_eq!(ids[0], "a-2026-12-01");
+        assert_eq!(ids[1], "a-2026-12-01-2");
+    }
+
+    #[test]
+    fn prices_keep_their_precision_and_two_decimal_floor() {
+        assert_eq!(fmt_price(dec!(12.375)), "12.375");
+        assert_eq!(fmt_price(dec!(4.9)), "4.90");
+        assert_eq!(fmt_price(dec!(0)), "0.00");
+        assert_eq!(fmt_price(dec!(5)), "5.00");
+        assert_eq!(fmt_cents(dec!(1.255)), "1.26");
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+    use rust_decimal_macros::dec;
+
+    const CODES: [&str; 3] = ["SPXW261218P6500", "SPXW261218P6400", "XSP261218P650"];
+
+    #[derive(Debug, Clone)]
+    struct Step {
+        legs: Vec<(usize, i32, u32)>,
+        mode: u8,
+        name: u8,
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        (
+            proptest::collection::vec((0usize..3, -4i32..=4, 1u32..2000), 1..4),
+            0u8..3,
+            0u8..4,
+        )
+            .prop_map(|(legs, mode, name)| Step { legs, mode, name })
+    }
+
+    fn total_by_contract(rows: &[LegRow]) -> BTreeMap<String, i64> {
+        let mut m = BTreeMap::new();
+        for r in rows.iter().filter(|r| r.closed_on.is_none()) {
+            *m.entry(r.contract.to_tos_code()).or_insert(0i64) += i64::from(r.qty);
+        }
+        m.retain(|_, q| *q != 0);
+        m
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Commit after commit, every result reads back as the old positions
+        /// plus the legs; rows the commit did not touch are byte-identical;
+        /// fee totals grow by exactly the plan's fees.
+        #[test]
+        fn commits_read_back_as_old_positions_plus_legs(
+            steps in proptest::collection::vec(step(), 1..8),
+            odd_file in any::<bool>(),
+        ) {
+            // Either the canonical LF file, or a CRLF one with a title row
+            // above a reordered header that carries a column Wingspan does
+            // not know and lacks Expiry and Structure.
+            let mut text = if odd_file {
+                "Title,,\r\nNotes,Key,#,Trade,Side,Qty,Opened,Open Price,Closed,Close Price,Fees,OCC Symbol,Status\r\n".to_string()
+            } else {
+                format!("{CANONICAL_HEADER}\n")
+            };
+            for (n, step) in steps.iter().enumerate() {
+                let mut netted: BTreeMap<usize, (i32, Decimal)> = BTreeMap::new();
+                for (c, q, cents) in &step.legs {
+                    let e = netted.entry(*c).or_insert((0, Decimal::new(i64::from(*cents), 2)));
+                    e.0 += q;
+                }
+                let legs: Vec<CommitLeg> = netted
+                    .iter()
+                    .filter(|(_, (q, _))| *q != 0)
+                    .map(|(c, (q, p))| CommitLeg {
+                        contract: OptionContract::from_tos_code_any(CODES[*c], 100).unwrap(),
+                        qty: *q,
+                        price: *p,
+                    })
+                    .collect();
+                if legs.is_empty() {
+                    continue;
+                }
+                let (old_rows, _, _) = sheet::parse_csv(&text, RowOrigin::Csv);
+                let old_ids = legs::trade_ids(&old_rows, NaiveDate::from_ymd_opt(2026, 12, 11).unwrap());
+                let mut distinct: Vec<String> = old_ids.clone();
+                distinct.sort();
+                distinct.dedup();
+                let open_ids: Vec<String> = distinct
+                    .iter()
+                    .filter(|id| old_rows.iter().zip(&old_ids).any(|(r, i)| i == *id && r.closed_on.is_none()))
+                    .cloned()
+                    .collect();
+                let mut input = CommitInput {
+                    text: &text,
+                    legs: legs.clone(),
+                    trade_ids: Vec::new(),
+                    new_trade_name: None,
+                    today: NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
+                    instant: NaiveDate::from_ymd_opt(2026, 12, 11).unwrap().and_hms_opt(9, 0, 0).unwrap(),
+                    fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70) },
+                };
+                match step.mode {
+                    0 => input.new_trade_name = Some(format!("N{n}x{}", step.name)),
+                    1 => input.trade_ids = open_ids.clone(),
+                    _ => {
+                        input.trade_ids = open_ids.clone();
+                        input.new_trade_name = Some(format!("M{n}x{}", step.name));
+                    }
+                }
+                let plan = match plan(&input) {
+                    Ok(plan) => plan,
+                    // A refused request (nothing to open into, a clashing
+                    // name) is fine; a header or read-back failure is not.
+                    Err(CommitError::Invalid(_)) => continue,
+                    Err(other) => return Err(TestCaseError::fail(other.to_string())),
+                };
+
+                let (new_rows, new_summary, _) = sheet::parse_csv(&plan.text, RowOrigin::Csv);
+                prop_assert_eq!(new_summary.rows_skipped, 0);
+                let mut expected = total_by_contract(&old_rows);
+                for l in &legs {
+                    *expected.entry(l.contract.to_tos_code()).or_insert(0) += i64::from(l.qty);
+                }
+                expected.retain(|_, q| *q != 0);
+                prop_assert_eq!(total_by_contract(&new_rows), expected);
+
+                let old_fees: Decimal = old_rows.iter().map(|r| r.fees).sum();
+                let new_fees: Decimal = new_rows.iter().map(|r| r.fees).sum();
+                prop_assert_eq!(new_fees, old_fees + plan.fees);
+
+                // Untouched records are verbatim: at most `rows_closed` old
+                // records are missing from the new text.
+                let old_lines: Vec<&str> = text.lines().collect();
+                let missing = old_lines.iter().filter(|l| !plan.text.lines().any(|n| n == **l)).count();
+                prop_assert!(missing <= plan.rows_closed, "missing {missing} > closed {}", plan.rows_closed);
+                text = plan.text;
+            }
+        }
+    }
+}

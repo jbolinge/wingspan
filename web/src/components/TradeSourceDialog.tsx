@@ -98,7 +98,7 @@ export function TradeSourceDialog({ onClose }: { onClose: () => void }) {
 
   // The chooser's answer is claimed from the store, not from `mutate`'s own
   // callbacks: it is parked there precisely because this component may have
-  // unmounted and come back (`TradeSourceControl` reopens the dialog for a
+  // unmounted and come back (`AccountControl` reopens the dialog for a
   // pick that outlived it) while the chooser was up. See `lib/pickedFile`.
   const pending = usePickedFile((state) => state.pending)
   useEffect(() => {

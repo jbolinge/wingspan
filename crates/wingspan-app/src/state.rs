@@ -531,6 +531,85 @@ impl MarkSource for ModelMarks<'_> {
     }
 }
 
+/// What [`AppState::commit_model_legs`] is asked to do. The legs are already
+/// validated, netted and priced; the file is the one thing still unread.
+#[derive(Debug, Clone)]
+pub struct CommitJob {
+    /// The model account the caller believes is active; a commit is refused
+    /// when the active account is any other.
+    pub account_id: String,
+    pub legs: Vec<JobLeg>,
+    pub trade_ids: Vec<String>,
+    pub new_trade_name: Option<String>,
+    pub dry_run: bool,
+}
+
+/// One netted leg of a [`CommitJob`]; `price: None` is "book at the current
+/// mark", which the `price_missing` callback of
+/// [`AppState::commit_model_legs`] supplies once the file has been planned
+/// against well enough to know the request itself is sound.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobLeg {
+    pub contract: OptionContract,
+    pub qty: i32,
+    pub price: Option<Decimal>,
+}
+
+/// What a commit planned (and, when `committed`, wrote).
+#[derive(Debug, Clone)]
+pub struct CommitDone {
+    pub account: crate::accounts::ModelAccount,
+    pub plan: wingspan_core::commit::CommitPlan,
+    /// The netted legs with the price each was booked at, and whether that
+    /// price was `given` (else the mark).
+    pub priced: Vec<(wingspan_core::commit::CommitLeg, bool)>,
+    /// The date written as `Opened` / `Closed`.
+    pub today: NaiveDate,
+    pub committed: bool,
+}
+
+/// [`wingspan_core::commit::CommitError`] on the wire.
+fn commit_problem(err: wingspan_core::commit::CommitError) -> ApiError {
+    use crate::error::ErrorKind;
+    use wingspan_core::commit::CommitError;
+    match err {
+        CommitError::NotFound(detail) => ApiError::not_found(detail),
+        CommitError::Invalid(detail) => {
+            ApiError::new(ErrorKind::Unprocessable, "invalid-commit", detail)
+        }
+        CommitError::Header(detail) => {
+            ApiError::new(ErrorKind::Unprocessable, "invalid-trade-source", detail)
+        }
+        CommitError::Verify(detail) => ApiError::internal(detail),
+    }
+}
+
+/// The account file's bytes, after checking that it is what the registry
+/// says it is: a regular file (not a symlink) directly inside the accounts
+/// directory, within the Legs size limit.
+fn read_account_file(state_dir: &Path, path: &Path) -> Result<Vec<u8>, ApiError> {
+    use crate::error::ErrorKind;
+    let invalid =
+        |detail: String| ApiError::new(ErrorKind::Unprocessable, "invalid-trade-source", detail);
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|err| invalid(format!("{}: not a file I can read ({err})", path.display())))?;
+    if !meta.file_type().is_file() || !crate::accounts::is_in_accounts_dir(state_dir, path) {
+        return Err(invalid(format!(
+            "{} is not the account's own file; nothing was written",
+            path.display()
+        )));
+    }
+    if meta.len() > source::MAX_CSV_BYTES as u64 {
+        return Err(invalid(format!(
+            "{} is over the {} byte limit for a Legs CSV",
+            path.display(),
+            source::MAX_CSV_BYTES
+        )));
+    }
+    std::fs::read(path)
+        .map_err(|err| invalid(format!("{}: not a file I can read ({err})", path.display())))
+}
+
 /// Everything an HTTP handler needs.
 pub struct AppState {
     pub config: Arc<Config>,
@@ -972,7 +1051,7 @@ impl AppState {
 
     /// `[market] state_dir`, resolved once here rather than at every call
     /// site.
-    fn state_dir(&self) -> PathBuf {
+    pub(crate) fn state_dir(&self) -> PathBuf {
         self.config.market.resolved_state_dir()
     }
 
@@ -981,6 +1060,211 @@ impl AppState {
     #[must_use]
     pub fn recent_sources(&self) -> Vec<crate::saved_source::RecentEntry> {
         saved_source::recent(&self.state_dir())
+    }
+
+    /// The date a commit books at (`Opened` / `Closed`): the pinned
+    /// valuation date, else the New York date of the injected clock. Not
+    /// [`AppState::valuation_date`], which is the *published book's* date
+    /// and lags until [`AppState::roll_valuation_date`] has run after
+    /// midnight.
+    #[must_use]
+    pub fn today(&self) -> NaiveDate {
+        valuation_date_for(&self.options)
+    }
+
+    /// Whether `path` is a registered model account's own file — what the
+    /// desktop's CSV admission gate asks, since Rust created it.
+    #[must_use]
+    pub fn is_account_file(&self, path: &Path) -> bool {
+        crate::accounts::model_for_path(&self.state_dir(), path).is_some()
+    }
+
+    /// The registered model account the active source is, when it is one:
+    /// a chosen CSV (never a `[trades]` default or the demo) whose path is a
+    /// registry entry's own file. The one test every write goes through.
+    #[must_use]
+    pub fn active_model_account(&self) -> Option<crate::accounts::ModelAccount> {
+        let active = self.source();
+        if active.kind != SourceKind::Csv {
+            return None;
+        }
+        crate::accounts::model_for_path(&self.state_dir(), &active.path()?)
+    }
+
+    /// Switch to the account `id` — `set_trade_source` with the request Rust
+    /// already holds for it (a model account's path it built itself, a
+    /// sheet's stored link, an import's known path). The active account is a
+    /// no-op: nothing is re-read.
+    ///
+    /// 404 `not-found` for an id [`crate::accounts::entries`] does not list;
+    /// otherwise fails exactly as [`AppState::set_source`] does.
+    pub async fn select_account(self: &Arc<Self>, id: &str) -> Result<(), ApiError> {
+        let entries = crate::accounts::entries(self);
+        let entry = entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| ApiError::not_found(format!("no account `{id}`")))?;
+        if entry.active {
+            return Ok(());
+        }
+        let request = entry
+            .request
+            .clone()
+            .ok_or_else(|| ApiError::not_found(format!("no account `{id}`")))?;
+        self.set_source(request)
+            .await
+            .map_err(|err| err.api_error())
+    }
+
+    /// Plan — and, unless `job.dry_run`, write — a commit into the active
+    /// model account's own file.
+    ///
+    /// Holds [`AppState::source_change`] for the whole call, so the account
+    /// cannot be switched away from, nor another commit start, between
+    /// reading the file and the reload that follows the write. The file is
+    /// planned against its **current bytes on disk** under
+    /// [`source::MAX_CSV_BYTES`], not the published book.
+    ///
+    /// A real commit: re-checks that the target is the registry's own
+    /// regular file inside `<state_dir>/accounts/` (no symlink), keeps the
+    /// previous bytes as `<slug>.csv.bak`, replaces `<slug>.csv` atomically,
+    /// then re-reads the book exactly as [`AppState::reload`] does (the cache
+    /// refreshed, the quote universe and `trades_changed { reload }`
+    /// following) and asks for a refresh.
+    pub async fn commit_model_legs<F>(
+        &self,
+        job: CommitJob,
+        price_missing: F,
+    ) -> Result<CommitDone, ApiError>
+    where
+        F: FnOnce(&[OptionContract]) -> Result<Vec<Decimal>, ApiError>,
+    {
+        let _guard = self.source_change.lock().await;
+        let state_dir = self.state_dir();
+        let account = self
+            .active_model_account()
+            .filter(|account| account.id == job.account_id)
+            .ok_or_else(|| {
+                crate::accounts::read_only(
+                    "Commit is for model accounts: the active account is not one, so nothing \
+                     can be written to it",
+                )
+            })?;
+        let path = crate::accounts::file_path(&state_dir, &account.id);
+        let bytes = read_account_file(&state_dir, &path)?;
+        let text = String::from_utf8(bytes.clone()).map_err(|_| {
+            ApiError::new(
+                crate::error::ErrorKind::Unprocessable,
+                "invalid-trade-source",
+                format!("{} is not valid UTF-8 text", path.display()),
+            )
+        })?;
+        let tz = self
+            .config
+            .trades
+            .timezone()
+            .map_err(|err| ApiError::internal(err.to_string()))?;
+        let today = self.today();
+        let instant = self.now().with_timezone(&tz).naive_local();
+        let fees = wingspan_core::commit::CommitFees {
+            per_contract: account.fee_per_contract,
+            per_contract_xsp: account.fee_per_contract_xsp,
+        };
+        let planned = |legs: Vec<wingspan_core::commit::CommitLeg>| {
+            wingspan_core::commit::plan(&wingspan_core::commit::CommitInput {
+                text: &text,
+                legs,
+                trade_ids: job.trade_ids.clone(),
+                new_trade_name: job.new_trade_name.clone(),
+                today,
+                instant,
+                fees,
+            })
+            .map_err(commit_problem)
+        };
+        let leg_at = |leg: &JobLeg, price: Decimal| wingspan_core::commit::CommitLeg {
+            contract: leg.contract.clone(),
+            qty: leg.qty,
+            price,
+        };
+        let missing: Vec<OptionContract> = job
+            .legs
+            .iter()
+            .filter(|leg| leg.price.is_none())
+            .map(|leg| leg.contract.clone())
+            .collect();
+        let mut marks: std::vec::IntoIter<Decimal> = Vec::new().into_iter();
+        if !missing.is_empty() {
+            // Is the request sound at all (trades, name, quantities)? Asked
+            // before the market is, so those refusals come first. The plan
+            // itself is discarded.
+            planned(
+                job.legs
+                    .iter()
+                    .map(|leg| leg_at(leg, leg.price.unwrap_or(Decimal::ZERO)))
+                    .collect(),
+            )?;
+            marks = price_missing(&missing)?.into_iter();
+        }
+        let priced: Vec<(wingspan_core::commit::CommitLeg, bool)> = job
+            .legs
+            .iter()
+            .map(|leg| {
+                let given = leg.price.is_some();
+                let price = leg.price.or_else(|| marks.next()).unwrap_or(Decimal::ZERO);
+                (leg_at(leg, price), given)
+            })
+            .collect();
+        let plan = planned(priced.iter().map(|(leg, _)| leg.clone()).collect())?;
+        if plan.text.len() > source::MAX_CSV_BYTES {
+            return Err(ApiError::new(
+                crate::error::ErrorKind::Unprocessable,
+                "out-of-range",
+                format!(
+                    "the account file would grow past the {} byte limit for a Legs CSV",
+                    source::MAX_CSV_BYTES
+                ),
+            ));
+        }
+        if job.dry_run {
+            return Ok(CommitDone {
+                account,
+                plan,
+                priced,
+                today,
+                committed: false,
+            });
+        }
+
+        let backup = crate::accounts::backup_path(&state_dir, &account.id);
+        wingspan_marketdata::atomic::write(&backup, &bytes).map_err(|err| {
+            ApiError::internal(format!(
+                "cannot write {}: {err}; nothing was committed",
+                backup.display()
+            ))
+        })?;
+        wingspan_marketdata::atomic::write(&path, plan.text.as_bytes()).map_err(|err| {
+            ApiError::internal(format!(
+                "cannot write {}: {err}; the account file is as it was",
+                path.display()
+            ))
+        })?;
+        self.reload(TradesChangedReason::Reload)
+            .await
+            .map_err(|err| {
+                ApiError::internal(format!(
+                    "the commit was written, but re-reading the book failed: {}",
+                    err.detail()
+                ))
+            })?;
+        self.request_refresh();
+        Ok(CommitDone {
+            account,
+            plan,
+            priced,
+            today,
+            committed: true,
+        })
     }
 
     /// Re-read the active source.
@@ -1313,7 +1597,8 @@ impl AppState {
             let current = self.source();
             let label = current.label().unwrap_or_default();
             let tab = current.tab();
-            saved_source::push_recent(
+            saved_source::push_recent_in(
+                &state_dir,
                 &mut recent,
                 saved_source::entry_for(&previous.request, label, tab),
             );
@@ -1396,7 +1681,8 @@ impl AppState {
             let label = current.label().unwrap_or_default();
             let tab = current.tab();
             let mut recent = saved_source::recent(&state_dir);
-            saved_source::push_recent(
+            saved_source::push_recent_in(
+                &state_dir,
                 &mut recent,
                 saved_source::entry_for(&previous.request, label, tab),
             );

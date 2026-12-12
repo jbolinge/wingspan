@@ -36,6 +36,7 @@
 pub mod assembler;
 pub mod book;
 pub mod calendar;
+pub mod commit;
 pub mod contract;
 pub mod dates;
 pub mod discovery;

@@ -32,6 +32,14 @@ fn main() {
         "set_model_contracts",
         "model_orders",
         "copy_text",
+        // Accounts: the menu's list, switching, creating and editing a model
+        // account, and committing the Model ticket to its CSV. None takes a
+        // path: Rust derives every file from an id or a display name.
+        "accounts",
+        "select_account",
+        "create_account",
+        "update_account",
+        "commit_model",
         // Settings, diagnostics, the demo book and the openers.
         "load_demo",
         "leave_demo",

@@ -8,7 +8,7 @@ import { useNow } from '../lib/useNow'
 import { getMockMode } from '../api/client'
 import { useAppStore } from '../store/appStore'
 import { ClearTradesControl } from './ClearTradesControl'
-import { TradeSourceControl } from './TradeSourceControl'
+import { AccountControl } from './AccountControl'
 import { Pill, Spinner, Tooltip } from './ui'
 
 const STREAM_LABEL: Record<StreamStatus, string> = {
@@ -89,7 +89,7 @@ export function StatusBar({ streamStatus }: { streamStatus: StreamStatus }) {
             mock {mockMode === 'fallback' ? 'fallback' : ''}
           </Pill>
         ) : null}
-        <TradeSourceControl />
+        <AccountControl />
         <ClearTradesControl />
       </div>
 

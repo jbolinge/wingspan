@@ -399,7 +399,8 @@ sharing and tab sentences. **Load & analyze** then commits. See
 ```
 
 These three files, inside the `0700` state directory, are the only things
-written.
+an import writes. (Model accounts add their own, also inside the state
+directory — see [Accounts](#accounts).)
 
 Two consequences worth knowing:
 
@@ -419,3 +420,63 @@ Two consequences worth knowing:
 
 The daily index closes in `closes.json` are unaffected by any of this: they
 are SPX levels from the market, not anything read out of your sheet or CSV.
+
+## Accounts
+
+Since 0.6.0 the status bar's **account** menu switches between books the
+way OptionNet Explorer switches accounts (`docs/IPC.md` §Accounts). Your
+Google Sheet is the **live** account — it tracks the real brokerage
+account, and Wingspan never writes to it. An imported CSV is an **import**
+account, read in place exactly as above. A **model** account is a Legs CSV
+Wingspan creates and owns, for trades you model and track over time with
+no brokerage behind them; the Model tab's **Commit** books modeled legs
+into it (`docs/DATA-FORMATS.md` §"Writing rows").
+
+Model accounts live inside the `0700` state directory, never anywhere of
+yours:
+
+```
+<state_dir>/accounts.json             0600   the registry of model accounts (atomic writes)
+<state_dir>/accounts/                 0700
+<state_dir>/accounts/<slug>.csv       0600   one model account's Legs table (atomic writes)
+<state_dir>/accounts/<slug>.csv.bak   0600   its content before the last commit (one generation)
+```
+
+```jsonc
+<state_dir>/accounts.json
+{
+  "version": 1,
+  "accounts": [
+    { "id": "iron-fly-lab",                 // the slug: [a-z0-9-], 1–48 chars, unique; the file is accounts/<id>.csv
+      "name": "Iron fly lab",               // the display name, 1–64 chars
+      "created_at": "2026-12-11T15:04:00Z",
+      "fee_per_contract": "1.26",           // $ per contract per side, SPX/SPXW — a decimal string
+      "fee_per_contract_xsp": "0.70" }      // the same for XSP
+  ]
+}
+```
+
+The fees default to $1.26 (SPX/SPXW) and $0.70 (XSP) per contract per
+side; **New account…** prefills both and you can change them then or later
+(**Edit fees**), between $0 and $100 to the cent. A change applies to
+later commits only. Every path in there is built by Rust from the slug —
+none comes from the window — and a commit writes only a file the registry
+lists, after checking it is a regular file (not a symlink) inside
+`<state_dir>/accounts/`.
+
+Rules worth knowing:
+
+* **A registry Wingspan cannot read is never overwritten.** The menu then
+  lists no model accounts and **New account…** refuses until the file is
+  fixed or moved aside; the account files themselves are untouched.
+* **Clear never deletes an account.** Clearing a model account forgets the
+  pointer and the cache like any source; `accounts/`, its files and
+  `accounts.json` stay, and the account is one click away in the menu.
+* **There is no delete in the app.** To retire a model account, quit
+  Wingspan, remove its entry from `accounts.json` and its files from
+  `accounts/` yourself. A `<slug>.csv` the registry does not list is
+  ignored, never overwritten — **New account…** refuses that name.
+* `[trades] cache` applies to a model account like any CSV source: the
+  cache holds a copy of the active account's rows.
+* The demo book is never an account: while it is shown no account is
+  active and Commit is refused.

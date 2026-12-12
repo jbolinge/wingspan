@@ -17,5 +17,8 @@ export WINGSPAN_MARKET__STATE_DIR="$ROOT/target/e2e-state/demo"
 # this one.
 rm -f "$WINGSPAN_MARKET__STATE_DIR/trade_source.json" \
       "$WINGSPAN_MARKET__STATE_DIR/trade_source_cache.csv" \
-      "$WINGSPAN_MARKET__STATE_DIR/trade_source_cache.json"
+      "$WINGSPAN_MARKET__STATE_DIR/trade_source_cache.json" \
+      "$WINGSPAN_MARKET__STATE_DIR/accounts.json"
+# Model accounts created by accounts.spec.ts (their CSVs and .bak files).
+rm -f "$WINGSPAN_MARKET__STATE_DIR"/accounts/*.csv "$WINGSPAN_MARKET__STATE_DIR"/accounts/*.csv.bak
 exec "$ROOT/target/debug/wingspan-devserver" serve --demo --port "$PORT"

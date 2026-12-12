@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-commit-model"
+description = "Enables the commit_model command without any pre-configured scope."
+commands.allow = ["commit_model"]
+
+[[permission]]
+identifier = "deny-commit-model"
+description = "Denies the commit_model command without any pre-configured scope."
+commands.deny = ["commit_model"]
