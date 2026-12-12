@@ -17,6 +17,12 @@ updates:
       # track it, not lead it.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # @wdio/tauri-service still peers on webdriverio ^9, and the wdio
+      # packages move as one set; lift this when the service supports 10.
+      - dependency-name: "@wdio/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "webdriverio"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "cargo"
     directory: "/"
