@@ -98,7 +98,14 @@ describe('TimeTravelBar', () => {
     )
     const group = await screen.findByRole('group', { name: 'Time travel' })
     await waitFor(() => expect(group).toHaveAttribute('title', 'Past dates need a provider.'))
-    expect(within(group).getByText('Past dates need a provider.')).toHaveClass('sr-only')
+    // Written out beside the bar (not only a tooltip), and it is what the
+    // group is described by.
+    const note = screen.getByText('Option data not available for past times')
+    expect(note).toBeVisible()
+    expect(note).not.toHaveClass('sr-only')
+    expect(note).toHaveAttribute('title', 'Past dates need a provider.')
+    expect(note).toHaveTextContent('Past dates need a provider.')
+    expect(group).toHaveAttribute('aria-describedby', note.id)
     expect(screen.getByRole('button', { name: 'Back one day' })).toBeDisabled()
     expect(screen.getByRole('button', { name: /Choose the date and time/ })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Live' })).toHaveAttribute('aria-pressed', 'true')

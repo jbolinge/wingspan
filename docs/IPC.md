@@ -1482,8 +1482,9 @@ No request body. Never fails.
 {
   "available": true,             // a history provider is configured
   "reason": null,                // one sentence when available is false:
-                                 // "Past dates need a market-data provider with historical
-                                 //  option prices; none is configured."
+                                 // "Option data is not available for past times: no configured
+                                 //  market-data provider has historical option prices."
+                                 // (the bar shows it as text beside the disabled control)
   "provider": "fixture",         // the history provider's name(s), ", "-joined; null when none
   "live": true,
   "at": "2026-08-31T16:00:00Z",  // the app's now: the selected instant, or the present when live

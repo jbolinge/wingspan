@@ -27,7 +27,8 @@ use crate::state::AppState;
 /// `reason` when no history provider is configured — the one sentence the
 /// disabled control shows.
 pub const UNAVAILABLE_REASON: &str =
-    "Past dates need a market-data provider with historical option prices; none is configured.";
+    "Option data is not available for past times: no configured market-data provider has \
+     historical option prices.";
 
 /// The zone every grid instant, `date` and `time` is read in.
 pub const TIMEZONE: &str = "America/New_York";

@@ -154,7 +154,7 @@ test('a refused move says why, inline, and leaves the app where it was', async (
   // The bar never offers that move, so the UI's refusal path is driven with
   // the server's own `no-history` problem shape in front of the real route.
   await gotoApp(page)
-  const detail = 'no historical market data for 2026-08-28 12:00 New York time: fixture has none'
+  const detail = 'Option data is not available for 2026-08-28 12:00 New York time: fixture has none'
   await page.route('**/api/v1/time', async (route) => {
     if (route.request().method() !== 'PUT') return route.fallback()
     return route.fulfill({

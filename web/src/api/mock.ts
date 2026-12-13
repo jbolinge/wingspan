@@ -2495,7 +2495,7 @@ export function mockTimeTravel(): TimeTravel {
   const now = nowIso()
   return {
     available: false,
-    reason: 'Past dates need a market-data provider with historical option prices; none is configured.',
+    reason: 'Option data is not available for past times: no configured market-data provider has historical option prices.',
     provider: null,
     live: true,
     at: now,
@@ -2519,7 +2519,7 @@ function putTime(): never {
   throw new MockProblem(
     422,
     'Unprocessable Entity',
-    'Past dates need a market-data provider with historical option prices; none is configured.',
+    'Option data is not available for past times: no configured market-data provider has historical option prices.',
     'history-unavailable',
   )
 }

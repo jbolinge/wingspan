@@ -192,8 +192,8 @@ async fn without_a_history_provider_the_control_is_disabled_and_says_why() {
     assert_eq!(time["available"], false, "{time}");
     assert_eq!(
         time["reason"],
-        "Past dates need a market-data provider with historical option prices; none is \
-         configured."
+        "Option data is not available for past times: no configured market-data provider has \
+         historical option prices."
     );
     assert_eq!(time["provider"], Value::Null);
     assert_eq!(time["earliest"], Value::Null);

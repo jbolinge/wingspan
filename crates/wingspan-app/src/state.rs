@@ -2419,7 +2419,7 @@ impl AppState {
                     ErrorKind::Unprocessable,
                     "no-history",
                     format!(
-                        "no historical market data for {label}: {} starts on {}",
+                        "Option data is not available for {label}: {} starts on {}",
                         self.history_names().join(", "),
                         crate::travel::new_york_label(earliest)
                     ),
@@ -2457,7 +2457,7 @@ impl AppState {
                 ApiError::new(
                     ErrorKind::Unprocessable,
                     "no-history",
-                    format!("no historical market data for {label}: {reasons}"),
+                    format!("Option data is not available for {label}: {reasons}"),
                 )
             })?;
 

@@ -2,7 +2,8 @@
  * The time-travel control, centred in the tab row: step back/forward by a
  * day, an hour or 15 minutes, a calendar button that names the app's clock,
  * and Live. Looking at the past is amber (unmistakable); Live is the way
- * back. With no history provider the whole group is inert and says why.
+ * back. With no history provider the whole group is inert and the reason is
+ * written out beside it.
  *
  * Every refusal (no data at that time, the future…) is shown inline in the
  * server's own words — a move never fails silently, and a refused move
@@ -51,12 +52,6 @@ export function TimeTravelBar({ zone }: { zone?: string }) {
         title={time && !available ? (time.reason ?? undefined) : undefined}
         className="relative flex items-center gap-1"
       >
-        {time && !available ? (
-          <span id={reasonId} className="sr-only">
-            {time.reason}
-          </span>
-        ) : null}
-
         {STEP_BUTTONS.slice(0, 3).map((b) => (
           <StepButton
             key={b.step}
@@ -136,12 +131,32 @@ export function TimeTravelBar({ zone }: { zone?: string }) {
           ) : null}
         </span>
       </div>
-      <div className="min-w-0 flex-1">
-        <TimeError error={set.isError ? set.error : null} />
+      {/* No history provider: say so on screen, not only in a tooltip — a
+          greyed-out control with no explanation reads as a bug. The short
+          form is what fits beside the bar at 1280 px (the cell takes more of
+          the spare width for it); the provider's full sentence is the
+          tooltip and what a screen reader is given. */}
+      <div className={`min-w-0 ${time && !available ? 'flex-[3]' : 'flex-1'}`}>
+        {time && !available ? (
+          <span
+            id={reasonId}
+            data-time-unavailable
+            className="ml-2 block truncate text-[11px] text-muted"
+            title={time.reason ?? undefined}
+          >
+            {UNAVAILABLE}
+            <span className="sr-only">. {time.reason}</span>
+          </span>
+        ) : (
+          <TimeError error={set.isError ? set.error : null} />
+        )}
       </div>
     </>
   )
 }
+
+/** What the bar says beside itself when no provider can serve the past. */
+const UNAVAILABLE = 'Option data not available for past times'
 
 /** The dimmed look of a control refusing clicks while a move is pending. */
 const BUSY = 'aria-disabled:cursor-default aria-disabled:opacity-50'
