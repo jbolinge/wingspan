@@ -37,6 +37,21 @@
 //!   The old file format (a bare level per date) reads as non-final. The
 //!   reverse does not hold: a build older than 0.5.1 cannot read the new
 //!   entries and starts from an empty ledger after a downgrade.
+//!
+//! # Time travel
+//!
+//! Two additions keep the ledger honest about the past (since 0.7.0):
+//!
+//! * **Backfilled closes** ([`DailyCloses::backfill`]). Travelling to a date
+//!   after an expiry the app never saw the close of, the history provider is
+//!   asked for that session's close and the answer is held *beside* the
+//!   ledger, in memory only: it is never written to `closes.json` (nothing
+//!   about time travel is persisted), and it never replaces a final print
+//!   the app recorded itself.
+//! * **A cut-off** ([`DailyCloses::print_at`]). Looking at instant `T`, an
+//!   entry seen after `T` is a fact from `T`'s future and is not served — the
+//!   settlement ladder must never read ahead. An old-format entry, which
+//!   carries no time, is served only for a date before `T`'s own.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -46,6 +61,7 @@ use arc_swap::ArcSwap;
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
+use wingspan_core::calendar::market_date;
 use wingspan_marketdata::{MarketCalendar, MarketSnapshot, Session};
 
 /// File name inside the state dir.
@@ -112,6 +128,9 @@ pub struct DailyCloses {
     path: PathBuf,
     calendar: MarketCalendar,
     closes: ArcSwap<BTreeMap<NaiveDate, ClosePrint>>,
+    /// Closes a history provider supplied for time travel — see the module
+    /// docs. In memory only: [`DailyCloses::record`] writes `closes` alone.
+    backfilled: ArcSwap<BTreeMap<NaiveDate, ClosePrint>>,
 }
 
 impl DailyCloses {
@@ -140,7 +159,70 @@ impl DailyCloses {
             path,
             calendar: MarketCalendar::default(),
             closes: ArcSwap::from_pointee(loaded),
+            backfilled: ArcSwap::from_pointee(BTreeMap::new()),
         }
+    }
+
+    /// The print the settlement ladder may use for `date` when looking at
+    /// `cutoff` (`None` = live, no cut-off).
+    ///
+    /// A print the app recorded itself wins when it is final and usable at
+    /// the cut-off; otherwise a [backfilled](DailyCloses::backfill) close
+    /// usable at the cut-off; otherwise the recorded print (non-final, an
+    /// estimate the ladder says so about) when usable. "Usable at `T`": seen
+    /// at or before `T`, or — for an old-format entry with no time — a date
+    /// before `T`'s New York date.
+    #[must_use]
+    pub fn print_at(&self, date: NaiveDate, cutoff: Option<DateTime<Utc>>) -> Option<ClosePrint> {
+        let usable = |print: &ClosePrint| match (cutoff, print.seen) {
+            (None, _) => true,
+            (Some(cutoff), Some(seen)) => seen <= cutoff,
+            (Some(cutoff), None) => date < market_date(cutoff),
+        };
+        let recorded = self.print(date).filter(usable);
+        if recorded.is_some_and(|p| p.is_final) {
+            return recorded;
+        }
+        self.backfilled
+            .load()
+            .get(&date)
+            .copied()
+            .filter(|p| p.level.is_finite() && p.level > 0.0)
+            .filter(usable)
+            .or(recorded)
+    }
+
+    /// Whether `date` has a **final** print usable at `cutoff` — recorded or
+    /// backfilled. What decides that a history provider need not be asked.
+    #[must_use]
+    pub fn has_final_at(&self, date: NaiveDate, cutoff: Option<DateTime<Utc>>) -> bool {
+        self.print_at(date, cutoff).is_some_and(|p| p.is_final)
+    }
+
+    /// Hold `date`'s official close, from a history provider, beside the
+    /// ledger: a final print seen at that session's close instant. In memory
+    /// only — never written to `closes.json` — and never in place of a final
+    /// print the app recorded itself (see [`DailyCloses::print_at`]). A level
+    /// that is not a price is ignored.
+    pub fn backfill(&self, date: NaiveDate, level: f64) {
+        if !(level.is_finite() && level > 0.0) {
+            return;
+        }
+        let print = ClosePrint {
+            level,
+            seen: Some(self.calendar.close_instant(date)),
+            is_final: true,
+        };
+        let mut next = (**self.backfilled.load()).clone();
+        next.insert(date, print);
+        self.backfilled.store(Arc::new(next));
+    }
+
+    /// The close instant of `date`'s session (16:00 New York, 13:00 on an
+    /// early close) — what a backfilled print is seen at.
+    #[must_use]
+    pub fn close_instant(&self, date: NaiveDate) -> DateTime<Utc> {
+        self.calendar.close_instant(date)
     }
 
     /// The index level recorded for `date`, if we ever saw one.
@@ -435,6 +517,87 @@ mod tests {
         closes.record(&snapshot(dec!(7700), afternoon));
         let print = closes.print(day((2026, 8, 28))).unwrap();
         assert_eq!((print.level, print.is_final), (7800.0, true));
+    }
+
+    /// Time travel's cut-off: nothing seen after the instant is served, and
+    /// an old-format entry (no time) only for a date before the instant's.
+    #[test]
+    fn a_cut_off_never_serves_a_print_from_its_future() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(CLOSES_FILE),
+            br#"{"2026-08-20": 7650.0,
+                 "2026-08-21": {"level": 7700.0, "seen": "2026-08-21T20:00:00Z", "final": true}}"#,
+        )
+        .unwrap();
+        let closes = DailyCloses::open(dir.path());
+        let before_close = Utc.with_ymd_and_hms(2026, 8, 21, 19, 0, 0).unwrap();
+        let at_close = close_of((2026, 8, 21));
+        // Live: everything.
+        assert_eq!(
+            closes.print_at(day((2026, 8, 21)), None).unwrap().level,
+            7700.0
+        );
+        // 15:00 on the 21st: the 16:00 close has not happened yet.
+        assert_eq!(
+            closes.print_at(day((2026, 8, 21)), Some(before_close)),
+            None
+        );
+        assert!(closes
+            .print_at(day((2026, 8, 21)), Some(at_close))
+            .is_some());
+        // The undated entry is for the 20th: served on the 21st, not on the 20th.
+        assert!(closes
+            .print_at(day((2026, 8, 20)), Some(before_close))
+            .is_some());
+        let on_the_20th = Utc.with_ymd_and_hms(2026, 8, 20, 21, 0, 0).unwrap();
+        assert_eq!(closes.print_at(day((2026, 8, 20)), Some(on_the_20th)), None);
+    }
+
+    /// A backfilled close is held in memory, never written, never in place
+    /// of a final print the app recorded — and is itself subject to the
+    /// cut-off (it is seen at its session's close).
+    #[test]
+    fn a_backfilled_close_stays_in_memory_and_yields_to_a_recorded_final() {
+        let dir = tempfile::tempdir().unwrap();
+        let closes = DailyCloses::open(dir.path());
+        closes.backfill(day((2026, 8, 21)), 7612.5);
+        closes.backfill(day((2026, 8, 24)), f64::NAN);
+        assert!(
+            !dir.path().join(CLOSES_FILE).exists(),
+            "nothing was written"
+        );
+        assert!(closes.is_empty(), "the ledger itself is untouched");
+        let print = closes.print_at(day((2026, 8, 21)), None).unwrap();
+        assert_eq!(
+            (print.level, print.seen, print.is_final),
+            (7612.5, Some(close_of((2026, 8, 21))), true)
+        );
+        assert!(closes.has_final_at(day((2026, 8, 21)), Some(close_of((2026, 8, 21)))));
+        assert!(!closes.has_final_at(
+            day((2026, 8, 21)),
+            Some(Utc.with_ymd_and_hms(2026, 8, 21, 19, 0, 0).unwrap())
+        ));
+        assert_eq!(
+            closes.print_at(day((2026, 8, 24)), None),
+            None,
+            "not a price"
+        );
+        // A non-final recorded level gives way to the backfill...
+        let afternoon = Utc.with_ymd_and_hms(2026, 8, 21, 18, 0, 0).unwrap();
+        closes.record(&snapshot(dec!(7700), afternoon));
+        assert_eq!(
+            closes.print_at(day((2026, 8, 21)), None).unwrap().level,
+            7612.5
+        );
+        // ...a final one does not.
+        closes.record(&snapshot(dec!(7620), close_of((2026, 8, 21))));
+        assert_eq!(
+            closes.print_at(day((2026, 8, 21)), None).unwrap().level,
+            7620.0
+        );
+        let written = std::fs::read_to_string(dir.path().join(CLOSES_FILE)).unwrap();
+        assert!(!written.contains("7612.5"), "{written}");
     }
 
     #[test]

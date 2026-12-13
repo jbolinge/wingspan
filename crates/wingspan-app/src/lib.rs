@@ -49,6 +49,7 @@ pub mod settings;
 pub mod sheet_url;
 pub mod source;
 pub mod state;
+pub mod travel;
 
 /// The version reported by `/api/v1/health` and `--version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

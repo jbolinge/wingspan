@@ -25,8 +25,8 @@ use wingspan_core::statement::Statement;
 use wingspan_marketdata::error::{MarketDataError, Result as MarketResult};
 use wingspan_marketdata::source::{ChainExpiry, OptionQuoteSource, SpotSource};
 use wingspan_marketdata::{
-    provider, CachedSnapshot, Clock, FixtureConfig, FixtureSource, ProviderRegistry, Schwab,
-    SchwabConfig, StatementIv, Tastytrade, TastytradeConfig, YFinance, YFinanceConfig,
+    provider, CachedSnapshot, Clock, FixtureConfig, FixtureSource, HistorySource, ProviderRegistry,
+    Schwab, SchwabConfig, StatementIv, Tastytrade, TastytradeConfig, YFinance, YFinanceConfig,
 };
 use wingspan_pricing::PricingParams;
 
@@ -233,6 +233,13 @@ pub struct Providers {
     /// Index closes we have seen, keyed by session — the statement rung's
     /// only honest source for "that day's spot".
     pub closes: Arc<DailyCloses>,
+    /// The sources of historical market data, in the order they are also
+    /// registered on `registry` (its history ladder). Kept here as well
+    /// because time travel asks them directly for what the ladder cannot:
+    /// an expired leg's settlement close ([`HistorySource::close_on`]).
+    /// Empty — the date selection is disabled — everywhere but the demo
+    /// wiring until a real history provider exists.
+    pub history: Vec<Arc<dyn HistorySource>>,
     /// Configuration problems worth printing at start-up, each tagged with
     /// the provider that filed it.
     ///
@@ -272,13 +279,36 @@ impl std::fmt::Debug for Providers {
 }
 
 /// Build the provider set for `--demo`: one deterministic synthetic surface,
-/// and nothing that can reach the network.
+/// and nothing that can reach the network. [`demo_with`] with one clock for
+/// both roles.
 #[must_use]
 pub fn demo(clock: &Arc<dyn Clock>, state_dir: &Path) -> Providers {
+    demo_with(clock, clock, state_dir)
+}
+
+/// The demo provider set with its two clocks told apart.
+///
+/// `valuation` is the clock everything that *values* reads — the app's
+/// travel clock, pinned to the selected instant while travelling — and
+/// `base` is the present it travels away from. The fixture is registered
+/// twice over: as the live spot/option rung, and as the **history source**
+/// (the only one there is today), its synthetic history anchored at the
+/// base clock's now so the past meets the live fixture exactly at the
+/// present.
+#[must_use]
+pub fn demo_with(base: &Arc<dyn Clock>, valuation: &Arc<dyn Clock>, state_dir: &Path) -> Providers {
     let mut registry = ProviderRegistry::new();
-    registry.both(Arc::new(
-        FixtureSource::new(FixtureConfig::default()).with_clock(clock.clone()),
-    ));
+    // One source for both roles: the history methods never read the
+    // source's own clock, they are told the instant.
+    let fixture = Arc::new(
+        FixtureSource::new(FixtureConfig::default())
+            .with_clock(valuation.clone())
+            .with_history_anchor(base.now()),
+    );
+    registry.both(fixture.clone());
+    let history: Arc<dyn HistorySource> = fixture;
+    registry.history(history.clone());
+    let clock = valuation;
     Providers {
         registry,
         spot_order: vec![provider::FIXTURE.to_string()],
@@ -288,6 +318,7 @@ pub fn demo(clock: &Arc<dyn Clock>, state_dir: &Path) -> Providers {
         statement: Arc::new(ReloadableStatementIv::default()),
         cache: Arc::new(CachedSnapshot::open(state_dir).with_clock(clock.clone())),
         closes: Arc::new(DailyCloses::open(state_dir)),
+        history: vec![history],
         notes: vec![(
             provider::FIXTURE,
             "demo mode: prices are synthetic, not market data".to_string(),
@@ -318,6 +349,25 @@ pub fn build_with(
     clock: &Arc<dyn Clock>,
     secrets: &BTreeMap<String, String>,
 ) -> Providers {
+    build_with_clocks(config, clock, clock, secrets)
+}
+
+/// [`build_with`] with its two clocks told apart, as [`demo_with`] does.
+///
+/// The network clients (Schwab, tastytrade, yfinance) get `base`, the
+/// present: their token expiries, request budgets and cooldowns are facts
+/// about real time and must never move because the trader is looking at a
+/// past date. The cache rung gets `valuation`, like everything else that
+/// values. No history source is registered: no real provider can serve the
+/// past yet, so time travel is disabled on a real configuration.
+#[must_use]
+pub fn build_with_clocks(
+    config: &Config,
+    base: &Arc<dyn Clock>,
+    valuation: &Arc<dyn Clock>,
+    secrets: &BTreeMap<String, String>,
+) -> Providers {
+    let clock = base;
     let state_dir = config.market.resolved_state_dir();
     let mut registry = ProviderRegistry::new();
     let mut notes = Vec::new();
@@ -471,7 +521,7 @@ pub fn build_with(
     // the cached vol)
     let cache = Arc::new(
         CachedSnapshot::open(&state_dir)
-            .with_clock(clock.clone())
+            .with_clock(valuation.clone())
             .with_pricing(config.pricing.params()),
     );
     registry.both(cache.clone());
@@ -492,6 +542,7 @@ pub fn build_with(
         statement,
         cache,
         closes,
+        history: Vec::new(),
         notes,
     }
 }

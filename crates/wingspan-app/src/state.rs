@@ -26,6 +26,20 @@
 //! [`AppState::publish`], so there is exactly one place each of "what wins?",
 //! "how do we read it?" and "how does the rest of the app find out?" is
 //! decided.
+//!
+//! # Time travel
+//!
+//! [`AppState::set_time`] makes a past instant "now" for the whole app, in
+//! place — like the daily valuation-date roll and like a source change, never
+//! by rebuilding the runtime. Everything that values reads one
+//! [`TravelClock`]; pinning it is what moves "now". The switch is
+//! **fetch-then-commit**: the historical snapshot (and any settlement closes
+//! the book needs) are fetched first with nothing published, and only when
+//! that worked are the clock pinned, the market service put in history mode
+//! and the book — re-assembled from the text of the last load, never from the
+//! network — published as of the instant, all without an `.await` in between.
+//! A refused move therefore changes nothing anyone can observe. See
+//! `docs/ARCHITECTURE.md` ("Time travel") for what is gated while travelling.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,8 +63,8 @@ use wingspan_core::statement::Statement;
 use wingspan_core::warning::Warning;
 use wingspan_marketdata::clock::system_clock;
 use wingspan_marketdata::{
-    ChainExpiry, ChainListing, ChainQuotes, ChainScope, Clock, MarketDataError, MarketService,
-    RefreshConfig, Schwab, Tastytrade,
+    ChainExpiry, ChainListing, ChainQuotes, ChainScope, Clock, HistorySource, MarketDataError,
+    MarketService, ProviderRegistry, RefreshConfig, Schwab, Tastytrade, TravelClock,
 };
 use wingspan_pricing::position::{Position, PositionLeg};
 use wingspan_pricing::{
@@ -286,8 +300,15 @@ pub const ROLL_RETRY: chrono::Duration = chrono::Duration::minutes(5);
 /// Quotes keyed by TOS code, so a leg can find its own without a linear scan
 /// — plus, once [`QuoteIndex::with_closes`] has attached it, the ledger of
 /// index closes an expired contract settles against.
+///
+/// The third field is time travel's cut-off: looking at a past instant, the
+/// ledger serves no print seen after it ([`DailyCloses::print_at`]).
 #[derive(Debug, Default)]
-pub struct QuoteIndex(BTreeMap<String, OptionQuote>, Option<Arc<DailyCloses>>);
+pub struct QuoteIndex(
+    BTreeMap<String, OptionQuote>,
+    Option<Arc<DailyCloses>>,
+    Option<DateTime<Utc>>,
+);
 
 impl QuoteIndex {
     #[must_use]
@@ -298,6 +319,7 @@ impl QuoteIndex {
                 .iter()
                 .map(|q| (q.contract.to_tos_code(), q.clone()))
                 .collect(),
+            None,
             None,
         )
     }
@@ -310,11 +332,28 @@ impl QuoteIndex {
         self
     }
 
+    /// Read the ledger as of `cutoff` (time travel's instant; `None` = live):
+    /// a print seen after it is a fact from the future and is not served.
+    #[must_use]
+    pub fn until(mut self, cutoff: Option<DateTime<Utc>>) -> Self {
+        self.2 = cutoff;
+        self
+    }
+
+    /// The cut-off [`QuoteIndex::until`] set, if any.
+    #[must_use]
+    pub fn cutoff(&self) -> Option<DateTime<Utc>> {
+        self.2
+    }
+
     /// The index level recorded for `date` (and whether it is that session's
-    /// close), when a ledger is attached and holds one.
+    /// close), when a ledger is attached and holds one usable at the
+    /// cut-off — see [`DailyCloses::print_at`].
     #[must_use]
     pub fn close_on(&self, date: NaiveDate) -> Option<ClosePrint> {
-        self.1.as_ref().and_then(|closes| closes.print(date))
+        self.1
+            .as_ref()
+            .and_then(|closes| closes.print_at(date, self.2))
     }
 
     /// The quote filed under exactly this contract's code. Every quote in a
@@ -572,8 +611,14 @@ pub struct CommitDone {
     pub committed: bool,
 }
 
-/// [`wingspan_core::commit::CommitError`] on the wire.
-fn commit_problem(err: wingspan_core::commit::CommitError) -> ApiError {
+/// [`wingspan_core::commit::CommitError`] on the wire. `travelling` is the
+/// selected instant when the commit was made while looking at the past —
+/// the only time the later-activity refusal can happen, and what its
+/// sentence names.
+fn commit_problem(
+    err: wingspan_core::commit::CommitError,
+    travelling: Option<DateTime<Utc>>,
+) -> ApiError {
     use crate::error::ErrorKind;
     use wingspan_core::commit::CommitError;
     match err {
@@ -585,8 +630,19 @@ fn commit_problem(err: wingspan_core::commit::CommitError) -> ApiError {
             ApiError::new(ErrorKind::Unprocessable, "invalid-trade-source", detail)
         }
         CommitError::Verify(detail) => ApiError::internal(detail),
-        err @ CommitError::LaterActivity { .. } => {
-            ApiError::new(ErrorKind::Unprocessable, "invalid-commit", err.to_string())
+        CommitError::LaterActivity { latest } => {
+            let when = travelling.map_or_else(
+                || "the commit time".to_owned(),
+                crate::travel::new_york_label,
+            );
+            ApiError::new(
+                ErrorKind::Unprocessable,
+                "invalid-commit",
+                format!(
+                    "this account has activity after {when} (latest: {latest}); go to that \
+                     time or later, or to Live, to commit"
+                ),
+            )
         }
     }
 }
@@ -701,6 +757,40 @@ pub struct AppState {
     pub tastytrade: Option<Arc<Tastytrade>>,
     pub provider_notes: Vec<String>,
     pub started_at: DateTime<Utc>,
+    /// The clock everything that values reads: [`AppOptions::clock`] (the
+    /// present) until [`AppState::set_time`] pins it to a past instant.
+    travel: Arc<TravelClock>,
+    /// `travel`, as the `dyn Clock` handed to the chain, the market service
+    /// and the rungs that value.
+    clock: Arc<dyn Clock>,
+    /// The provider registry, kept for the life of the app so a time change
+    /// can build a history chain at any instant
+    /// ([`ProviderRegistry::history_chain_at`]).
+    registry: ProviderRegistry,
+    /// The history sources, in registry order — asked directly for an
+    /// expired leg's settlement close. Empty: time travel is unavailable.
+    history: Vec<Arc<dyn HistorySource>>,
+    /// The text behind the published book, so a time change re-assembles
+    /// the book from memory — never from the network or the source. Written
+    /// with every publish of a load (under [`AppState::reload_lock`]),
+    /// untouched by a failed one.
+    retained: Mutex<Option<Arc<Retained>>>,
+    /// Held across every time-travel commit (pin, mode switch, publish) and
+    /// by the close recorder while it decides whether a snapshot is live, so
+    /// a historical intraday level can never be filed as a session's close
+    /// by a recorder that read it just before the app went back to Live.
+    /// A `std` mutex: never held across an `.await`.
+    travel_gate: Mutex<()>,
+}
+
+/// The Legs text behind a published book, with what it was parsed as and
+/// the label its rows were assembled under — everything needed to assemble
+/// the same rows again as of another instant ([`assemble`]).
+#[derive(Debug)]
+pub(crate) struct Retained {
+    text: String,
+    origin: RowOrigin,
+    label: String,
 }
 
 impl std::fmt::Debug for AppState {
@@ -749,6 +839,8 @@ struct LoadedSource {
     /// refresher's first job should be an immediate fetch rather than a
     /// sleep.
     fetch_due: bool,
+    /// The text the book was assembled from, kept for time travel.
+    retained: Option<Arc<Retained>>,
 }
 
 impl AppState {
@@ -787,13 +879,14 @@ impl AppState {
         boot_notes.extend(saved_source::legacy_root_note(&state_dir));
         boot_notes.extend(config.trades.deprecated_root_note());
 
+        // A boot is always live: nothing about time travel is persisted.
         let resolved = resolve_source(&config, &options, saved.as_ref());
-        let loaded = match read_source(&config, &options, &state_dir, &resolved, true).await {
+        let loaded = match read_source(&config, &options, &state_dir, &resolved, true, None).await {
             Ok(loaded) => loaded,
             Err(err) => {
                 let detail = err.detail().to_string();
                 boot_notes.push(detail.clone());
-                let load_opts = load_options(&config, &options)?;
+                let load_opts = load_options(&config, &options, None)?;
                 LoadedSource {
                     active: ActiveSource {
                         // The reference resolved and the source built —
@@ -812,18 +905,26 @@ impl AppState {
                     digest: None,
                     note: None,
                     fetch_due: false,
+                    retained: None,
                 }
             }
         };
         let book_state = Arc::new(BookState::from_book(loaded.book));
 
+        // `options.clock` is the present. Everything that values reads the
+        // travel clock wrapped around it; the network clients get the present
+        // itself (`providers::build_with_clocks`).
+        let base = options.clock.clone();
+        let travel = Arc::new(TravelClock::new(base.clone()));
+        let clock: Arc<dyn Clock> = travel.clone();
+
         // Demo prices are synthetic, so they get their own cache: a demo run
         // must never leave fixture marks behind for a real one to serve as
         // `cache`.
         let providers = if options.demo {
-            providers::demo(&options.clock, &state_dir.join("demo"))
+            providers::demo_with(&base, &clock, &state_dir.join("demo"))
         } else {
-            providers::build_with(&config, &options.clock, &options.secrets)
+            providers::build_with_clocks(&config, &base, &clock, &options.secrets)
         };
         let Providers {
             registry,
@@ -834,6 +935,7 @@ impl AppState {
             statement,
             cache,
             closes,
+            history,
             notes,
         } = providers;
         // The provider tag exists so `diagnostics` can print each sentence in
@@ -846,7 +948,7 @@ impl AppState {
 
         let chain = registry
             .chain(&spot_order, &option_order)
-            .with_clock(options.clock.clone());
+            .with_clock(clock.clone());
         let refresh = RefreshConfig {
             refresh_open: config.market.refresh_open(),
             refresh_closed: config.market.refresh_closed(),
@@ -858,7 +960,7 @@ impl AppState {
         let market = Arc::new(
             MarketService::new(Arc::new(chain), refresh)
                 .with_cache(cache.clone())
-                .with_clock(options.clock.clone()),
+                .with_clock(clock.clone()),
         );
         market.set_universe(book_state.contracts.clone());
 
@@ -882,6 +984,7 @@ impl AppState {
                     .map(Arc::new),
             ),
             last_digest: Mutex::new(loaded.digest),
+            retained: Mutex::new(loaded.retained),
             fetch_due: AtomicBool::new(loaded.fetch_due),
             market,
             underlying,
@@ -898,6 +1001,11 @@ impl AppState {
             tastytrade,
             provider_notes: notes,
             started_at: Utc::now(),
+            travel,
+            clock,
+            registry,
+            history,
+            travel_gate: Mutex::new(()),
         });
         // Whatever the cache seeded us with is a real print from some real
         // session: file it before solving, so a level that only the cache knew
@@ -949,9 +1057,42 @@ impl AppState {
     /// every [`ActiveSource::fetched_at`] this module stamps comes from —
     /// never `Utc::now()` directly, so the contract dump stays byte-stable
     /// under a fixed clock.
+    ///
+    /// While travelling this is the selected instant: "now" for every
+    /// valuation, DTE, settlement and commit. [`AppState::wall_now`] is the
+    /// present.
     #[must_use]
     pub fn now(&self) -> DateTime<Utc> {
-        self.options.clock.now()
+        self.clock.now()
+    }
+
+    /// The real present — [`AppOptions::clock`], the system clock or the
+    /// pinned demo/`--as-of` instant — whatever instant the app is looking
+    /// at. What a persisted timestamp (an account's creation, a source's
+    /// `chosen_at`) and "is that in the future?" are measured against.
+    #[must_use]
+    pub fn wall_now(&self) -> DateTime<Utc> {
+        self.travel.base().now()
+    }
+
+    /// The instant the app is looking at, while travelling; `None` when live.
+    #[must_use]
+    pub fn travelling_at(&self) -> Option<DateTime<Utc>> {
+        self.travel.pinned()
+    }
+
+    /// The history sources' names, in ladder order. Empty means time travel
+    /// is unavailable: the date selection is disabled.
+    #[must_use]
+    pub fn history_names(&self) -> Vec<&'static str> {
+        self.registry.history_names()
+    }
+
+    /// The first instant the history ladder can serve, when every source
+    /// says ([`ProviderRegistry::history_earliest`]).
+    #[must_use]
+    pub fn history_earliest(&self) -> Option<DateTime<Utc>> {
+        self.registry.history_earliest()
     }
 
     /// Everything worth telling the user about how this process started and
@@ -983,8 +1124,13 @@ impl AppState {
     /// since the book was read. Never true under a pinned
     /// [`AppOptions::valuation_date`].
     #[must_use]
+    ///
+    /// Never true while travelling either: the book is pinned to the
+    /// selected instant's date, and rolling it would re-read the source as
+    /// of the present behind the trader's back.
     pub fn valuation_date_is_stale(&self) -> bool {
         self.options.valuation_date.is_none()
+            && self.travel.pinned().is_none()
             && book::market_date(self.now()) > self.valuation_date()
     }
 
@@ -1040,15 +1186,23 @@ impl AppState {
                 |e| format!("no market snapshot yet: {e}"),
             ))
         })?;
+        // Read after the snapshot: `set_time` pins the clock before it
+        // publishes a historical snapshot, so a historical snapshot is never
+        // paired with a live (absent) cut-off here. The cut-off is part of
+        // the cache key, so any momentary mismatch at a switch is recomputed
+        // on the next call rather than cached for the life of the snapshot.
+        let cutoff = self.travel.pinned();
         if let Some(current) = self.priced.load_full() {
-            if Arc::ptr_eq(&current.snapshot, &snapshot) {
+            if Arc::ptr_eq(&current.snapshot, &snapshot) && current.quotes.cutoff() == cutoff {
                 return Ok(current);
             }
         }
         let market = Market::from_snapshot(&snapshot, self.params.clone())
             .map_err(|e| ApiError::no_market(e.to_string()))?;
         let priced = Arc::new(PricedMarket {
-            quotes: QuoteIndex::of(&snapshot).with_closes(Arc::clone(&self.closes)),
+            quotes: QuoteIndex::of(&snapshot)
+                .with_closes(Arc::clone(&self.closes))
+                .until(cutoff),
             snapshot,
             market,
         });
@@ -1069,14 +1223,15 @@ impl AppState {
         saved_source::recent(&self.state_dir())
     }
 
-    /// The date a commit books at (`Opened` / `Closed`): the pinned
-    /// valuation date, else the New York date of the injected clock. Not
+    /// The date a commit books at (`Opened` / `Closed`): the New York date
+    /// of the selected instant while travelling, else the pinned valuation
+    /// date, else the New York date of the injected clock. Not
     /// [`AppState::valuation_date`], which is the *published book's* date
     /// and lags until [`AppState::roll_valuation_date`] has run after
     /// midnight.
     #[must_use]
     pub fn today(&self) -> NaiveDate {
-        valuation_date_for(&self.options)
+        valuation_date_for(&self.options, self.travel.pinned())
     }
 
     /// Whether `path` is a registered model account's own file — what the
@@ -1173,6 +1328,9 @@ impl AppState {
             .trades
             .timezone()
             .map_err(|err| ApiError::internal(err.to_string()))?;
+        // Under `source_change`, which `set_time` also takes: the travel
+        // state cannot move between here and the write.
+        let travelling = self.travel.pinned();
         let today = self.today();
         let instant = self.now().with_timezone(&tz).naive_local();
         let fees = wingspan_core::commit::CommitFees {
@@ -1188,9 +1346,12 @@ impl AppState {
                 today,
                 instant,
                 fees,
-                refuse_later_activity: false,
+                // Looking at the past, a commit must not land before rows
+                // the file already holds: they would be written out of
+                // order and change history the trader has already seen.
+                refuse_later_activity: travelling.is_some(),
             })
-            .map_err(commit_problem)
+            .map_err(|err| commit_problem(err, travelling))
         };
         let leg_at = |leg: &JobLeg, price: Decimal| wingspan_core::commit::CommitLeg {
             contract: leg.contract.clone(),
@@ -1319,16 +1480,19 @@ impl AppState {
             &self.state_dir(),
             resolved,
             prefer_cache,
+            self.travel.pinned(),
         )
         .await
         {
             Ok(loaded) => {
+                self.backfill_loaded(&loaded.book).await;
                 self.fetch_due.store(loaded.fetch_due, Ordering::Relaxed);
                 Ok(self.publish(
                     loaded.active,
                     loaded.book,
                     loaded.digest,
                     loaded.note,
+                    loaded.retained,
                     Some(reason),
                 ))
             }
@@ -1347,21 +1511,31 @@ impl AppState {
     /// `reason: None` is [`AppState::refetch`]'s "nothing changed" case: the
     /// [`ActiveSource`] is refreshed (a new `fetched_at`) but the book itself,
     /// and therefore the event, is not.
+    ///
+    /// While travelling the book is already the as-of book ([`read_source`]
+    /// assembles it so), and a refresh is requested: the history chain does
+    /// not fetch on a timer (the past cannot change), so without one a new
+    /// universe — a commit's legs, another account's book — would stay
+    /// unquoted at the selected instant.
     fn publish(
         &self,
         active: ActiveSource,
         book: Book,
         digest: Option<String>,
         note: Option<String>,
+        retained: Option<Arc<Retained>>,
         reason: Option<TradesChangedReason>,
     ) -> usize {
         let book_state = Arc::new(BookState::from_book(book));
         self.market.set_universe(book_state.contracts.clone());
         let count = book_state.book.open_trades().count();
-        self.publish_source(active, book_state, digest, note);
+        self.publish_source(active, book_state, digest, note, retained);
         if let Some(reason) = reason {
             // A closed channel just means nobody is on SSE right now.
             let _ = self.events.send(ServerEvent::TradesChanged { reason });
+        }
+        if self.travel.pinned().is_some() {
+            self.request_refresh();
         }
         count
     }
@@ -1376,16 +1550,22 @@ impl AppState {
         book: Arc<BookState>,
         digest: Option<String>,
         note: Option<String>,
+        retained: Option<Arc<Retained>>,
     ) {
         self.published.store(Arc::new(Published {
             source: Arc::new(active),
             book,
         }));
-        self.refresh_statement_source();
+        // Left alone while travelling: the rung is not on the history
+        // ladder, and it is re-solved when the app goes back to Live.
+        if self.travel.pinned().is_none() {
+            self.refresh_statement_source();
+        }
         *self
             .last_digest
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = digest;
+        *self.retained.lock().unwrap_or_else(PoisonError::into_inner) = retained;
         self.source_note.store(note.map(Arc::new));
     }
 
@@ -1581,7 +1761,9 @@ impl AppState {
     /// Probe a request without persisting or publishing anything — the whole
     /// of `probe_trade_source`. See [`source::probe`].
     pub async fn probe_source(&self, request: &SourceRequest) -> Result<ProbeReport, SourceError> {
-        let load_opts = load_options(&self.config, &self.options)
+        // A probe describes the source itself, so it reads it live: its
+        // counts are what importing it would show at the present.
+        let load_opts = load_options(&self.config, &self.options, None)
             .map_err(|e| SourceError::Internal(e.to_string()))?;
         source::probe(request, &self.config.trades, &load_opts).await
     }
@@ -1622,7 +1804,8 @@ impl AppState {
             );
         }
 
-        let now = self.now();
+        // A persisted fact about the present, never the travelled-to instant.
+        let now = self.wall_now();
         let record = saved_source::Record::chosen(request.clone(), now, recent);
         saved_source::write(&state_dir, &record).map_err(|err| {
             SourceError::Internal(format!(
@@ -1732,14 +1915,26 @@ impl AppState {
         self.cache.forget();
 
         let resolved = resolve_source(&self.config, &self.options, None);
-        match read_source(&self.config, &self.options, &state_dir, &resolved, false).await {
+        let at = self.travel.pinned();
+        match read_source(
+            &self.config,
+            &self.options,
+            &state_dir,
+            &resolved,
+            false,
+            at,
+        )
+        .await
+        {
             Ok(loaded) => {
+                self.backfill_loaded(&loaded.book).await;
                 self.fetch_due.store(loaded.fetch_due, Ordering::Relaxed);
                 self.publish(
                     loaded.active,
                     loaded.book,
                     loaded.digest,
                     loaded.note,
+                    loaded.retained,
                     Some(TradesChangedReason::Reload),
                 );
             }
@@ -1747,7 +1942,7 @@ impl AppState {
                 // Nothing to fall back to is not a reason to fail the
                 // request — the trades are already off the screen, and the
                 // honest state is an empty book, not the one just cleared.
-                let load_opts = load_options(&self.config, &self.options).unwrap_or_default();
+                let load_opts = load_options(&self.config, &self.options, at).unwrap_or_default();
                 let active = ActiveSource {
                     source: resolved.source.clone(),
                     kind: resolved.kind,
@@ -1762,6 +1957,7 @@ impl AppState {
                 self.publish(
                     active,
                     book::empty(&load_opts),
+                    None,
                     None,
                     None,
                     Some(TradesChangedReason::Reload),
@@ -1895,6 +2091,7 @@ impl AppState {
             &self.state_dir(),
             &resolved,
             false,
+            self.travel.pinned(),
         )
         .await
         {
@@ -1911,14 +2108,17 @@ impl AppState {
                         Arc::clone(&current.book),
                         loaded.digest,
                         loaded.note,
+                        loaded.retained,
                     );
                     Ok(false)
                 } else {
+                    self.backfill_loaded(&loaded.book).await;
                     self.publish(
                         loaded.active,
                         loaded.book,
                         loaded.digest,
                         loaded.note,
+                        loaded.retained,
                         Some(TradesChangedReason::Fetch),
                     );
                     Ok(true)
@@ -1983,7 +2183,7 @@ impl AppState {
         let spot = self.statement_spot(statement);
         let reason = self
             .statement
-            .refresh(statement, spot, &self.params, &self.options.clock);
+            .refresh(statement, spot, &self.params, &self.clock);
         tracing::debug!("statement marks: {reason}");
     }
 
@@ -1992,7 +2192,24 @@ impl AppState {
     ///
     /// This is the only thing that fills the close ledger, so it must run for
     /// every published snapshot — see [`AppState::spawn_close_recorder`].
+    ///
+    /// Nothing at all while travelling: a historical snapshot's level is an
+    /// intraday print from the past (filing it would make it a session's
+    /// "close"), and the statement rung is left alone until Live.
     pub fn observe_snapshot(&self, snapshot: &MarketSnapshot) {
+        let _gate = self
+            .travel_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.travel.pinned().is_some() || self.market.in_history() {
+            return;
+        }
+        self.observe_live(snapshot);
+    }
+
+    /// [`AppState::observe_snapshot`]'s body, for a caller that already
+    /// holds `travel_gate` and knows the snapshot is live.
+    fn observe_live(&self, snapshot: &MarketSnapshot) {
         let Some(date) = self.closes.record(snapshot) else {
             return;
         };
@@ -2048,13 +2265,309 @@ impl AppState {
                 let Some(state) = weak.upgrade() else { return };
                 let latest = snapshots.borrow_and_update().clone();
                 if let Some(snapshot) = latest {
-                    state.observe_snapshot(&snapshot);
+                    state.observe_published(&snapshot);
                 }
                 if let Err(err) = state.roll_valuation_date().await {
                     tracing::warn!("re-reading the trade source for the new day failed: {err}");
                 }
             }
         }))
+    }
+}
+
+impl AppState {
+    /// The close recorder's guarded [`AppState::observe_snapshot`]: file
+    /// `snapshot` only when, under `travel_gate`, the app is live **and**
+    /// `snapshot` is still the market's current one.
+    ///
+    /// The second test is what makes the recorder safe at a switch. The
+    /// watch channel can hand it a historical snapshot that the app has
+    /// since left (Live republished the stashed live one after it was read);
+    /// "live now" alone would then file a past intraday level as a close. In
+    /// live mode the current snapshot is always a live one (history mode is
+    /// only entered and left under the gate, and a fetch that straddles a
+    /// switch publishes nothing), so a snapshot that is current *and* seen
+    /// live is live. A superseded live snapshot is skipped harmlessly: its
+    /// successor is observed in turn.
+    fn observe_published(&self, snapshot: &Arc<MarketSnapshot>) {
+        let _gate = self
+            .travel_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.travel.pinned().is_some() || self.market.in_history() {
+            return;
+        }
+        if !self
+            .market
+            .current()
+            .is_some_and(|current| Arc::ptr_eq(&current, snapshot))
+        {
+            return;
+        }
+        self.observe_live(snapshot);
+    }
+
+    // ---------------------------------------------------------- time travel
+
+    /// Make `target` "now" for the whole app, or (`None`) go back to Live.
+    ///
+    /// Serialised against every source change, commit and load by taking
+    /// [`AppState::source_change`] then [`AppState::reload_lock`] for the
+    /// whole call, so no book can be published from under it.
+    ///
+    /// **Travel to `T`** is fetch-then-commit:
+    ///
+    /// 1. refuse when no history source is registered (422
+    ///    `history-unavailable`), when `T` is after the present (422
+    ///    `out-of-range`) or before the history's first instant (422
+    ///    `no-history`);
+    /// 2. re-assemble the book as of `T` from the retained text (no network,
+    ///    no trade source);
+    /// 3. ask the history source for the settlement close of every expired
+    ///    leg (and every leg expiring on `T`'s date) the ledger has no final
+    ///    print for, usable at `T`;
+    /// 4. resolve the market snapshot at `T` for that book's universe
+    ///    ([`MarketService::preview`]). Any failure: 422 `no-history` with the
+    ///    providers' own sentences, and **nothing** has changed;
+    /// 5. then, with no `.await` in between: pin the clock, hold the
+    ///    backfilled closes, switch the market service to its history ladder
+    ///    with that snapshot, publish the as-of book and emit
+    ///    `trades_changed { reload }`.
+    ///
+    /// The Model tab's registration lock is held from step 4's universe to
+    /// the switch, so a modeled contract registered meanwhile is either in
+    /// the preview or quoted afterwards through the history ladder — never
+    /// lost to a fetch discarded at the switch.
+    ///
+    /// **Back to Live** never fails and never needs a network: unpin, leave
+    /// history mode (the live snapshot from before the trip is shown at once
+    /// and a live fetch requested), re-assemble the live book from the same
+    /// text, emit. Already live: a no-op that succeeds.
+    ///
+    /// Nothing about this is persisted; a rebuild or a restart is live.
+    pub async fn set_time(&self, target: Option<DateTime<Utc>>) -> Result<(), ApiError> {
+        self.set_time_by(|_| Ok(target)).await
+    }
+
+    /// [`AppState::set_time`] with the target decided **under the locks**:
+    /// `resolve` reads the state as it is once every earlier switch has
+    /// finished, so a relative move (`step`) starts from where the previous
+    /// one landed, never from where the app was when the request arrived.
+    pub async fn set_time_by<F>(&self, resolve: F) -> Result<(), ApiError>
+    where
+        F: FnOnce(&Self) -> Result<Option<DateTime<Utc>>, ApiError>,
+    {
+        let _source_change = self.source_change.lock().await;
+        let _reload = self.reload_lock.lock().await;
+        match resolve(self)? {
+            None => {
+                self.go_live_locked();
+                Ok(())
+            }
+            Some(at) => self.travel_locked(at).await,
+        }
+    }
+
+    /// [`AppState::set_time`]`(None)`, under its locks.
+    fn go_live_locked(&self) {
+        if self.travel.pinned().is_none() && !self.market.in_history() {
+            return;
+        }
+        let book = assemble(
+            &self.config,
+            &self.options,
+            self.retained().as_deref(),
+            None,
+        );
+        let book_state = Arc::new(BookState::from_book(book));
+        let _gate = self
+            .travel_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.travel.pin(None);
+        // The live universe first: `leave_history` wakes the refresh loop,
+        // and that first live fetch must quote the live book, not the
+        // as-of one (a missing quote would otherwise stand until the next
+        // scheduled tick — five minutes with the market closed).
+        self.market.set_universe(book_state.contracts.clone());
+        self.market.leave_history();
+        self.publish_time_change(book_state);
+        tracing::info!("time travel: back to live");
+    }
+
+    /// [`AppState::set_time`]`(Some(at))`, under its locks.
+    async fn travel_locked(&self, at: DateTime<Utc>) -> Result<(), ApiError> {
+        use crate::error::ErrorKind;
+        let label = crate::travel::new_york_label(at);
+        if self.history.is_empty() {
+            return Err(crate::travel::history_unavailable());
+        }
+        let present = self.wall_now();
+        if at > present {
+            return Err(ApiError::new(
+                ErrorKind::Unprocessable,
+                "out-of-range",
+                format!(
+                    "{label} is in the future; the latest moment to look at is {}",
+                    crate::travel::new_york_label(present)
+                ),
+            ));
+        }
+        if let Some(earliest) = self.registry.history_earliest() {
+            if at < earliest {
+                return Err(ApiError::new(
+                    ErrorKind::Unprocessable,
+                    "no-history",
+                    format!(
+                        "no historical market data for {label}: {} starts on {}",
+                        self.history_names().join(", "),
+                        crate::travel::new_york_label(earliest)
+                    ),
+                ));
+            }
+        }
+        let Some(chain) = self.registry.history_chain_at(at) else {
+            return Err(crate::travel::history_unavailable());
+        };
+        let chain = Arc::new(chain);
+
+        // The book as of `at`, from memory.
+        let book = assemble(
+            &self.config,
+            &self.options,
+            self.retained().as_deref(),
+            Some(at),
+        );
+        let book_state = Arc::new(BookState::from_book(book));
+
+        // Fetch everything before changing anything.
+        let _models = self.model_contracts.lock().await;
+        let closes = self.backfill_closes(&book_state.book, at).await;
+        let snapshot = self
+            .market
+            .preview(&chain, book_state.contracts.clone())
+            .await
+            .map_err(|err| {
+                let reasons = match &err {
+                    MarketDataError::AllSourcesFailed { reasons, .. } if !reasons.is_empty() => {
+                        reasons.join("; ")
+                    }
+                    other => other.to_string(),
+                };
+                ApiError::new(
+                    ErrorKind::Unprocessable,
+                    "no-history",
+                    format!("no historical market data for {label}: {reasons}"),
+                )
+            })?;
+
+        // Commit: no `.await` from here on.
+        let _gate = self
+            .travel_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.travel.pin(Some(at));
+        for (date, level) in closes {
+            self.closes.backfill(date, level);
+        }
+        self.market.enter_history(chain, snapshot);
+        self.publish_time_change(book_state);
+        tracing::info!(at = %at, "time travel: looking at {label}");
+        Ok(())
+    }
+
+    /// The settlement closes the as-of `book` needs and the ledger cannot
+    /// give at `at`: one per expiry date of an expired leg (any trade, open
+    /// or closed) and of a held leg expiring on `at`'s own date, with no
+    /// final print usable at `at`. Asked of each history source in turn;
+    /// the first level wins.
+    ///
+    /// Never fails: a date no source can answer is skipped, and the leg
+    /// settles on the ladder's next rung with the estimate sentence that
+    /// rung carries (warnings are data). Nothing is stored here — the
+    /// caller holds the answers only once the whole switch has succeeded.
+    async fn backfill_closes(&self, book: &Book, at: DateTime<Utc>) -> Vec<(NaiveDate, f64)> {
+        let today = book::market_date(at);
+        let mut wanted: BTreeMap<NaiveDate, String> = BTreeMap::new();
+        for assembled in &book.trades {
+            let expired = assembled.position.expired_legs.iter().map(|l| &l.contract);
+            let held = assembled
+                .position
+                .legs
+                .iter()
+                .map(|l| &l.contract)
+                .filter(|c| c.expiry == today);
+            for contract in expired.chain(held) {
+                if contract.expiry > today || self.closes.has_final_at(contract.expiry, Some(at)) {
+                    continue;
+                }
+                let (proxy, _) = contract.pricing_proxy();
+                wanted
+                    .entry(contract.expiry)
+                    .or_insert_with(|| proxy.underlying.clone());
+            }
+        }
+        let mut found = Vec::with_capacity(wanted.len());
+        for (date, underlying) in wanted {
+            for source in &self.history {
+                match source.close_on(&underlying, date).await {
+                    Ok(Some(level)) if level.is_finite() && level > 0.0 => {
+                        found.push((date, level));
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        tracing::info!(
+                            "no {underlying} close for {date} from {}: {err}",
+                            source.name()
+                        );
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// While travelling, hold the settlement closes a freshly **loaded**
+    /// as-of book needs (an account switch, a commit's re-read, a refetch:
+    /// its expired legs may not be the ones the switch backfilled). A no-op
+    /// when live. The caller holds [`AppState::reload_lock`], so the instant
+    /// cannot move under it; the closes are facts about the past, so holding
+    /// them before the publish changes nothing a refusal would have to undo.
+    async fn backfill_loaded(&self, book: &Book) {
+        let Some(at) = self.travel.pinned() else {
+            return;
+        };
+        for (date, level) in self.backfill_closes(book, at).await {
+            self.closes.backfill(date, level);
+        }
+    }
+
+    /// Publish a book re-assembled for a time change: the same
+    /// [`ActiveSource`], digest, note and retained text — only the instant
+    /// moved — then `trades_changed { reload }`. The caller holds both locks
+    /// and `travel_gate`.
+    fn publish_time_change(&self, book: Arc<BookState>) {
+        self.market.set_universe(book.contracts.clone());
+        let current = self.published.load_full();
+        self.published.store(Arc::new(Published {
+            source: Arc::clone(&current.source),
+            book,
+        }));
+        if self.travel.pinned().is_none() {
+            self.refresh_statement_source();
+        }
+        let _ = self.events.send(ServerEvent::TradesChanged {
+            reason: TradesChangedReason::Reload,
+        });
+    }
+
+    /// The text behind the published book.
+    fn retained(&self) -> Option<Arc<Retained>> {
+        self.retained
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -2282,23 +2795,84 @@ fn chain_problem(err: &MarketDataError) -> ApiError {
     ApiError::chain_unavailable(detail)
 }
 
-/// The `LoadOptions` every read of the trade source uses. The valuation date
+/// The `LoadOptions` every assembly of the book uses. The valuation date
 /// is the pinned one, else the **New York** date of the injected clock —
 /// never the UTC date, which from 19:00/20:00 New York time would already
 /// count every leg expiring today as expired (see [`book::market_date`]).
-fn load_options(config: &Config, options: &AppOptions) -> Result<LoadOptions, StartupError> {
+///
+/// `at` is time travel's instant (`None` = live, exactly the options a live
+/// read has always used): the valuation date becomes `at`'s New York date —
+/// over a pinned [`AppOptions::valuation_date`] too, since the trader asked
+/// to look at that day — and `as_of` cuts the rows off at `at`
+/// ([`wingspan_core::legs::assemble_as_of`]), its `local` reading taken on
+/// the `[trades] timezone` clock the `Key` instants are written in.
+fn load_options(
+    config: &Config,
+    options: &AppOptions,
+    at: Option<DateTime<Utc>>,
+) -> Result<LoadOptions, StartupError> {
+    let timezone = config.trades.timezone()?;
     Ok(LoadOptions {
-        timezone: config.trades.timezone()?,
-        valuation_date: Some(valuation_date_for(options)),
+        timezone,
+        valuation_date: Some(valuation_date_for(options, at)),
+        as_of: at.map(|at| wingspan_core::book::AsOf {
+            date: book::market_date(at),
+            local: at.with_timezone(&timezone).naive_local(),
+        }),
         ..LoadOptions::default()
     })
 }
 
-/// The pinned valuation date, else the market date of the injected clock.
-fn valuation_date_for(options: &AppOptions) -> NaiveDate {
-    options
-        .valuation_date
-        .unwrap_or_else(|| book::market_date(options.clock.now()))
+/// The New York date of time travel's instant, else the pinned valuation
+/// date, else the market date of the present.
+fn valuation_date_for(options: &AppOptions, at: Option<DateTime<Utc>>) -> NaiveDate {
+    at.map_or_else(
+        || {
+            options
+                .valuation_date
+                .unwrap_or_else(|| book::market_date(options.clock.now()))
+        },
+        book::market_date,
+    )
+}
+
+/// What a Legs text parses as, decided by where it came from.
+fn origin_of(reference: &SourceRef) -> RowOrigin {
+    match reference {
+        SourceRef::Sheet { .. } => RowOrigin::Sheet,
+        SourceRef::Csv { .. } | SourceRef::Manual => RowOrigin::Csv,
+    }
+}
+
+/// Assemble the retained text as of `at` (`None` = live) — the one function
+/// every time-travel book goes through, so the book a time change publishes
+/// and the book a load publishes while travelling are built identically.
+///
+/// The rows' read date ([`LegSourceInfo::as_of`], the open date of a row
+/// that has none) is always the **present's** valuation date, whatever `at`
+/// is: it is a fact about when the rows were read, and trade ids are minted
+/// from open dates, so moving it would change an undated trade's id under
+/// the SPA's selection. Live (`at = None`) this is byte for byte what a
+/// source's own load assembles. No text — nothing loaded, or an empty
+/// source — is [`book::empty`].
+fn assemble(
+    config: &Config,
+    options: &AppOptions,
+    retained: Option<&Retained>,
+    at: Option<DateTime<Utc>>,
+) -> Book {
+    let load_opts = load_options(config, options, at).unwrap_or_default();
+    let Some(retained) = retained else {
+        return book::empty(&load_opts);
+    };
+    let info = LegSourceInfo {
+        label: retained.label.clone(),
+        as_of: valuation_date_for(options, None),
+        timezone: load_opts.timezone,
+    };
+    let (book, _summary, parse_warnings) =
+        source::book_from_csv(&retained.text, retained.origin, info, &load_opts);
+    with_parse_warnings(book, parse_warnings)
 }
 
 /// Decide which trade source wins, and build it — the one place precedence
@@ -2444,17 +3018,27 @@ fn resolve_config_default(config: &Config) -> Resolved {
 /// tick. A cache is consulted the same way when a *live* read fails — see
 /// the `Err` arm below — except that path never sets `fetch_due`, because it
 /// only ever runs from inside an attempt that already tried to fetch live.
+///
+/// `at` is time travel's instant (`None` = live). The source itself is
+/// always read live — what it holds does not depend on the instant — and
+/// while travelling the book published is its text re-assembled as of `at`
+/// ([`assemble`]), so a load while travelling (a commit's re-read, an
+/// account switch, a scheduled refetch) can never put the present's book on
+/// screen.
 async fn read_source(
     config: &Config,
     options: &AppOptions,
     state_dir: &Path,
     resolved: &Resolved,
     prefer_cache: bool,
+    at: Option<DateTime<Utc>>,
 ) -> Result<LoadedSource, SourceError> {
     let load_opts =
-        load_options(config, options).map_err(|e| SourceError::Internal(e.to_string()))?;
+        load_options(config, options, None).map_err(|e| SourceError::Internal(e.to_string()))?;
 
     let Some(source) = resolved.source.as_ref() else {
+        let load_opts =
+            load_options(config, options, at).map_err(|e| SourceError::Internal(e.to_string()))?;
         return Ok(LoadedSource {
             active: ActiveSource {
                 source: None,
@@ -2470,6 +3054,7 @@ async fn read_source(
             digest: None,
             note: resolved.note.clone(),
             fetch_due: false,
+            retained: None,
         });
     };
 
@@ -2485,7 +3070,7 @@ async fn read_source(
 
     if prefer_cache && cacheable {
         if let Some(cached) = reference.as_ref().and_then(|r| cache::read(state_dir, r)) {
-            let loaded = book_from_cached(config, options, resolved, source, &cached, None);
+            let loaded = book_from_cached(config, options, resolved, source, &cached, None, at);
             return Ok(LoadedSource {
                 fetch_due: true,
                 ..loaded
@@ -2506,6 +3091,24 @@ async fn read_source(
                     }
                 }
             }
+            // The label the source assembled its rows under (a demo book's
+            // rows carry its file's, not "demo book"), so a re-assembly
+            // reproduces the load exactly.
+            let label = match &load.book.origin {
+                book::BookOrigin::Legs(info) => info.label.clone(),
+                book::BookOrigin::Folder(_) | book::BookOrigin::Empty => source.label(),
+            };
+            let retained = load.text.map(|text| {
+                Arc::new(Retained {
+                    text,
+                    origin: reference.as_ref().map_or(RowOrigin::Csv, origin_of),
+                    label,
+                })
+            });
+            let book = match (at, &retained) {
+                (Some(at), Some(retained)) => assemble(config, options, Some(retained), Some(at)),
+                _ => with_parse_warnings(load.book, load.warnings),
+            };
             Ok(LoadedSource {
                 active: ActiveSource {
                     source: Some(Arc::clone(source)),
@@ -2517,10 +3120,11 @@ async fn read_source(
                     legs,
                     rows_skipped,
                 },
-                book: with_parse_warnings(load.book, load.warnings),
+                book,
                 digest,
                 note: resolved.note.clone().or(load.note),
                 fetch_due: false,
+                retained,
             })
         }
         Err(err) => {
@@ -2534,6 +3138,7 @@ async fn read_source(
                         source,
                         &cached,
                         Some(detail),
+                        at,
                     ));
                 }
             }
@@ -2565,6 +3170,9 @@ fn with_parse_warnings(mut book: Book, parse: Vec<Warning>) -> Book {
 /// Build a [`LoadedSource`] from a trustworthy [`cache::Cached`] copy — the
 /// shared tail of [`read_source`]'s two cache-fallback paths (boot's
 /// `prefer_cache`, and a live read that failed).
+///
+/// `at` is time travel's instant, as for [`read_source`]: the cached text is
+/// assembled through [`assemble`], live or as of `at`.
 fn book_from_cached(
     config: &Config,
     options: &AppOptions,
@@ -2572,21 +3180,27 @@ fn book_from_cached(
     source: &Arc<dyn TradeSource>,
     cached: &cache::Cached,
     detail: Option<String>,
+    at: Option<DateTime<Utc>>,
 ) -> LoadedSource {
-    let origin = match &cached.meta.source {
-        SourceRef::Sheet { .. } => RowOrigin::Sheet,
-        SourceRef::Csv { .. } | SourceRef::Manual => RowOrigin::Csv,
-    };
-    let load_opts = load_options(config, options).unwrap_or_default();
+    let origin = origin_of(&cached.meta.source);
+    let load_opts = load_options(config, options, None).unwrap_or_default();
     let label = source.label();
     let info = LegSourceInfo {
         label: label.clone(),
-        as_of: valuation_date_for(options),
+        as_of: valuation_date_for(options, None),
         timezone: load_opts.timezone,
     };
     let (book, summary, parse_warnings) =
         source::book_from_csv(&cached.text, origin, info, &load_opts);
-    let book = with_parse_warnings(book, parse_warnings);
+    let retained = Arc::new(Retained {
+        text: cached.text.clone(),
+        origin,
+        label: label.clone(),
+    });
+    let book = match at {
+        None => with_parse_warnings(book, parse_warnings),
+        Some(at) => assemble(config, options, Some(&retained), Some(at)),
+    };
     let stamp = cached.meta.fetched_at.format("%Y-%m-%d %H:%M UTC");
     let note = match &detail {
         Some(detail_text) => format!("{detail_text}; showing the cached copy from {stamp}"),
@@ -2607,6 +3221,7 @@ fn book_from_cached(
         digest: Some(cached.meta.sha256.clone()),
         note: Some(note),
         fetch_due: false,
+        retained: Some(retained),
     }
 }
 
