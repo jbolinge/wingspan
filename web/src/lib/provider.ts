@@ -7,7 +7,7 @@
 import type { MarketSnapshot, QuoteSource } from '../api/types'
 import { fmtAge } from './format'
 
-export const PROVIDER_STATES = ['LIVE', 'DELAYED', 'STALE', 'OFFLINE', 'DEMO', 'UNKNOWN'] as const
+export const PROVIDER_STATES = ['LIVE', 'DELAYED', 'STALE', 'OFFLINE', 'DEMO', 'HISTORY', 'UNKNOWN'] as const
 export type ProviderState = (typeof PROVIDER_STATES)[number]
 
 export type ProviderTone = 'pos' | 'info' | 'warn' | 'neg' | 'muted'
@@ -93,6 +93,9 @@ export function dataAgeSeconds(
 export function providerPill(
   snapshot: MarketSnapshot | undefined,
   now: Date = new Date(),
+  /** The app is looking at a past instant even if the snapshot has not said
+   *  so yet (the `time_travel` answer lands first). */
+  travelling = false,
 ): ProviderPill {
   if (!snapshot) {
     return {
@@ -109,6 +112,13 @@ export function providerPill(
   const worst = worstSource(snapshot)
   const source = sourceLabel(worst)
   const age = dataAgeSeconds(snapshot, now)
+
+  // Time travel: the data is the provider's history at the chosen instant,
+  // so its age against the wall clock means nothing — never STALE, DELAYED
+  // or OFFLINE on that account. The reasons (missing quotes…) still show.
+  if (travelling || snapshot.historical === true) {
+    return { state: 'HISTORY', source, label: `HISTORY · ${source}`, detail, reasons, tone: 'info' }
+  }
 
   switch (worst) {
     case 'statement':

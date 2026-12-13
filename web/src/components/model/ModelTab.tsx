@@ -35,6 +35,7 @@ import {
   useOptionChains,
   useSnapshot,
   type ChainRequestSection,
+  useAppNow,
 } from '../../api/queries'
 import type { ChainScope, ChainUnderlying, OptionChainResponse, OptionContract, Trade } from '../../api/types'
 import { pruneIds, tradesById } from '../../lib/aggregate'
@@ -57,7 +58,6 @@ import {
   valuationDateOf,
 } from '../../lib/model'
 import { sourceLabel } from '../../lib/provider'
-import { useNow } from '../../lib/useNow'
 import { AUTO_EXPIRY, useAppStore, type ModelView, type StrikeCount } from '../../store/appStore'
 import { RiskGraphPanel } from '../graph/RiskGraphPanel'
 import { ErrorNote, Pill, Spinner, ToggleButton, Tooltip } from '../ui'
@@ -123,7 +123,7 @@ function ChainAge({
   stale: boolean
   degraded: string[]
 }) {
-  const now = useNow()
+  const now = useAppNow()
   if (asOf === null) return null
   const age = Math.max(0, (now.getTime() - new Date(asOf).getTime()) / 1000)
   return (

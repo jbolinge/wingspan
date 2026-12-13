@@ -50,6 +50,8 @@ export function useEventStream(): StreamStatus {
       for (const key of TRADE_DEPENDENT_KEYS) {
         void client.invalidateQueries({ queryKey: key })
       }
+      // The clock moves with the book (a time change, a rebuild).
+      void client.invalidateQueries({ queryKey: queryKeys.time })
       useBookEpoch.getState().bump()
     }
 

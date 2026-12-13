@@ -73,4 +73,13 @@ describe('StatusBar', () => {
     await waitFor(() => expect(client.isFetching()).toBe(0))
     expect(screen.getByRole('button', { name: /reload/ })).toBeEnabled()
   })
+
+  it('reads HISTORY with a fixed as-of and no ticking age while travelling', async () => {
+    const { client } = renderWithClient(<StatusBar streamStatus="mock" />)
+    await screen.findByText('DELAYED · yfinance')
+    act(() => client.setQueryData(queryKeys.snapshot, { ...mockSnapshot(), historical: true }))
+    expect(await screen.findByText('HISTORY · yfinance')).toBeInTheDocument()
+    expect(screen.queryByText(/DELAYED|STALE|OFFLINE/)).toBeNull()
+    expect(screen.getByText(/as of/)).not.toHaveTextContent(/\(\d+s|ago|—\)/)
+  })
 })

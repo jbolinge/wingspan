@@ -1,0 +1,162 @@
+/**
+ * The time-travel control, centred in the tab row: step back/forward by a
+ * day, an hour or 15 minutes, a calendar button that names the app's clock,
+ * and Live. Looking at the past is amber (unmistakable); Live is the way
+ * back. With no history provider the whole group is inert and says why.
+ *
+ * Every refusal (no data at that time, the future…) is shown inline in the
+ * server's own words — a move never fails silently, and a refused move
+ * leaves the app where it was.
+ */
+
+import { useId, useRef, useState } from 'react'
+import { errorDetail } from '../api/client'
+import { useSetTimeTravel, useTimeTravel } from '../api/queries'
+import { formatAppTime, formatNewYork, STEP_BUTTONS } from '../lib/timeTravel'
+import { CalendarPopover } from './CalendarPopover'
+
+export function TimeTravelBar({ zone }: { zone?: string }) {
+  const query = useTimeTravel()
+  const set = useSetTimeTravel()
+  const time = query.data
+  const [open, setOpen] = useState(false)
+  const calendar = useRef<HTMLButtonElement>(null)
+  const reasonId = useId()
+
+  const available = time?.available === true
+  const pending = set.isPending
+  const live = time?.live ?? true
+  const inert = !available || pending
+
+  const close = (): void => {
+    setOpen(false)
+    calendar.current?.focus()
+  }
+
+  return (
+    <>
+      {/* Spacer: tabs | flex-1 | bar | flex-1 centres the bar in the rest. */}
+      <div className="min-w-0 flex-1" aria-hidden="true" />
+      <div
+        role="group"
+        aria-label="Time travel"
+        aria-describedby={time && !available ? reasonId : undefined}
+        title={time && !available ? (time.reason ?? undefined) : undefined}
+        className="relative flex items-center gap-1"
+      >
+        {time && !available ? (
+          <span id={reasonId} className="sr-only">
+            {time.reason}
+          </span>
+        ) : null}
+
+        {STEP_BUTTONS.slice(0, 3).map((b) => (
+          <StepButton key={b.step} def={b} target={time?.steps[b.key] ?? null} inert={inert} onStep={(step) => set.mutate({ step })} />
+        ))}
+
+        <button
+          ref={calendar}
+          type="button"
+          className={`ws-btn num min-w-[14.5rem] justify-center ${
+            live ? '' : 'border-warn bg-warn/10 font-semibold text-warn'
+          }`}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={time ? `Choose the date and time. Now ${formatAppTime(time.at, zone)}` : 'Choose the date and time'}
+          title={time ? `${formatNewYork(time.at)} (New York)` : undefined}
+          disabled={inert}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span aria-hidden="true">▦</span>
+          {time ? formatAppTime(time.at, zone) : '…'}
+        </button>
+        {open && time ? (
+          <CalendarPopover
+            time={time}
+            trigger={calendar}
+            zone={zone}
+            onPick={(request) => set.mutate(request)}
+            onClose={close}
+          />
+        ) : null}
+
+        {STEP_BUTTONS.slice(3).map((b) => (
+          <StepButton key={b.step} def={b} target={time?.steps[b.key] ?? null} inert={inert} onStep={(step) => set.mutate({ step })} />
+        ))}
+
+        <button
+          type="button"
+          className="ws-btn"
+          aria-pressed={live}
+          disabled={pending}
+          title={live ? 'Showing the present' : 'Back to the present'}
+          onClick={() => {
+            if (!live) set.mutate({ live: true })
+          }}
+        >
+          <span
+            aria-hidden="true"
+            className="inline-block h-1.5 w-1.5 rounded-full"
+            style={{ background: live ? 'var(--ws-pos)' : 'var(--ws-faint)' }}
+          />
+          Live
+        </button>
+
+        <span className="inline-flex w-3 justify-center" aria-live="polite">
+          {pending ? (
+            <span
+              role="status"
+              aria-label="Moving in time"
+              className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-line border-t-accent"
+            />
+          ) : null}
+        </span>
+      </div>
+      <div className="min-w-0 flex-1">
+        <TimeError error={set.isError ? set.error : null} />
+      </div>
+    </>
+  )
+}
+
+function StepButton({
+  def,
+  target,
+  inert,
+  onStep,
+}: {
+  def: (typeof STEP_BUTTONS)[number]
+  target: string | null
+  inert: boolean
+  onStep: (step: (typeof STEP_BUTTONS)[number]['step']) => void
+}) {
+  return (
+    <button
+      type="button"
+      className="ws-btn num"
+      aria-label={def.label}
+      title={target === null ? undefined : `${def.label}: ${formatNewYork(target)} (New York)`}
+      disabled={inert || target === null}
+      onClick={() => onStep(def.step)}
+    >
+      {def.text}
+    </button>
+  )
+}
+
+/** The refusal sentence, in the nav row's right-hand cell: it uses the spare
+ *  width and never makes the row taller. */
+function TimeError({ error }: { error: unknown }) {
+  if (error === null) return null
+  const detail = errorDetail(error)
+  return (
+    <span
+      role="alert"
+      data-time-error
+      className="ml-2 block truncate text-[11px] text-neg"
+      title={detail}
+    >
+      {detail}
+    </span>
+  )
+}

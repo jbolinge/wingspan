@@ -1,6 +1,6 @@
 /** Minimal builders for API shapes, so tests state only what they care about. */
 
-import type { ExpiredLeg, Greeks, Leg, OptionContract, Trade } from '../api/types'
+import type { TimeTravel, ExpiredLeg, Greeks, Leg, OptionContract, Trade } from '../api/types'
 
 export function makeGreeks(partial: Partial<Greeks> = {}): Greeks {
   return { delta: 0, gamma: 0, theta: 0, vega: 0, ...partial }
@@ -75,6 +75,31 @@ export function makeTrade(partial: Partial<Trade> = {}): Trade {
     legs: [makeLeg()],
     expired_legs: [],
     quarantined: [],
+    ...partial,
+  }
+}
+
+/** A live, available `TimeTravel` at 2026-08-31 12:00 New York (the demo's clock). */
+export function makeTimeTravel(partial: Partial<TimeTravel> = {}): TimeTravel {
+  return {
+    available: true,
+    reason: null,
+    provider: 'fixture',
+    live: true,
+    at: '2026-08-31T16:00:00Z',
+    present: '2026-08-31T16:00:00Z',
+    date: '2026-08-31',
+    earliest: '2025-08-30',
+    session: { open: '2026-08-31T13:30:00Z', close: '2026-08-31T20:00:00Z' },
+    steps: {
+      minus_1d: '2026-08-28T16:00:00Z',
+      minus_1h: '2026-08-31T15:00:00Z',
+      minus_15m: '2026-08-31T15:45:00Z',
+      plus_15m: null,
+      plus_1h: null,
+      plus_1d: null,
+    },
+    timezone: 'America/New_York',
     ...partial,
   }
 }

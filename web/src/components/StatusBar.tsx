@@ -1,10 +1,10 @@
 /** Top bar: provider truthfulness, the tape, staleness, reload and theme. */
 
-import { useSnapshot, useReload } from '../api/queries'
+import { useAppNow, useReload, useSnapshot, useTravelling } from '../api/queries'
 import type { StreamStatus } from '../api/events'
 import { fmtAge, fmtClock, fmtMoney, fmtNumber, pnlColorClass } from '../lib/format'
 import { providerPill, snapshotAgeSeconds, sourceLabel } from '../lib/provider'
-import { useNow } from '../lib/useNow'
+import { formatAsOf } from '../lib/timeTravel'
 import { getMockMode } from '../api/client'
 import { useAppStore } from '../store/appStore'
 import { ClearTradesControl } from './ClearTradesControl'
@@ -26,13 +26,14 @@ const STREAM_COLOR: Record<StreamStatus, string> = {
 }
 
 export function StatusBar({ streamStatus }: { streamStatus: StreamStatus }) {
-  const now = useNow()
+  const now = useAppNow()
+  const travelling = useTravelling()
   const snapshot = useSnapshot()
   const reload = useReload()
   const theme = useAppStore((s) => s.theme)
   const toggleTheme = useAppStore((s) => s.toggleTheme)
 
-  const pill = providerPill(snapshot.data, now)
+  const pill = providerPill(snapshot.data, now, travelling)
   const age = snapshotAgeSeconds(snapshot.data, now)
   const spot = snapshot.data?.spot ?? null
   const changePct =
@@ -120,8 +121,15 @@ export function StatusBar({ streamStatus }: { streamStatus: StreamStatus }) {
           }. Market ${snapshot.data?.market_open ? 'open' : 'closed'}.`}
         >
           <span className="cursor-help text-[11px] text-muted">
-            as of <span className="num text-fg">{fmtClock(snapshot.data?.as_of)}</span>
-            <span className="num ml-1 text-faint">({fmtAge(age)})</span>
+            as of{' '}
+            {travelling && snapshot.data ? (
+              <span className="num text-warn">{formatAsOf(snapshot.data.as_of)}</span>
+            ) : (
+              <>
+                <span className="num text-fg">{fmtClock(snapshot.data?.as_of)}</span>
+                <span className="num ml-1 text-faint">({fmtAge(age)})</span>
+              </>
+            )}
           </span>
         </Tooltip>
 

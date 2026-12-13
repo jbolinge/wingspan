@@ -229,6 +229,11 @@ function commandToRequest(command: string, args?: Record<string, unknown>): [str
       return [`/accounts/${encodeURIComponent(String(request.id ?? ''))}`, { method: 'DELETE' }]
     case 'commit_model':
       return ['/model/commit', post(request)]
+    case 'time_travel':
+      return ['/time', get]
+    // The request travels as the body itself (one of four shapes).
+    case 'set_time_travel':
+      return ['/time', { method: 'PUT', body: JSON.stringify(request) }]
     default:
       throw new Error(`unknown command ${command}`)
   }

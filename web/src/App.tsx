@@ -9,6 +9,7 @@ import { RiskGraphPanel } from './components/graph/RiskGraphPanel'
 import { ModelTab } from './components/model/ModelTab'
 import { SplitHandle } from './components/SplitHandle'
 import { StatusBar } from './components/StatusBar'
+import { TimeTravelBar } from './components/TimeTravelBar'
 import { Card, ErrorNote, Pill, Spinner } from './components/ui'
 import { pruneIds } from './lib/aggregate'
 import { useMenuBridge } from './lib/menu'
@@ -123,6 +124,7 @@ export default function App() {
             ) : null}
           </button>
         ))}
+        <TimeTravelBar />
       </nav>
 
       <main ref={mainRef} className="flex min-h-0 flex-1 flex-col gap-2 p-2">
