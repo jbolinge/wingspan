@@ -191,9 +191,22 @@ async fn the_book_is_re_read_when_new_yorks_date_rolls() {
 
     // The legs have expired now and are settled at the session's recorded
     // level (7750, the boot snapshot's), a PM settlement — so the value
-    // does not move across the roll and nothing is warned about.
-    let trades = wire(&service::trades(&state).expect("the book"));
+    // does not move across the roll and nothing is warned about. Every leg
+    // of the trade has expired, so it is no longer an open position: it is
+    // closed on its expiry (the fully-expired-trade rule) and listed with
+    // the closed trades, settled exactly as it was.
+    let open = wire(&service::trades(&state).expect("the book"));
+    assert!(
+        open["trades"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != "XSP Same Day"),
+        "{open}"
+    );
+    let trades = wire(&service::trades_closed(&state).expect("the closed book"));
     let row = trade(&trades, "XSP Same Day");
+    assert_eq!(row["closed_on"], "2026-12-18", "{row}");
     assert!(row["legs"].as_array().unwrap().is_empty(), "{row}");
     assert_eq!(row["dte"], Value::Null);
     close(num(&row["value"]), 25_000.0, "settled");

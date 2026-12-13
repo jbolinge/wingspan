@@ -1,0 +1,23 @@
+{
+  "at": "2026-08-31T16:00:00Z",
+  "available": true,
+  "date": "2026-08-31",
+  "earliest": "2025-08-30",
+  "live": true,
+  "present": "2026-08-31T16:00:00Z",
+  "provider": "fixture",
+  "reason": null,
+  "session": {
+    "close": "2026-08-31T20:00:00Z",
+    "open": "2026-08-31T13:30:00Z"
+  },
+  "steps": {
+    "minus_15m": "2026-08-31T15:45:00Z",
+    "minus_1d": "2026-08-28T16:00:00Z",
+    "minus_1h": "2026-08-31T15:00:00Z",
+    "plus_15m": null,
+    "plus_1d": null,
+    "plus_1h": null
+  },
+  "timezone": "America/New_York"
+}

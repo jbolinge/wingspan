@@ -43,6 +43,10 @@ export interface MarketSnapshot {
   spot: SpotQuote | null
   quote_count: number
   market_open: boolean
+  /** True while the app is looking at a past instant (time travel): every
+   *  number in the snapshot is the provider's history as of `as_of`.
+   *  Absent on a server that predates 0.7.0. */
+  historical?: boolean
 }
 
 /**
@@ -1022,4 +1026,53 @@ export interface ModelOrdersResponse {
 /** `copy_text` (desktop only) — one string onto the system clipboard. */
 export interface CopyTextRequest {
   text: string
+}
+
+/* ---------- Time travel (0.7.0) ---------- */
+
+/** One of the six step buttons: day, hour or quarter-hour, either way. */
+export type TimeStep = '-1d' | '-1h' | '-15m' | '+15m' | '+1h' | '+1d'
+
+/**
+ * `set_time_travel` — `PUT /api/v1/time`. Exactly one shape per request:
+ * back to live, an instant, a step from the current app time, or a New York
+ * date (with an optional `HH:MM` New York wall-clock time).
+ */
+export type TimeTravelRequest =
+  | { live: true }
+  | { at: Instant }
+  | { step: TimeStep }
+  | { date: IsoDate; time?: string }
+
+/** Where each step button would land; `null` = that button is disabled. */
+export interface TimeSteps {
+  minus_1d: Instant | null
+  minus_1h: Instant | null
+  minus_15m: Instant | null
+  plus_15m: Instant | null
+  plus_1h: Instant | null
+  plus_1d: Instant | null
+}
+
+/** `time_travel` / `set_time_travel` — the app's clock and what it may do. */
+export interface TimeTravel {
+  /** A history provider is configured. False = the app is live-only. */
+  available: boolean
+  /** One sentence saying why not, when `available` is false. */
+  reason: string | null
+  /** The history provider's name(s). */
+  provider: string | null
+  live: boolean
+  /** The app's now: the selected instant while travelling, else the present. */
+  at: Instant
+  /** The real present (the server's base clock). */
+  present: Instant
+  /** New York date of `at`. */
+  date: IsoDate
+  /** First date the provider can serve. */
+  earliest: IsoDate | null
+  /** Regular session of `date`; null when it is not a trading day. */
+  session: { open: Instant; close: Instant } | null
+  steps: TimeSteps
+  timezone: string
 }

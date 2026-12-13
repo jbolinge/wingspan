@@ -55,7 +55,38 @@ pub fn market_snapshot(state: &AppState) -> ApiResult<dto::SnapshotDto> {
     let snapshot = state
         .snapshot()
         .ok_or_else(|| ApiError::no_market("no market snapshot yet"))?;
-    Ok(dto::SnapshotDto::of(&snapshot, state.market.market_open()))
+    Ok(dto::SnapshotDto::of(
+        &snapshot,
+        state.market.market_open(),
+        state.market.in_history(),
+    ))
+}
+
+// ------------------------------------------------------------- time travel
+
+/// `time_travel`: the app's clock — live or the selected past instant — and
+/// where each step button would land. Never fails.
+#[must_use]
+pub fn time_travel(state: &AppState) -> dto::TimeTravel {
+    crate::travel::describe(state)
+}
+
+/// `set_time_travel`: move the app to another instant (or back to Live) and
+/// answer the new [`time_travel`].
+///
+/// 400 `bad-request` for a request that is not exactly one of `live`, `at`,
+/// `step`, `date`; 422 `history-unavailable` when no provider can serve the
+/// past; 422 `out-of-range` for the future or a day the market was shut; 422
+/// `no-history` when the provider has nothing for that instant. Every
+/// refusal leaves the app exactly where it was ([`AppState::set_time`]).
+pub async fn set_time_travel(
+    state: &AppState,
+    request: dto::TimeTravelRequest,
+) -> ApiResult<dto::TimeTravel> {
+    state
+        .set_time_by(|state| crate::travel::target_of(state, &request))
+        .await?;
+    Ok(crate::travel::describe(state))
 }
 
 #[must_use]
@@ -1139,7 +1170,9 @@ pub async fn create_account(
         request.fee_per_contract,
         request.fee_per_contract_xsp,
     )?;
-    let created = crate::accounts::create(&state.state_dir(), &request.name, fees, state.now())?;
+    // A persisted fact about the present, never the travelled-to instant.
+    let created =
+        crate::accounts::create(&state.state_dir(), &request.name, fees, state.wall_now())?;
     let trade_source = if request.select {
         state.select_account(&created.id).await?;
         Some(trade_source(state))

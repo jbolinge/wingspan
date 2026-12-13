@@ -57,6 +57,8 @@ pub fn register<R: tauri::Runtime>(base: tauri::Builder<R>, slot: AppSlot) -> ta
         commands::update_account,
         commands::delete_account,
         commands::commit_model,
+        commands::time_travel,
+        commands::set_time_travel,
         picker::pick_csv_file,
         settings_commands::settings_read,
         settings_commands::settings_update,

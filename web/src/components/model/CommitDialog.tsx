@@ -22,11 +22,12 @@
 
 import { useEffect, useId, useMemo, useState } from 'react'
 import { errorDetail } from '../../api/client'
-import { useCommitModel, useCommitPreview, useTrades, useValuationDate } from '../../api/queries'
+import { useCommitModel, useCommitPreview, useTimeTravel, useTrades, useValuationDate } from '../../api/queries'
 import type { CommitModelRequest, CommitModelResponse } from '../../api/types'
 import { fmtMoney, fmtQuote } from '../../lib/format'
 import { contractKey, fmtContract, fmtSignedQty, isLiveModelLeg, toModelLegs } from '../../lib/model'
 import type { ModelLeg } from '../../store/appStore'
+import { formatAppTime } from '../../lib/timeTravel'
 import { Modal } from '../ui'
 
 /** How long typing pauses before the dry run is re-asked. */
@@ -70,6 +71,8 @@ export function CommitDialog({
   const titleId = useId()
   const descId = useId()
   const commit = useCommitModel()
+  const time = useTimeTravel().data
+  const travelledTo = time !== undefined && !time.live ? time.at : null
   const hasSelection = selectedIds.length > 0
   const openTrades = useTrades().data?.trades
   const [target, setTarget] = useState<Target>(hasSelection ? 'existing' : 'new')
@@ -226,6 +229,11 @@ export function CommitDialog({
             ? ' An expired leg can only close: it is booked at its settlement value, dated its expiry, with no fee.'
             : ''}
         </p>
+        {travelledTo !== null ? (
+          <p className="m-0 mt-1 text-[11px] text-warn">
+            You are looking at the past: the trade will be committed as of {formatAppTime(travelledTo)}.
+          </p>
+        ) : null}
 
         <ul aria-label="Commit legs" className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
           {rows.map((leg) => {

@@ -36,6 +36,20 @@
 //! and the three live ones can list a chain. [`MarketService`] serves both
 //! on demand from an in-memory cache ([`ChainListing`], [`ChainQuotes`]).
 //!
+//! # The past
+//!
+//! Time travel adds a third capability, [`HistorySource`]: what the market
+//! *was* at an instant. No live provider has one (none of them keeps option
+//! history); the fixture does, synthetically, for the demo. A history source
+//! with its instant fixed ([`HistoryAt`]) is an ordinary spot and option
+//! source, so [`ProviderRegistry::history_chain_at`] builds a plain
+//! [`FallbackChain`] over the past, [`MarketService::preview`] resolves a
+//! snapshot through it without publishing, and
+//! [`MarketService::enter_history`] / [`MarketService::leave_history`]
+//! switch the service between the two in one atomic step. [`TravelClock`] is
+//! the clock that moves with it: `now()` is the selected instant, `wall()`
+//! the real present.
+//!
 //! ```no_run
 //! # use std::sync::Arc;
 //! # use wingspan_marketdata::*;
@@ -59,6 +73,7 @@ pub mod chain;
 pub mod clock;
 pub mod error;
 pub mod fixture;
+pub mod history;
 pub(crate) mod http;
 mod reprice;
 pub mod schwab;
@@ -72,9 +87,10 @@ pub mod yfinance;
 
 pub use cache::CachedSnapshot;
 pub use chain::{chain_window, ChainScope, FallbackChain, ProviderRegistry, SnapshotRequest};
-pub use clock::{Clock, MarketCalendar, Session};
+pub use clock::{Clock, FixedClock, MarketCalendar, Session, TravelClock};
 pub use error::{MarketDataError, Result};
 pub use fixture::{FixtureConfig, FixtureSource};
+pub use history::{HistoryAt, HistorySource};
 pub use schwab::{Schwab, SchwabConfig};
 pub use service::{
     ChainListing, ChainQuotes, MarketService, RefreshConfig, RefreshHandle, EXPIRATIONS_TTL,

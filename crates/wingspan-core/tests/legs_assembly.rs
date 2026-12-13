@@ -144,6 +144,7 @@ impl Row {
             origin: LegOrigin::Sheet { row: self.row_no },
             sheet_pnl: None,
             instant: None,
+            closed_instant: None,
         }
     }
 }

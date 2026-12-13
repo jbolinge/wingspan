@@ -219,12 +219,17 @@ describe('App', () => {
     renderWithClient(<App />)
     await screen.findByText('Oct Strangle')
     const nav = screen.getByRole('navigation')
-    expect(within(nav).getAllByRole('button').map((b) => b.textContent?.replace(/\d+$/, ''))).toEqual([
+    // The time-travel group lives in the same row; the tabs are the rest.
+    const tabs = within(nav)
+      .getAllByRole('button')
+      .filter((b) => b.closest('[role="group"]') === null)
+    expect(tabs.map((b) => b.textContent?.replace(/\d+$/, ''))).toEqual([
       'Positions',
       'Model',
       'Closed',
       'Data health',
     ])
+    expect(within(nav).getByRole('group', { name: 'Time travel' })).toBeInTheDocument()
   })
 
   it('badges the Model tab with the modeled leg count, and opens the chain', async () => {

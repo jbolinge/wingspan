@@ -28,10 +28,11 @@
  */
 
 import { bsmGreeks, bsmPrice, intrinsic, normCdf, ZERO_GREEKS } from '../lib/bsm'
-import { addDays, daysBetween, formatExpiry, yearFraction } from '../lib/dates'
+import { addDays, daysBetween, formatExpiry, newYorkDateOf, yearFraction } from '../lib/dates'
 import { BUILTIN_FEES } from '../lib/accountFees'
 import { DROPPED_DATE_WARNING } from '../lib/lines'
 import type {
+  TimeTravel,
   Account,
   AccountFees,
   AccountsResponse,
@@ -2489,6 +2490,40 @@ export function startMockEvents(handler: MockEventHandler): () => void {
 
 export class MockNotFound extends Error {}
 
+/** The mock has no history: the time control is shown, disabled, and live. */
+export function mockTimeTravel(): TimeTravel {
+  const now = nowIso()
+  return {
+    available: false,
+    reason: 'Option data is not available for past times: no configured market-data provider has historical option prices.',
+    provider: null,
+    live: true,
+    at: now,
+    present: now,
+    date: newYorkDateOf(now) ?? now.slice(0, 10),
+    earliest: null,
+    session: null,
+    steps: {
+      minus_1d: null,
+      minus_1h: null,
+      minus_15m: null,
+      plus_15m: null,
+      plus_1h: null,
+      plus_1d: null,
+    },
+    timezone: 'America/New_York',
+  }
+}
+
+function putTime(): never {
+  throw new MockProblem(
+    422,
+    'Unprocessable Entity',
+    'Option data is not available for past times: no configured market-data provider has historical option prices.',
+    'history-unavailable',
+  )
+}
+
 /** A mocked RFC 9457 failure — `client.ts` turns it into an `ApiError`. */
 export class MockProblem extends Error {
   readonly problem: ProblemJson
@@ -2559,6 +2594,7 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
   if (method === 'PUT') {
     if (route === '/trades/source') return putTradeSource(body.source as TradeSourceRequest)
     if (route === '/accounts/active') return selectAccount(body.id)
+    if (route === '/time') return putTime()
     if (route === '/model/contracts') {
       return setModelContracts(body as unknown as SetModelContractsRequest)
     }
@@ -2613,6 +2649,8 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
       return tradeSourceResponse()
     case '/accounts':
       return accountsResponse()
+    case '/time':
+      return mockTimeTravel()
     case '/portfolio': {
       const ids = new URLSearchParams(search).get('ids')
       const wanted = ids ? ids.split(',').filter(Boolean) : []

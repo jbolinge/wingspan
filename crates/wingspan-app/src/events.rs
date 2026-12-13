@@ -66,7 +66,11 @@ pub fn named_stream(state: Arc<AppState>) -> impl Stream<Item = Named> + Send + 
                         push(
                             &mut queue,
                             "snapshot",
-                            &SnapshotDto::of(&snapshot, state.market.market_open()),
+                            &SnapshotDto::of(
+                                &snapshot,
+                                state.market.market_open(),
+                                state.market.in_history(),
+                            ),
                         );
                         if changed {
                             push(&mut queue, "provider", &provider);

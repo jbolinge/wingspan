@@ -89,6 +89,16 @@ pub enum MarketDataError {
         what: &'static str,
     },
 
+    /// A history provider has nothing for the instant asked about — before
+    /// the first date it can serve, or a gap in its archive. Not a failure of
+    /// the provider: time travel refuses the move with this sentence and the
+    /// app stays where it was.
+    #[error("{provider}: no historical data: {detail}")]
+    NoHistory {
+        provider: &'static str,
+        detail: String,
+    },
+
     /// The yfinance python sidecar failed in a way we can name precisely.
     #[error(transparent)]
     Bridge(#[from] crate::yfinance::BridgeError),
@@ -124,7 +134,8 @@ impl MarketDataError {
             | Self::Decode { provider, .. }
             | Self::NoData { provider, .. }
             | Self::Io { provider, .. }
-            | Self::Unsupported { provider, .. } => provider,
+            | Self::Unsupported { provider, .. }
+            | Self::NoHistory { provider, .. } => provider,
             Self::Bridge(_) => crate::provider::YFINANCE,
             Self::AllSourcesFailed { .. } => "market data",
         }
@@ -148,6 +159,13 @@ impl MarketDataError {
     #[must_use]
     pub fn is_unsupported(&self) -> bool {
         matches!(self, Self::Unsupported { .. })
+    }
+
+    /// Whether a history provider simply has no data for the instant — see
+    /// [`MarketDataError::NoHistory`].
+    #[must_use]
+    pub fn is_no_history(&self) -> bool {
+        matches!(self, Self::NoHistory { .. })
     }
 
     pub(crate) fn io(

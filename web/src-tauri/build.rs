@@ -42,6 +42,10 @@ fn main() {
         "update_account",
         "delete_account",
         "commit_model",
+        // Time travel: read the app clock, move it (a past date/time or Live).
+        // Neither takes a path; both only choose an instant the app serves.
+        "time_travel",
+        "set_time_travel",
         // Settings, diagnostics, the demo book and the openers.
         "load_demo",
         "leave_demo",

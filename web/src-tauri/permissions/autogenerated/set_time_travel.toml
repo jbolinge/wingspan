@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-time-travel"
+description = "Enables the set_time_travel command without any pre-configured scope."
+commands.allow = ["set_time_travel"]
+
+[[permission]]
+identifier = "deny-set-time-travel"
+description = "Denies the set_time_travel command without any pre-configured scope."
+commands.deny = ["set_time_travel"]

@@ -597,3 +597,29 @@ fn the_sample_fixture_parses() {
     lpta_nos.sort_unstable();
     assert_eq!(lpta_nos, vec![Some(4), Some(11)]);
 }
+
+// 24b. `Key` field 4: the close's own instant, when a commit wrote one; a
+// short, empty or odd field 4 is simply no instant, and never warns.
+#[test]
+fn key_field_four_is_the_close_instant() {
+    let csv = "Trade,Side,Qty,OCC Symbol,Opened,Open Price,Closed,Close Price,Key\n\
+               A,SELL,1,SPX270219P6800,2026-08-24,10,2026-08-27,4,A 2026-08-24||2026-08-24 10:12:35||2026-08-27 14:30:00\n\
+               B,SELL,1,SPX270219P6800,2026-08-24,10,2026-08-27,4,B 2026-08-24||2026-08-24 10:12:35\n\
+               C,SELL,1,SPX270219P6800,2026-08-24,10,2026-08-27,4,C 2026-08-24|x|2026-08-24 10:12:35|SELL|soon\n\
+               D,SELL,1,SPX270219P6800,2026-08-24,10,2026-08-27,4,D 2026-08-24|x|y|SELL|2026-08-27 09:45:00|extra\n";
+    let (rows, _, warnings) = parse_csv(csv, RowOrigin::Csv);
+    assert_eq!(rows.len(), 4);
+    let ymd_hms = |h, m, s| {
+        NaiveDate::from_ymd_opt(2026, 8, 27)
+            .unwrap()
+            .and_hms_opt(h, m, s)
+    };
+    assert_eq!(rows[0].closed_instant, ymd_hms(14, 30, 0));
+    assert!(rows[0].instant.is_some(), "field 2 keeps its meaning");
+    assert_eq!(rows[1].closed_instant, None);
+    assert_eq!(rows[2].closed_instant, None);
+    assert!(rows[2].instant.is_some());
+    assert_eq!(rows[3].closed_instant, ymd_hms(9, 45, 0));
+    assert_eq!(rows[3].instant, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

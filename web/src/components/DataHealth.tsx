@@ -9,11 +9,12 @@ import {
   useSnapshot,
   useTradeSource,
   useWarnings,
+  useAppNow,
+  useTravelling,
 } from '../api/queries'
 import type { ReconciliationStatus, TradeSourceKind, Warning, WarningSeverity } from '../api/types'
 import { fmtClock, fmtNumber } from '../lib/format'
 import { providerPill, sourceLabel } from '../lib/provider'
-import { useNow } from '../lib/useNow'
 import { partitionWarnings, warningKey } from '../lib/warnings'
 import { useAppStore } from '../store/appStore'
 import { DiagnosticsCard } from './DiagnosticsCard'
@@ -163,9 +164,10 @@ function TradeSourceCard() {
 }
 
 function ProviderDiagnostics() {
-  const now = useNow(1000)
+  const now = useAppNow(1000)
+  const travelling = useTravelling()
   const snapshot = useSnapshot()
-  const pill = providerPill(snapshot.data, now)
+  const pill = providerPill(snapshot.data, now, travelling)
   const data = snapshot.data
   return (
     <Card title="Provider diagnostics">

@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use crate::assembler::{self, ExecutionIndex, DEFAULT_MATCH_WINDOW_DAYS};
 use crate::discovery::{self, DirNames, DiscoveryError, TradesRoot};
+pub use crate::legs::AsOf;
 use crate::legs::{LegRow, LegSourceInfo};
 use crate::position::{MarkTable, Pnl, TradePosition};
 use crate::reconcile::{self, Reconciliation};
@@ -81,6 +82,12 @@ pub struct LoadOptions {
     pub valuation_date: Option<NaiveDate>,
     /// How far an execution may sit from `opened_on` before we warn.
     pub match_window_days: i64,
+    /// Time travel's cut-off: assemble a Legs book as it stood at this
+    /// instant ([`crate::legs::assemble_as_of`]). `None` — live — is the book
+    /// exactly as the source has it. The caller keeps
+    /// [`LoadOptions::valuation_date`] on the same New York date. The folder
+    /// path (test fixtures only) ignores it.
+    pub as_of: Option<AsOf>,
 }
 
 impl Default for LoadOptions {
@@ -90,6 +97,7 @@ impl Default for LoadOptions {
             timezone: DEFAULT_TIMEZONE,
             valuation_date: None,
             match_window_days: DEFAULT_MATCH_WINDOW_DAYS,
+            as_of: None,
         }
     }
 }
@@ -324,10 +332,14 @@ pub fn load_root(root: TradesRoot, options: &LoadOptions) -> Book {
 /// there is no coverage and no reconciliation: `Reconciliation::default()`
 /// is the honest answer, and the service layer adds the `source_note`
 /// that says why the table is empty.
+///
+/// With [`LoadOptions::as_of`] set the book is the one that stood at that
+/// cut-off (time travel); unset, the live book.
 #[must_use]
 pub fn from_legs(rows: Vec<LegRow>, info: LegSourceInfo, options: &LoadOptions) -> Book {
     let valuation_date = options.valuation_date_or_today();
-    let (trades, warnings) = crate::legs::assemble(rows, &info, valuation_date);
+    let (trades, warnings) =
+        crate::legs::assemble_as_of(rows, &info, valuation_date, options.as_of.as_ref());
     Book {
         origin: BookOrigin::Legs(info),
         as_of: None,

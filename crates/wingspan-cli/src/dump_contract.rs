@@ -300,6 +300,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
             "market_snapshot.json",
             dump(service::market_snapshot(&state))?,
         ),
+        ("time_travel.json", to_value(&service::time_travel(&state))?),
         ("config.json", service::config(&state)),
         ("trades.json", dump(service::trades(&state))?),
         ("trades_closed.json", to_value(&closed)?),

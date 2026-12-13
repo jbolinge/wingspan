@@ -95,11 +95,15 @@ pub struct SnapshotDto {
     pub spot: Option<SpotDto>,
     pub quote_count: usize,
     pub market_open: bool,
+    /// `true` while the app is looking at a past instant (time travel): the
+    /// snapshot is the market *at* that instant, so its age is not
+    /// staleness and the pill reads HISTORY. Additive since 0.7.0.
+    pub historical: bool,
 }
 
 impl SnapshotDto {
     #[must_use]
-    pub fn of(snapshot: &MarketSnapshot, market_open: bool) -> Self {
+    pub fn of(snapshot: &MarketSnapshot, market_open: bool, historical: bool) -> Self {
         let data_as_of = snapshot
             .quotes
             .iter()
@@ -122,8 +126,75 @@ impl SnapshotDto {
             }),
             quote_count: snapshot.quotes.len(),
             market_open,
+            historical,
         }
     }
+}
+
+// ------------------------------------------------------------- time travel
+
+/// `time_travel` / `set_time_travel`'s answer: the app's clock and what each
+/// control may do. Instants are RFC 3339 UTC, dates New York. See
+/// [`crate::travel::describe`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimeTravel {
+    /// A history provider is configured. `false`: the app is live-only and
+    /// the control is disabled, with `reason`.
+    pub available: bool,
+    pub reason: Option<String>,
+    /// The history provider name(s), `", "`-joined (`"fixture"` in the demo).
+    pub provider: Option<String>,
+    pub live: bool,
+    /// The app's now: the selected instant while travelling, else the
+    /// present.
+    pub at: DateTime<Utc>,
+    /// The real present (the base clock).
+    pub present: DateTime<Utc>,
+    /// New York date of `at`.
+    pub date: NaiveDate,
+    /// First date the history can serve, when it says.
+    pub earliest: Option<NaiveDate>,
+    /// `date`'s regular session; `None` when the market did not open.
+    pub session: Option<TimeSession>,
+    pub steps: TimeSteps,
+    pub timezone: &'static str,
+}
+
+/// One regular session, both ends inclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TimeSession {
+    pub open: DateTime<Utc>,
+    pub close: DateTime<Utc>,
+}
+
+/// Where each step button would land; `None` (JSON `null`) = disabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TimeSteps {
+    pub minus_1d: Option<DateTime<Utc>>,
+    pub minus_1h: Option<DateTime<Utc>>,
+    pub minus_15m: Option<DateTime<Utc>>,
+    pub plus_15m: Option<DateTime<Utc>>,
+    pub plus_1h: Option<DateTime<Utc>>,
+    pub plus_1d: Option<DateTime<Utc>>,
+}
+
+/// `set_time_travel`'s request: exactly one of `live` (`true`), `at` (RFC
+/// 3339), `step` (`-1d` … `+1d`) or `date` (`YYYY-MM-DD`, with an optional
+/// New York `time`, `HH:MM`). Strings are parsed by
+/// [`crate::travel::target_of`], so a malformed one is a sentence, not a
+/// deserialisation error.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TimeTravelRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<String>,
 }
 
 /// The `provider` SSE payload.
@@ -1903,7 +1974,11 @@ mod tests {
     fn data_as_of_is_the_oldest_thing_behind_the_snapshot() {
         // The ladder stamps `as_of = now` on every snapshot, cache-sourced
         // ones included, so the pill's age has to come from `data_as_of`.
-        let dto = SnapshotDto::of(&snapshot_at(utc(14), utc(11), &[utc(12), utc(10)]), true);
+        let dto = SnapshotDto::of(
+            &snapshot_at(utc(14), utc(11), &[utc(12), utc(10)]),
+            true,
+            false,
+        );
         assert_eq!(dto.as_of, utc(14));
         assert_eq!(dto.data_as_of, utc(10));
     }
@@ -1911,13 +1986,13 @@ mod tests {
     #[test]
     fn data_as_of_reports_the_cached_options_when_only_the_spot_is_live() {
         // Live spot over cached options: the honest age is the cached side.
-        let dto = SnapshotDto::of(&snapshot_at(utc(14), utc(14), &[utc(9)]), true);
+        let dto = SnapshotDto::of(&snapshot_at(utc(14), utc(14), &[utc(9)]), true, false);
         assert_eq!(dto.data_as_of, utc(9));
     }
 
     #[test]
     fn data_as_of_falls_back_to_the_spot_when_nothing_was_quoted() {
-        let dto = SnapshotDto::of(&snapshot_at(utc(14), utc(13), &[]), true);
+        let dto = SnapshotDto::of(&snapshot_at(utc(14), utc(13), &[]), true, false);
         assert_eq!(dto.data_as_of, utc(13));
     }
 

@@ -27,9 +27,41 @@
 //! matter: they join the refresh loop's universe through
 //! [`MarketService::set_extra_universe`], so a modeled leg is priced off its
 //! own quote in the same snapshot as the book.
+//!
+//! # History mode (time travel)
+//!
+//! The service can be switched, in place, to answer for a past instant:
+//! [`MarketService::enter_history`] installs a [`FallbackChain`] pinned at
+//! `T` (built by
+//! [`ProviderRegistry::history_chain_at`](crate::ProviderRegistry::history_chain_at))
+//! together with a snapshot the caller already resolved through it with
+//! [`MarketService::preview`], and [`MarketService::leave_history`] goes back.
+//! The design rules:
+//!
+//! * **Fetch, then commit.** `preview` publishes nothing, so a time the
+//!   provider cannot serve leaves the service exactly as it was; `enter` does
+//!   no I/O, so the switch itself cannot fail half-way.
+//! * **One atomic mode.** The history chain is a single
+//!   [`ArcSwapOption`]; [`MarketService::ladder`] is it when set and the live
+//!   chain otherwise, and every fetch — the refresh, the listing, a chain —
+//!   goes through `ladder()`.
+//! * **An epoch per switch.** Every enter and leave bumps a counter. A fetch
+//!   that began under one epoch and finishes under another (a live refresh
+//!   still on the wire when the user travels) publishes nothing, persists
+//!   nothing, caches nothing and records no error: its answer is about a
+//!   moment the screen is no longer showing.
+//! * **The past is never persisted.** The disk cache is the next cold
+//!   start's market, and a historical snapshot written there would come back
+//!   tomorrow labelled as the last live one. In history mode it is never
+//!   written, and the loop does not fetch on its timer (the market at `T`
+//!   cannot change) — but an explicit [`MarketService::request_refresh`]
+//!   still fetches, through the history chain, because a book or model edit
+//!   at `T` needs its new contracts quoted at `T`.
+//! * **Provider health stays live.** The Data health card describes the
+//!   providers the app will go back to, not the archive it is reading.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -198,6 +230,32 @@ pub struct MarketService {
     expirations_cache: Mutex<Option<Fetched<ChainListing>>>,
     /// The last [`MAX_CACHED_CHAINS`] chains, oldest first.
     chain_cache: Mutex<VecDeque<Fetched<CachedChain>>>,
+    /// The chain pinned at the travelled-to instant, while travelling — the
+    /// whole of history mode in one atomic value (see the module docs).
+    history: ArcSwapOption<FallbackChain>,
+    /// The live snapshot that was current when history mode was entered,
+    /// republished on the way back so the screen is never empty while the
+    /// first live fetch is on the wire.
+    live_stash: Mutex<Option<Arc<MarketSnapshot>>>,
+    /// Bumped on every enter and leave; a fetch that straddles a bump is
+    /// discarded.
+    epoch: AtomicU64,
+    /// Serialises "is this fetch still current? then publish it" against
+    /// the mode switches, so neither can interleave with the other. A `std`
+    /// mutex, never held across an await.
+    publish: Mutex<()>,
+}
+
+/// Why the refresh loop's wait ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    /// Someone called [`MarketService::request_refresh`] (or this is the
+    /// loop's first turn).
+    Requested,
+    /// The cadence elapsed.
+    Elapsed,
+    /// The wall clock jumped — a resume from suspend.
+    ClockJump,
 }
 
 impl MarketService {
@@ -218,6 +276,10 @@ impl MarketService {
             paused: AtomicBool::new(false),
             expirations_cache: Mutex::new(None),
             chain_cache: Mutex::new(VecDeque::new()),
+            history: ArcSwapOption::empty(),
+            live_stash: Mutex::new(None),
+            epoch: AtomicU64::new(0),
+            publish: Mutex::new(()),
         }
     }
 
@@ -299,10 +361,161 @@ impl MarketService {
     }
 
     /// Today's date in market time, by the injected clock — what a chain's
-    /// `dte` counts from.
+    /// `dte` counts from. In history mode, the travelled-to instant's date.
     #[must_use]
     pub fn market_date(&self) -> NaiveDate {
-        market_date(self.chain.calendar(), self.clock.now())
+        let ladder = self.ladder();
+        market_date(ladder.calendar(), self.now_for(&ladder))
+    }
+
+    /// The instant a fetch through `ladder` is as of: the injected clock for
+    /// the live chain (exactly as before history mode existed), the pinned
+    /// instant for a historical one.
+    fn now_for(&self, ladder: &FallbackChain) -> DateTime<Utc> {
+        if ladder.is_historical() {
+            ladder.now()
+        } else {
+            self.clock.now()
+        }
+    }
+
+    /// The chain every fetch goes through: the history chain while
+    /// travelling, the live one otherwise.
+    #[must_use]
+    pub fn ladder(&self) -> Arc<FallbackChain> {
+        self.history
+            .load_full()
+            .unwrap_or_else(|| Arc::clone(&self.chain))
+    }
+
+    /// The history chain, while travelling.
+    #[must_use]
+    pub fn history_chain(&self) -> Option<Arc<FallbackChain>> {
+        self.history.load_full()
+    }
+
+    /// Whether the service is answering for a past instant.
+    #[must_use]
+    pub fn in_history(&self) -> bool {
+        self.history.load().is_some()
+    }
+
+    /// The mode-switch counter (see the module docs). Exposed so a caller
+    /// can tell whether a switch happened across one of its own awaits.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// The epoch and the ladder of *one* mode, read together: a fetch that
+    /// began with these and finds the epoch unchanged at the end went
+    /// through the chain the screen is showing.
+    fn begin_fetch(&self) -> (u64, Arc<FallbackChain>) {
+        let _switching = lock(&self.publish);
+        (self.epoch(), self.ladder())
+    }
+
+    /// Resolve a snapshot through `chain` for `book_contracts` (stored as
+    /// pricing proxies, exactly as [`MarketService::set_universe`] stores
+    /// them) plus the current [extra universe](MarketService::set_extra_universe),
+    /// calibrating forwards like a refresh — and publish **nothing**.
+    ///
+    /// The "fetch" half of a time-travel switch: if this fails, nothing
+    /// about the service has changed; if it succeeds the caller commits it
+    /// with [`MarketService::enter_history`].
+    pub async fn preview(
+        &self,
+        chain: &FallbackChain,
+        book_contracts: Vec<OptionContract>,
+    ) -> Result<MarketSnapshot> {
+        let mut contracts = proxied(book_contracts);
+        contracts.extend(self.extra.load_full().iter().cloned());
+        contracts.sort();
+        contracts.dedup();
+        let request = SnapshotRequest {
+            underlying: self.config.underlying.clone(),
+            contracts,
+            strike_increment: self.config.strike_increment,
+        };
+        let mut snapshot = chain.snapshot(&request).await?;
+        if self.config.calibrate_forwards {
+            calibrate(&mut snapshot, &self.config.pricing);
+        }
+        Ok(snapshot)
+    }
+
+    /// Switch to history mode: every fetch now goes through `chain` (pinned
+    /// at the travelled-to instant), and `snapshot` — resolved through it by
+    /// [`MarketService::preview`] — is published as current and on the
+    /// watch channel. No I/O, so it cannot fail.
+    ///
+    /// The first entry stashes the live snapshot for
+    /// [`MarketService::leave_history`]; moving from one past instant to
+    /// another keeps that stash. The chain and listing caches are emptied
+    /// (they belong to the other instant), `last_error` is cleared, and the
+    /// epoch is bumped so a fetch still on the wire is discarded.
+    ///
+    /// `book_contracts` — the book universe `snapshot` was previewed for —
+    /// becomes the universe (as [`MarketService::set_universe`] stores it)
+    /// under the same switch lock as the chain and the epoch. A refresh reads
+    /// the universe *after* [`MarketService::begin_fetch`], so were the caller
+    /// to set it afterwards, a refresh that began in between would carry the
+    /// new epoch and the history chain but quote the previous mode's book:
+    /// it would not be discarded, and would replace the complete preview with
+    /// a snapshot missing every contract only the as-of book holds — and in
+    /// history mode no timer refresh would ever repair it.
+    pub fn enter_history(
+        &self,
+        chain: Arc<FallbackChain>,
+        snapshot: MarketSnapshot,
+        book_contracts: Vec<OptionContract>,
+    ) {
+        let snapshot = Arc::new(snapshot);
+        let universe = Arc::new(proxied(book_contracts));
+        let _switching = lock(&self.publish);
+        if self.history.load().is_none() {
+            *lock(&self.live_stash) = self.current.load_full();
+        }
+        self.universe.store(universe);
+        self.history.store(Some(chain));
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.clear_chain_caches();
+        self.last_error.store(None);
+        self.current.store(Some(snapshot.clone()));
+        // Under the switch lock, like every publish. A closed receiver is
+        // normal (nobody is listening yet).
+        let _ = self.tx.send(Some(snapshot));
+    }
+
+    /// Leave history mode: the live chain answers again, the stashed live
+    /// snapshot is republished at once (so the screen is never empty while
+    /// the first live fetch runs), and the refresh loop is woken for that
+    /// fetch. A no-op when not in history mode.
+    ///
+    /// With no stash — history was entered before any live snapshot existed
+    /// — the current snapshot is cleared rather than leaving a historical one
+    /// on screen under a live label.
+    pub fn leave_history(&self) {
+        {
+            let _switching = lock(&self.publish);
+            if self.history.swap(None).is_none() {
+                return;
+            }
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            self.clear_chain_caches();
+            self.last_error.store(None);
+            let live = lock(&self.live_stash).take();
+            self.current.store(live.clone());
+            let _ = self.tx.send(live);
+        }
+        self.request_refresh();
+    }
+
+    /// Forget every cached listing and chain — they belong to the mode (and
+    /// the instant) being left.
+    fn clear_chain_caches(&self) {
+        *lock(&self.expirations_cache) = None;
+        lock(&self.chain_cache).clear();
     }
 
     /// The snapshot a Tauri command reads. `None` only before the first
@@ -310,6 +523,24 @@ impl MarketService {
     #[must_use]
     pub fn current(&self) -> Option<Arc<MarketSnapshot>> {
         self.current.load_full()
+    }
+
+    /// The current snapshot together with the instant it answers for when it
+    /// is historical (`None` for a live one) — read as **one** value, under
+    /// the switch lock every publish and every enter/leave takes.
+    ///
+    /// In history mode only snapshots resolved through the history chain are
+    /// ever published (a fetch that straddles a switch is discarded), and
+    /// leaving replaces the historical snapshot under the same lock; so the
+    /// pair can never be a historical snapshot with a live answer, or one
+    /// instant's snapshot with another instant's — which a caller reading the
+    /// snapshot here and the instant from a clock could see mid-switch.
+    #[must_use]
+    pub fn current_as_of(&self) -> Option<(Arc<MarketSnapshot>, Option<DateTime<Utc>>)> {
+        let _switching = lock(&self.publish);
+        let snapshot = self.current.load_full()?;
+        let at = self.history.load().as_ref().map(|chain| chain.now());
+        Some((snapshot, at))
     }
 
     /// Receiver for `market` snapshot updates — the event pump forwards them
@@ -370,27 +601,30 @@ impl MarketService {
     /// [`MarketDataError::AllSourcesFailed`](crate::MarketDataError::AllSourcesFailed)
     /// carrying one sentence per rung.
     pub async fn expirations(&self) -> Result<ChainListing> {
-        let today = self.market_date();
+        let (epoch, ladder) = self.begin_fetch();
+        let today = market_date(ladder.calendar(), self.now_for(&ladder));
         if let Some(listing) = self.cached_listing(Some(EXPIRATIONS_TTL)) {
             return Ok(without_expired(listing, today));
         }
-        let (result, degraded) = self
-            .chain
-            .resolve_expirations(&self.config.underlying)
-            .await;
+        let (result, degraded) = ladder.resolve_expirations(&self.config.underlying).await;
         match result {
             Ok((source, expirations)) => {
                 let listing = ChainListing {
-                    as_of: self.clock.now(),
+                    as_of: self.now_for(&ladder),
                     source: source.to_string(),
                     stale: false,
                     degraded,
                     expirations,
                 };
-                *lock(&self.expirations_cache) = Some(Fetched {
-                    at: Instant::now(),
-                    value: listing.clone(),
-                });
+                // Cached only if the mode is still the one it was fetched
+                // in; the caller gets its answer either way.
+                let _switching = lock(&self.publish);
+                if self.epoch() == epoch {
+                    *lock(&self.expirations_cache) = Some(Fetched {
+                        at: Instant::now(),
+                        value: listing.clone(),
+                    });
+                }
                 Ok(listing)
             }
             Err(err) => {
@@ -428,6 +662,7 @@ impl MarketService {
     /// provider failure is the caller's job, through
     /// [`ChainListing::find`].
     pub async fn chain(&self, expiry: &ChainExpiry, scope: ChainScope) -> Result<ChainQuotes> {
+        let (epoch, ladder) = self.begin_fetch();
         if let Some(quotes) = self
             .cached_chain(expiry, scope, Some(self.refresh_interval()))
             .filter(|(_, window)| self.window_holds_every_strike(*window, expiry))
@@ -442,14 +677,13 @@ impl MarketService {
                 .and_then(|snapshot| chain_window(snapshot.spot.last))
                 .map(|window| self.widened_to_hold(window, expiry)),
         };
-        let (result, degraded) = self
-            .chain
+        let (result, degraded) = ladder
             .resolve_chain(&self.config.underlying, expiry, window)
             .await;
         match result {
             Ok((source, quotes)) => {
                 let fetched = ChainQuotes {
-                    as_of: self.clock.now(),
+                    as_of: self.now_for(&ladder),
                     source: source.to_string(),
                     stale: false,
                     degraded,
@@ -457,6 +691,10 @@ impl MarketService {
                     scope,
                     quotes,
                 };
+                let _switching = lock(&self.publish);
+                if self.epoch() != epoch {
+                    return Ok(fetched);
+                }
                 let mut cache = lock(&self.chain_cache);
                 cache.retain(|f| !same_expiry(&f.value.quotes.expiry, expiry));
                 cache.push_back(Fetched {
@@ -592,33 +830,59 @@ impl MarketService {
         self.paused.load(Ordering::SeqCst)
     }
 
-    /// Resolve the chain once, calibrate, cache, publish.
+    /// Resolve the ladder once, calibrate, cache, publish.
+    ///
+    /// Through [`MarketService::ladder`]: the live chain, or in history mode
+    /// the chain pinned at the travelled-to instant — whose answer is never
+    /// written to the disk cache. A fetch that straddles a mode switch (see
+    /// the module docs) publishes, persists and records nothing, and returns
+    /// whatever is current instead (or, with nothing current, its own
+    /// answer).
     pub async fn refresh_once(&self) -> Result<Arc<MarketSnapshot>> {
+        let (epoch, ladder) = self.begin_fetch();
         let request = self.request();
         // Read before the fetch: the contracts we are about to quote belong to
         // the book that is loaded *now*, and a clear during the fetch has to
         // stop the answer being written back to disk.
         let generation = self.cache.as_ref().map(|cache| cache.generation());
-        match self.chain.snapshot(&request).await {
+        let mut result = ladder.snapshot(&request).await;
+        if let Ok(snapshot) = &mut result {
+            if self.config.calibrate_forwards {
+                calibrate(snapshot, &self.config.pricing);
+            }
+        }
+        let _switching = lock(&self.publish);
+        if self.epoch() != epoch {
+            // Straddled a switch: about a moment no longer on screen.
+            tracing::debug!("discarding a market fetch that straddled a time-travel switch");
+            return match (self.current(), result) {
+                (Some(current), _) => Ok(current),
+                (None, Ok(snapshot)) => Ok(Arc::new(snapshot)),
+                (None, Err(err)) => Err(err),
+            };
+        }
+        match result {
             Err(err) => {
                 let message = err.to_string();
                 tracing::warn!("market refresh failed: {message}");
                 self.last_error.store(Some(Arc::new(message)));
                 Err(err)
             }
-            Ok(mut snapshot) => {
-                if self.config.calibrate_forwards {
-                    calibrate(&mut snapshot, &self.config.pricing);
-                }
-                if let (Some(cache), Some(generation)) = (&self.cache, generation) {
-                    if let Err(err) = cache.store_if_current(&snapshot, generation) {
-                        tracing::warn!("could not persist the market snapshot: {err}");
+            Ok(snapshot) => {
+                // The past is never persisted (see the module docs).
+                if !ladder.is_historical() {
+                    if let (Some(cache), Some(generation)) = (&self.cache, generation) {
+                        if let Err(err) = cache.store_if_current(&snapshot, generation) {
+                            tracing::warn!("could not persist the market snapshot: {err}");
+                        }
                     }
                 }
                 let snapshot = Arc::new(snapshot);
                 self.current.store(Some(snapshot.clone()));
                 self.last_error.store(None);
-                // A closed receiver is normal (nobody is listening yet).
+                // Sent under the switch lock, so the watch channel can never
+                // end on a different snapshot from `current`. A closed
+                // receiver is normal (nobody is listening yet).
                 let _ = self.tx.send(Some(snapshot.clone()));
                 Ok(snapshot)
             }
@@ -647,6 +911,9 @@ impl MarketService {
     /// health surface went on reporting the last success.
     async fn refresh_supervised(self: &Arc<Self>) {
         let deadline = self.refresh_deadline();
+        // A stall or a panic is reported only if it is still about the mode
+        // on screen — the same straddle rule as `refresh_once`.
+        let epoch = self.epoch();
         let this = Arc::clone(self);
         // Spawned rather than awaited directly so a panic comes back as a
         // `JoinError` instead of unwinding the loop; the handle aborts the
@@ -658,7 +925,7 @@ impl MarketService {
             Ok(Err(err)) if err.is_panic() => {
                 let reason = "market refresh panicked; the loop kept running".to_string();
                 tracing::error!("{reason}");
-                self.last_error.store(Some(Arc::new(reason)));
+                self.record_if_current(epoch, reason);
             }
             // Finished, or aborted because the loop is going away: either way
             // `refresh_once` has already recorded whatever there is to say.
@@ -670,8 +937,17 @@ impl MarketService {
                     deadline.as_secs()
                 );
                 tracing::warn!("{reason}");
-                self.last_error.store(Some(Arc::new(reason)));
+                self.record_if_current(epoch, reason);
             }
+        }
+    }
+
+    /// Store `reason` as the last error unless a mode switch happened since
+    /// `epoch`.
+    fn record_if_current(&self, epoch: u64, reason: String) {
+        let _switching = lock(&self.publish);
+        if self.epoch() == epoch {
+            self.last_error.store(Some(Arc::new(reason)));
         }
     }
 
@@ -680,14 +956,21 @@ impl MarketService {
     /// The wait between iterations ends on whichever comes first: the cadence
     /// elapsing, someone calling [`MarketService::request_refresh`], or the
     /// wall clock jumping (see [`MarketService::wait_for_next_refresh`]).
+    ///
+    /// In history mode only a request fetches: the market at the travelled-to
+    /// instant cannot change, so the cadence and a resume have nothing to
+    /// fetch, but a book or model edit made there asks for its new contracts
+    /// to be quoted at that instant.
     pub fn spawn(self: &Arc<Self>) -> RefreshHandle {
         let this = Arc::clone(self);
         RefreshHandle(tokio::spawn(async move {
+            // The first turn fetches whatever the mode.
+            let mut wake = Wake::Requested;
             loop {
-                if !this.is_paused() {
+                if !this.is_paused() && (wake == Wake::Requested || !this.in_history()) {
                     this.refresh_supervised().await;
                 }
-                this.wait_for_next_refresh().await;
+                wake = this.wait_for_next_refresh().await;
             }
         }))
     }
@@ -710,30 +993,33 @@ impl MarketService {
     /// that ends the *next* wait instantly — every resume costing two
     /// back-to-back chain fetches out of a Schwab budget of 120 requests a
     /// minute.
-    async fn wait_for_next_refresh(&self) {
+    ///
+    /// The drift check reads [`Clock::wall`], not `now`: under time travel
+    /// `now` is pinned and would never move however long the lid was shut.
+    async fn wait_for_next_refresh(&self) -> Wake {
         let interval = self.refresh_interval();
         let started = tokio::time::Instant::now();
-        let wall_before = self.clock.now();
+        let wall_before = self.clock.wall();
         let budget = chrono::Duration::from_std(interval)
             .unwrap_or_else(|_| chrono::Duration::seconds(300))
             + chrono::Duration::seconds(60);
         loop {
             let remaining = interval.saturating_sub(started.elapsed());
             if remaining.is_zero() {
-                return;
+                return Wake::Elapsed;
             }
             tokio::select! {
                 () = tokio::time::sleep(remaining.min(DRIFT_CHECK_SLICE)) => {}
-                () = self.wake.notified() => return,
+                () = self.wake.notified() => return Wake::Requested,
             }
-            let elapsed = self.clock.now().signed_duration_since(wall_before);
+            let elapsed = self.clock.wall().signed_duration_since(wall_before);
             if elapsed > budget {
                 tracing::info!(
                     "the wall clock jumped {}s during a {}s wait; refreshing now",
                     elapsed.num_seconds(),
                     interval.as_secs()
                 );
-                return;
+                return Wake::ClockJump;
             }
         }
     }
@@ -956,6 +1242,12 @@ mod tests {
 
         fn health(&self) -> wingspan_core::market::Health {
             wingspan_core::market::Health::Ready
+        }
+
+        async fn expirations(&self, underlying: &str) -> Result<Vec<ChainExpiry>> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.inner.expirations(underlying).await
         }
     }
 
@@ -1893,6 +2185,476 @@ mod tests {
         // ...the first one fetched was evicted.
         service.chain(&picked[0], ChainScope::Near).await.unwrap();
         assert_eq!(source.chain_calls(), MAX_CACHED_CHAINS + 2);
+    }
+
+    // ---- History mode -------------------------------------------------
+
+    use crate::history::HistorySource;
+    use std::sync::atomic::AtomicUsize;
+
+    fn ny(y: i32, m: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
+        chrono_tz::America::New_York
+            .with_ymd_and_hms(y, m, d, h, mi, 0)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    /// Monday 2026-08-24, 11:15 New York — a week before the test present.
+    fn travelled_to() -> DateTime<Utc> {
+        ny(2026, 8, 24, 11, 15)
+    }
+
+    /// The fixture's synthetic history, counting what it is asked.
+    #[derive(Debug)]
+    struct CountingHistory {
+        inner: FixtureSource,
+        spot_calls: AtomicUsize,
+        expiration_calls: AtomicUsize,
+    }
+
+    impl CountingHistory {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                inner: FixtureSource::new(FixtureConfig::default())
+                    .with_history_anchor(ny(2026, 8, 31, 12, 0)),
+                spot_calls: AtomicUsize::new(0),
+                expiration_calls: AtomicUsize::new(0),
+            })
+        }
+
+        fn spot_calls(&self) -> usize {
+            self.spot_calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HistorySource for CountingHistory {
+        fn name(&self) -> &'static str {
+            provider::FIXTURE
+        }
+
+        fn health(&self) -> wingspan_core::market::Health {
+            HistorySource::health(&self.inner)
+        }
+
+        fn earliest(&self) -> Option<DateTime<Utc>> {
+            HistorySource::earliest(&self.inner)
+        }
+
+        async fn spot_at(
+            &self,
+            underlying: &str,
+            at: DateTime<Utc>,
+        ) -> Result<wingspan_core::market::UnderlyingQuote> {
+            self.spot_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.spot_at(underlying, at).await
+        }
+
+        async fn quotes_at(
+            &self,
+            contracts: &[OptionContract],
+            at: DateTime<Utc>,
+        ) -> Result<Vec<OptionQuote>> {
+            self.inner.quotes_at(contracts, at).await
+        }
+
+        async fn expirations_at(
+            &self,
+            underlying: &str,
+            at: DateTime<Utc>,
+        ) -> Result<Vec<ChainExpiry>> {
+            self.expiration_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.expirations_at(underlying, at).await
+        }
+
+        async fn chain_at(
+            &self,
+            underlying: &str,
+            expiry: &ChainExpiry,
+            window: Option<(Decimal, Decimal)>,
+            at: DateTime<Utc>,
+        ) -> Result<Vec<OptionQuote>> {
+            self.inner.chain_at(underlying, expiry, window, at).await
+        }
+    }
+
+    /// The history chain at `at` over `history`.
+    fn history_chain(history: &Arc<CountingHistory>, at: DateTime<Utc>) -> Arc<FallbackChain> {
+        let mut registry = ProviderRegistry::new();
+        registry.history(history.clone());
+        Arc::new(registry.history_chain_at(at).unwrap())
+    }
+
+    /// `service` switched to `at` the way the app does it: preview, then
+    /// enter.
+    async fn travel(
+        service: &MarketService,
+        history: &Arc<CountingHistory>,
+        at: DateTime<Utc>,
+    ) -> MarketSnapshot {
+        let chain = history_chain(history, at);
+        let book = (*service.universe()).clone();
+        let snapshot = service.preview(&chain, book.clone()).await.unwrap();
+        service.enter_history(chain, snapshot.clone(), book);
+        snapshot
+    }
+
+    fn disk_bytes(dir: &tempfile::TempDir) -> Option<Vec<u8>> {
+        std::fs::read(dir.path().join(crate::cache::SNAPSHOT_FILE)).ok()
+    }
+
+    #[tokio::test]
+    async fn a_preview_resolves_the_book_and_the_extras_at_t_and_publishes_nothing() {
+        let clock = clock_at(16);
+        let source = counting(&clock);
+        let (service, dir) = service_with(&clock, &source);
+        let rx = service.subscribe();
+        let xsp = OptionContract::from_tos_code_any("XSP270219P732.5", 100).unwrap();
+        service.set_extra_universe(vec![contract(7500, Right::Put)]);
+        let history = CountingHistory::new();
+        let at = travelled_to();
+
+        let snapshot = service
+            .preview(
+                &history_chain(&history, at),
+                vec![xsp.clone(), contract(8200, Right::Call)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(snapshot.as_of, at);
+        assert_eq!(snapshot.spot_source, provider::FIXTURE);
+        // Proxied like `set_universe`, plus the model's extras.
+        for wanted in [
+            xsp.proxy_contract(),
+            contract(8200, Right::Call),
+            contract(7500, Right::Put),
+        ] {
+            assert!(
+                snapshot.quotes.iter().any(|q| q.contract == wanted),
+                "{wanted:?}"
+            );
+        }
+        assert!(!snapshot.quotes.iter().any(|q| q.contract.root == "XSP"));
+        // Forwards calibrated like a refresh.
+        assert!(!snapshot.forwards.is_empty());
+
+        // And nothing happened to the service.
+        assert!(service.current().is_none());
+        assert!(!rx.has_changed().unwrap());
+        assert!(disk_bytes(&dir).is_none());
+        assert!(!service.in_history());
+        assert_eq!(service.epoch(), 0);
+        assert_eq!(source.spot_calls(), 0, "the live ladder was not asked");
+    }
+
+    /// The race a reviewer found: a refresh that begins right after the
+    /// switch (the timer, or a stored nudge) carries the new epoch and the
+    /// history chain, so it is not discarded. It must quote the **as-of**
+    /// book — which only works if the switch installed that universe itself,
+    /// under its lock, rather than leaving it to a later `set_universe`.
+    #[tokio::test]
+    async fn the_switch_installs_the_as_of_universe_with_the_chain() {
+        let clock = clock_at(16);
+        let source = counting(&clock);
+        let (service, _dir) = service_with(&clock, &source);
+        let history = CountingHistory::new();
+        let at = travelled_to();
+        let chain = history_chain(&history, at);
+        // Held at `at` only: not in the live universe the service has.
+        let as_of_only = contract(7350, Right::Put);
+        assert!(!service.universe().contains(&as_of_only));
+        let book = vec![as_of_only.clone(), contract(8200, Right::Call)];
+        let snapshot = service.preview(&chain, book.clone()).await.unwrap();
+        service.enter_history(chain, snapshot, book);
+
+        // No `set_universe` in between: the window the race lives in.
+        assert!(service.universe().contains(&as_of_only));
+        let refreshed = service.refresh_once().await.unwrap();
+        assert_eq!(refreshed.as_of, at);
+        assert!(
+            refreshed.quotes.iter().any(|q| q.contract == as_of_only),
+            "the first fetch at T quotes the as-of book"
+        );
+    }
+
+    #[tokio::test]
+    async fn entering_history_publishes_t_and_every_fetch_then_answers_for_t() {
+        let clock = clock_at(16);
+        let source = counting(&clock);
+        let (service, dir) = service_with(&clock, &source);
+        let live = service.refresh_once().await.unwrap();
+        let on_disk = disk_bytes(&dir).expect("the live snapshot was persisted");
+        service.expirations().await.unwrap();
+        assert_eq!(source.expiration_calls(), 1);
+        service
+            .last_error
+            .store(Some(Arc::new("an old failure".into())));
+        let mut rx = service.subscribe();
+        rx.borrow_and_update();
+
+        let history = CountingHistory::new();
+        let at = travelled_to();
+        let snapshot = travel(&service, &history, at).await;
+
+        assert!(service.in_history());
+        assert!(service.ladder().is_historical());
+        assert!(service.history_chain().is_some());
+        assert_eq!(service.epoch(), 1);
+        assert_eq!(*service.current().unwrap(), snapshot);
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(*rx.borrow_and_update().clone().unwrap(), snapshot);
+        assert!(service.last_error().is_none());
+        assert_ne!(snapshot.spot.last, live.spot.last);
+        assert_eq!(
+            service.market_date(),
+            chrono::NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()
+        );
+        // Provider health keeps describing the live providers.
+        let health = service.provider_health();
+        assert_eq!(health.len(), 1);
+        assert_eq!(health[0].name, crate::testing::COUNTING);
+
+        // The listing comes from the past, not from the live cache it had.
+        let listing = service.expirations().await.unwrap();
+        assert_eq!(listing.source, provider::FIXTURE);
+        assert_eq!(listing.as_of, at);
+        assert_eq!(
+            listing.expirations[0].expiry,
+            chrono::NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()
+        );
+        assert_eq!(
+            source.expiration_calls(),
+            1,
+            "the live ladder was not asked"
+        );
+        let oct = listing
+            .find(
+                chrono::NaiveDate::from_ymd_opt(2026, 10, 16).unwrap(),
+                "SPX",
+            )
+            .unwrap()
+            .clone();
+        let chain = service.chain(&oct, ChainScope::Near).await.unwrap();
+        assert_eq!(chain.as_of, at);
+        assert!(chain.quotes.iter().all(|q| q.as_of == at));
+        assert_eq!(source.chain_calls(), 0);
+
+        // An explicit refresh fetches through the past and never touches disk.
+        let spot_calls = source.spot_calls();
+        let refreshed = service.refresh_once().await.unwrap();
+        assert_eq!(refreshed.as_of, at);
+        assert_eq!(refreshed.spot, snapshot.spot);
+        assert_eq!(source.spot_calls(), spot_calls);
+        assert_eq!(history.spot_calls(), 2, "the preview and this refresh");
+        assert_eq!(
+            disk_bytes(&dir).unwrap(),
+            on_disk,
+            "the past is never persisted"
+        );
+    }
+
+    #[tokio::test]
+    async fn leaving_history_republishes_the_live_snapshot_and_goes_back_to_the_live_ladder() {
+        let clock = clock_at(16);
+        let source = counting(&clock);
+        let (service, dir) = service_with(&clock, &source);
+        let live = service.refresh_once().await.unwrap();
+        let history = CountingHistory::new();
+        travel(&service, &history, travelled_to()).await;
+        // Moving from one past instant to another keeps the live stash.
+        travel(&service, &history, ny(2026, 8, 20, 15, 0)).await;
+        assert_eq!(service.epoch(), 2);
+        let listing = service.expirations().await.unwrap();
+        assert_eq!(listing.source, provider::FIXTURE);
+        let mut rx = service.subscribe();
+        rx.borrow_and_update();
+
+        service.leave_history();
+        assert!(!service.in_history());
+        assert!(!service.ladder().is_historical());
+        assert_eq!(service.epoch(), 3);
+        assert!(
+            Arc::ptr_eq(&service.current().unwrap(), &live),
+            "the live stash"
+        );
+        assert!(Arc::ptr_eq(&rx.borrow_and_update().clone().unwrap(), &live));
+        assert!(
+            lock(&service.expirations_cache).is_none(),
+            "the past listing is gone"
+        );
+        assert_eq!(
+            service.market_date(),
+            chrono::NaiveDate::from_ymd_opt(2026, 8, 31).unwrap()
+        );
+
+        // Leaving again is a no-op.
+        service.leave_history();
+        assert_eq!(service.epoch(), 3);
+
+        // The next refresh is live again, and persisted again.
+        let spot_calls = source.spot_calls();
+        let refreshed = service.refresh_once().await.unwrap();
+        assert_eq!(refreshed.as_of, clock.now());
+        assert_eq!(source.spot_calls(), spot_calls + 1);
+        let cached = CachedSnapshot::open(dir.path()).snapshot().unwrap();
+        assert_eq!(cached.as_of, clock.now());
+    }
+
+    #[tokio::test]
+    async fn leaving_history_with_no_live_snapshot_leaves_the_screen_empty_not_historical() {
+        let clock = clock_at(16);
+        let source = counting(&clock);
+        let (service, _dir) = service_with(&clock, &source);
+        assert!(service.current().is_none());
+        travel(&service, &CountingHistory::new(), travelled_to()).await;
+        assert!(service.current().is_some());
+        service.leave_history();
+        assert!(service.current().is_none());
+    }
+
+    /// The straddle rule: a live fetch on the wire when the user travels must
+    /// not overwrite the past with the present, nor write the cache.
+    #[tokio::test]
+    async fn a_live_refresh_that_straddles_a_switch_publishes_and_persists_nothing() {
+        let clock = clock_at(16);
+        let dir = tempfile::tempdir().unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mut registry = ProviderRegistry::new();
+        registry.both(Arc::new(GatedSource {
+            inner: FixtureSource::new(FixtureConfig::default()).with_clock(clock.clone()),
+            entered: entered.clone(),
+            release: release.clone(),
+        }));
+        let chain = registry
+            .chain(
+                &[crate::testing::COUNTING.to_string()],
+                &[crate::testing::COUNTING.to_string()],
+            )
+            .with_clock(clock.clone());
+        let service = Arc::new(
+            MarketService::new(Arc::new(chain), RefreshConfig::default())
+                .with_cache(Arc::new(
+                    CachedSnapshot::open(dir.path()).with_clock(clock.clone()),
+                ))
+                .with_clock(clock.clone()),
+        );
+        service.set_universe(vec![contract(7325, Right::Put)]);
+
+        let refreshing = tokio::spawn({
+            let service = service.clone();
+            async move { service.refresh_once().await }
+        });
+        entered.notified().await;
+        let snapshot = travel(&service, &CountingHistory::new(), travelled_to()).await;
+        release.notify_one();
+        let returned = refreshing.await.unwrap().unwrap();
+
+        assert_eq!(*returned, snapshot, "the caller gets what is current");
+        assert_eq!(
+            *service.current().unwrap(),
+            snapshot,
+            "the past stays on screen"
+        );
+        assert!(service.last_error().is_none());
+        assert!(
+            disk_bytes(&dir).is_none(),
+            "the straddling fetch was not persisted"
+        );
+
+        // Same for a live listing on the wire when the user travels: the
+        // caller is answered, but nothing is cached into history mode.
+        service.leave_history();
+        let listing = tokio::spawn({
+            let service = service.clone();
+            async move { service.expirations().await }
+        });
+        entered.notified().await;
+        travel(&service, &CountingHistory::new(), travelled_to()).await;
+        release.notify_one();
+        let answered = listing.await.unwrap().unwrap();
+        assert_eq!(answered.source, crate::testing::COUNTING);
+        assert!(
+            lock(&service.expirations_cache).is_none(),
+            "a live listing must not be cached into history mode"
+        );
+    }
+
+    /// In history mode the loop does not fetch on its timer — the market at
+    /// `T` cannot change — but a request still fetches, through the past.
+    #[tokio::test]
+    async fn in_history_the_loop_fetches_only_when_asked() {
+        let clock = clock_at(16);
+        let source = counting(&clock);
+        let (service, dir) = brisk_service(&clock, &source, Duration::from_millis(300));
+        let _handle = service.spawn();
+        assert!(
+            within(Duration::from_secs(2), || source.spot_calls() >= 1).await,
+            "the first refresh never landed"
+        );
+        let history = CountingHistory::new();
+        travel(&service, &history, travelled_to()).await;
+        assert_eq!(history.spot_calls(), 1, "the preview");
+        let live_calls = source.spot_calls();
+        let on_disk = disk_bytes(&dir);
+
+        // Several cadences go by: nothing is fetched from either ladder.
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(
+            source.spot_calls() <= live_calls + 1,
+            "at most one live fetch already on the wire at the switch"
+        );
+        let live_calls = source.spot_calls();
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(source.spot_calls(), live_calls, "the live ladder idles");
+        assert_eq!(history.spot_calls(), 1, "the timer does not fetch the past");
+
+        // A request does.
+        service.request_refresh();
+        assert!(
+            within(Duration::from_secs(2), || history.spot_calls() == 2).await,
+            "a request in history mode must fetch through the past"
+        );
+        assert_eq!(service.current().unwrap().as_of, travelled_to());
+        assert_eq!(disk_bytes(&dir), on_disk);
+
+        // Leaving wakes the loop for a live fetch at once.
+        service.leave_history();
+        assert!(
+            within(Duration::from_secs(2), || source.spot_calls() > live_calls).await,
+            "leaving history did not wake the loop"
+        );
+        assert!(
+            within(Duration::from_secs(2), || service.current().unwrap().as_of
+                == clock.now())
+            .await
+        );
+    }
+
+    /// Under time travel `now()` is pinned, so a resume from suspend must be
+    /// noticed on the wall clock.
+    #[tokio::test(start_paused = true)]
+    async fn the_suspend_check_reads_the_wall_clock_not_the_travelled_one() {
+        let jumping = Arc::new(JumpingClock(std::sync::Mutex::new(
+            Utc.with_ymd_and_hms(2026, 8, 31, 16, 0, 0).unwrap(),
+        )));
+        let travel_clock = Arc::new(crate::clock::TravelClock::new(jumping.clone()));
+        travel_clock.pin(Some(travelled_to()));
+        let clock: Arc<dyn Clock> = travel_clock;
+        let source = counting(&clock);
+        let (service, _dir) = brisk_service(&clock, &source, Duration::from_secs(300));
+
+        let waiting = tokio::spawn({
+            let service = service.clone();
+            async move { service.wait_for_next_refresh().await }
+        });
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        jumping.jump(chrono::Duration::minutes(30));
+        let woke = tokio::time::timeout(Duration::from_secs(30), waiting)
+            .await
+            .expect("the jump was not noticed")
+            .unwrap();
+        assert_eq!(woke, Wake::ClockJump);
     }
 
     #[test]

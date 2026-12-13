@@ -15,6 +15,8 @@ import { newYorkDateOf } from '../lib/dates'
 import { expiryKey, isLiveModelLeg, modelContracts, modelContractsKey, valuationDateOf } from '../lib/model'
 import { usePickedFile } from '../lib/pickedFile'
 import { isTauri } from '../lib/tauri'
+import { timeRefetchInterval } from '../lib/timeTravel'
+import { useNow } from '../lib/useNow'
 import { useAppStore, type ModelLeg as ModelLegState } from '../store/appStore'
 import { ApiError, call, errorDetail, isMockActive } from './client'
 import { useBookEpoch } from './epoch'
@@ -60,6 +62,8 @@ import type {
   SelectAccountRequest,
   TradeSourceAccount,
   UpdateAccountRequest,
+  TimeTravel,
+  TimeTravelRequest,
 } from './types'
 
 export const queryKeys = {
@@ -79,6 +83,7 @@ export const queryKeys = {
   warnings: ['warnings'] as const,
   config: ['config'] as const,
   accounts: ['accounts'] as const,
+  time: ['time'] as const,
   settings: ['settings'] as const,
   chainExpirations: ['chain-expirations'] as const,
   /** The underlying is part of the key: the same `(expiry, root)` is a different
@@ -111,6 +116,66 @@ export const TRADE_DEPENDENT_KEYS = [
   ['portfolio'],
   ['model-orders'],
 ] as const
+
+/**
+ * `time_travel` — the app's clock: live or at a past instant, what each step
+ * button would do, and whether any of it is available. Live, re-read just
+ * after every wall-clock minute boundary so the clock label (and the step
+ * targets) turn over with the minute; travelling, every 30 s
+ * (`timeRefetchInterval`). `trades_changed` refetches it at once.
+ */
+export function useTimeTravel(): UseQueryResult<TimeTravel> {
+  return useQuery({
+    queryKey: queryKeys.time,
+    queryFn: () => call<TimeTravel>('time_travel'),
+    refetchInterval: (query) => timeRefetchInterval(query.state.data, Date.now()),
+  })
+}
+
+/**
+ * `set_time_travel` — move the app's clock. The answer is the new state and
+ * goes straight into the cache; every other query (book, graph, chain,
+ * snapshot…) is invalidated, since all of it is now as of another instant.
+ * A refusal (no history for that time, the future…) rejects with the
+ * server's sentence and changes nothing.
+ */
+export function useSetTimeTravel(): UseMutationResult<TimeTravel, Error, TimeTravelRequest> {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (request: TimeTravelRequest) => call<TimeTravel>('set_time_travel', { request }),
+    onSuccess: async (data) => {
+      client.setQueryData(queryKeys.time, data)
+      await client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== queryKeys.time[0] })
+    },
+  })
+}
+
+/**
+ * Is the app looking at a past instant? Either the `time_travel` answer or
+ * the snapshot's own flag says so. Never true on a server that predates
+ * 0.7.0 (no flag, no command).
+ */
+export function useTravelling(): boolean {
+  const time = useTimeTravel().data
+  const snapshot = useSnapshot().data
+  return (time !== undefined && !time.live) || snapshot?.historical === true
+}
+
+/**
+ * The app's "now": the browser clock while live (ticking), the selected
+ * instant — fixed — while travelling. Everything that ages or dates itself
+ * against "now" reads this, so the screen agrees with the book.
+ */
+export function useAppNow(intervalMs = 1000): Date {
+  const live = useNow(intervalMs)
+  const time = useTimeTravel().data
+  const at = time !== undefined && !time.live ? time.at : null
+  return useMemo(() => {
+    if (at === null) return live
+    const fixed = new Date(at)
+    return Number.isNaN(fixed.getTime()) ? live : fixed
+  }, [at, live])
+}
 
 export function useSnapshot(): UseQueryResult<MarketSnapshot> {
   return useQuery({
@@ -474,9 +539,12 @@ export const MODEL_SYNC_DEBOUNCE_MS = 300
 export function useGraphDatePrune(): void {
   const pruneExpiredGraphDates = useAppStore((s) => s.pruneExpiredGraphDates)
   const today = newYorkDateOf(useSnapshot().data?.as_of)
+  const travelling = useTravelling()
+  // Live only: a date that is "in the past" of a travelled-to day is not
+  // expired, and persisted choices are never dropped for a date being viewed.
   useEffect(() => {
-    if (today !== null) pruneExpiredGraphDates(today)
-  }, [today, pruneExpiredGraphDates])
+    if (today !== null && !travelling) pruneExpiredGraphDates(today)
+  }, [today, travelling, pruneExpiredGraphDates])
 }
 
 /**
@@ -490,6 +558,7 @@ export function useGraphDatePrune(): void {
  */
 export function useModelUniverseSync(): void {
   const pruneExpiredModel = useAppStore((s) => s.pruneExpiredModel)
+  const travelling = useTravelling()
   const epoch = useBookEpoch((s) => s.epoch)
   const { mutate } = useSetModelContracts()
   const valuationDate = useValuationDate()
@@ -500,8 +569,11 @@ export function useModelUniverseSync(): void {
   // soon as the server's own date says it has expired: at launch, and again
   // when a session left open overnight rolls over (or the demo is left).
   useEffect(() => {
-    if (valuationDate !== null) pruneExpiredModel(valuationDate)
-  }, [valuationDate, pruneExpiredModel])
+    // Only live: at a past date every leg "expired" later than that date is
+    // still real, and nothing the trader typed is deleted for a date they
+    // are merely looking at.
+    if (valuationDate !== null && !travelling) pruneExpiredModel(valuationDate)
+  }, [valuationDate, travelling, pruneExpiredModel])
 
   // Until that prune has landed, never send an expired contract: the server
   // would refuse the whole set, leaving the live ones unregistered too.

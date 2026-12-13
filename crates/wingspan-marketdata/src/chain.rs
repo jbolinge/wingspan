@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use wingspan_core::contract::OptionContract;
@@ -19,8 +20,9 @@ use wingspan_core::market::{Health, MarketSnapshot, OptionQuote, UnderlyingQuote
 use wingspan_pricing::forward::calibration_contracts;
 use wingspan_pricing::position::PositionLeg;
 
-use crate::clock::{system_clock, Clock, MarketCalendar};
+use crate::clock::{system_clock, Clock, FixedClock, MarketCalendar};
 use crate::error::{MarketDataError, Result};
+use crate::history::{HistoryAt, HistorySource};
 use crate::source::{
     health_reason, Capability, ChainExpiry, OptionQuoteSource, ProviderHealth, SpotSource,
 };
@@ -66,10 +68,18 @@ pub enum ChainScope {
 }
 
 /// Named providers, before an order is imposed on them.
-#[derive(Default)]
+///
+/// Cheap to clone (every provider is behind an `Arc`), and never consumed:
+/// [`ProviderRegistry::chain`] borrows it, so the app can keep it for the
+/// life of the process and build a history chain from it
+/// ([`ProviderRegistry::history_chain_at`]) whenever the user travels.
+#[derive(Default, Clone)]
 pub struct ProviderRegistry {
     spot: BTreeMap<&'static str, Arc<dyn SpotSource>>,
     options: BTreeMap<&'static str, Arc<dyn OptionQuoteSource>>,
+    /// History sources, in registration order — the order their
+    /// [`HistoryAt`] adapters are tried in.
+    history: Vec<Arc<dyn HistorySource>>,
 }
 
 impl std::fmt::Debug for ProviderRegistry {
@@ -77,6 +87,7 @@ impl std::fmt::Debug for ProviderRegistry {
         f.debug_struct("ProviderRegistry")
             .field("spot", &self.spot.keys().collect::<Vec<_>>())
             .field("options", &self.options.keys().collect::<Vec<_>>())
+            .field("history", &self.history_names())
             .finish()
     }
 }
@@ -118,6 +129,79 @@ impl ProviderRegistry {
         self.options.keys().copied().collect()
     }
 
+    /// Register a source of historical market data. Unlike the live
+    /// capabilities there is no configured order: every registered history
+    /// source is a rung, tried in registration order. Registering a name
+    /// twice replaces the first in place.
+    pub fn history(&mut self, source: Arc<dyn HistorySource>) -> &mut Self {
+        match self.history.iter().position(|h| h.name() == source.name()) {
+            Some(i) => self.history[i] = source,
+            None => self.history.push(source),
+        }
+        self
+    }
+
+    /// The registered history sources' names, in registration order. Empty
+    /// means time travel is unavailable.
+    #[must_use]
+    pub fn history_names(&self) -> Vec<&'static str> {
+        self.history.iter().map(|h| h.name()).collect()
+    }
+
+    /// The first instant any registered history source can serve.
+    ///
+    /// `None` when none is registered — and also when one of them does not
+    /// say (its [`HistorySource::earliest`] is `None`): a rung with no known
+    /// lower bound may answer anything, so there is no bound to enforce up
+    /// front and the provider's own refusal is the answer.
+    #[must_use]
+    pub fn history_earliest(&self) -> Option<DateTime<Utc>> {
+        let mut earliest: Option<DateTime<Utc>> = None;
+        for source in &self.history {
+            let at = source.earliest()?;
+            earliest = Some(earliest.map_or(at, |e| e.min(at)));
+        }
+        earliest
+    }
+
+    /// A [`FallbackChain`] over the past: every history source, fixed at
+    /// `at`, as both its spot and its option ladder (in registration order),
+    /// with a clock pinned to `at` — so the snapshot's `as_of`, the listing's
+    /// "unexpired" and every quote are as of `at`. `None` when no history
+    /// source is registered.
+    ///
+    /// The chain is marked historical, which drops the one live-only
+    /// sentence a snapshot can carry: "market closed — spot is the prior
+    /// close" is a fact about *now*, and at a historical closing instant the
+    /// spot simply *is* that close. Everything else — missing-quote counts,
+    /// calibration pairs, dedup, the chain listing — works as for a live
+    /// chain.
+    #[must_use]
+    pub fn history_chain_at(&self, at: DateTime<Utc>) -> Option<FallbackChain> {
+        if self.history.is_empty() {
+            return None;
+        }
+        let adapters: Vec<Arc<HistoryAt>> = self
+            .history
+            .iter()
+            .map(|source| Arc::new(HistoryAt::new(source.clone(), at)))
+            .collect();
+        Some(FallbackChain {
+            spot: adapters
+                .iter()
+                .map(|a| a.clone() as Arc<dyn SpotSource>)
+                .collect(),
+            options: adapters
+                .into_iter()
+                .map(|a| a as Arc<dyn OptionQuoteSource>)
+                .collect(),
+            unknown: Vec::new(),
+            calendar: MarketCalendar::default(),
+            clock: Arc::new(FixedClock(at)),
+            historical: true,
+        })
+    }
+
     /// Order the registered providers per capability, reporting any configured
     /// name that matches nothing.
     #[must_use]
@@ -149,6 +233,7 @@ impl ProviderRegistry {
             unknown,
             calendar: MarketCalendar::default(),
             clock: system_clock(),
+            historical: false,
         }
     }
 }
@@ -182,6 +267,10 @@ pub struct FallbackChain {
     unknown: Vec<String>,
     calendar: MarketCalendar,
     clock: Arc<dyn Clock>,
+    /// Built by [`ProviderRegistry::history_chain_at`]: every rung answers
+    /// for one past instant, and the live "market closed" sentence is never
+    /// added.
+    historical: bool,
 }
 
 impl std::fmt::Debug for FallbackChain {
@@ -191,6 +280,7 @@ impl std::fmt::Debug for FallbackChain {
             .field("options", &self.option_names())
             .field("unknown", &self.unknown)
             .field("calendar", &self.calendar)
+            .field("historical", &self.historical)
             .finish_non_exhaustive()
     }
 }
@@ -205,6 +295,20 @@ impl FallbackChain {
     #[must_use]
     pub fn calendar(&self) -> &MarketCalendar {
         &self.calendar
+    }
+
+    /// The instant this chain resolves at: its clock's `now` — the present
+    /// for a live chain, the fixed instant for a historical one.
+    #[must_use]
+    pub fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
+    /// Whether this chain answers for a past instant
+    /// ([`ProviderRegistry::history_chain_at`]).
+    #[must_use]
+    pub fn is_historical(&self) -> bool {
+        self.historical
     }
 
     #[must_use]
@@ -453,8 +557,12 @@ impl FallbackChain {
         degraded.extend(quote_reasons);
         let (option_source, quotes) = quotes?;
 
-        if let Some(closed) = self.calendar.closed_reason(now) {
-            degraded.push(closed);
+        // A fact about the present only: at a historical closing instant the
+        // spot is not "the prior close", it is the close.
+        if !self.historical {
+            if let Some(closed) = self.calendar.closed_reason(now) {
+                degraded.push(closed);
+            }
         }
         // The two ladders overlap (a dead provider fails both), so dedupe
         // globally rather than only on consecutive lines.
@@ -914,6 +1022,219 @@ mod tests {
         );
         assert_eq!(chain_window(Decimal::ZERO), None);
         assert_eq!(chain_window(Decimal::from(-1)), None);
+    }
+
+    fn ny(y: i32, m: u32, d: u32, h: u32, mi: u32) -> chrono::DateTime<Utc> {
+        chrono_tz::America::New_York
+            .with_ymd_and_hms(y, m, d, h, mi, 0)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    fn history_fixture() -> Arc<FixtureSource> {
+        Arc::new(
+            FixtureSource::new(FixtureConfig::default())
+                .with_clock(open_clock())
+                .with_history_anchor(ny(2026, 8, 31, 12, 0)),
+        )
+    }
+
+    #[tokio::test]
+    async fn without_a_history_source_there_is_no_history_chain() {
+        let clock = open_clock();
+        let mut registry = ProviderRegistry::new();
+        registry.both(fixture(&clock));
+        assert!(registry.history_names().is_empty());
+        assert_eq!(registry.history_earliest(), None);
+        assert!(registry.history_chain_at(ny(2026, 8, 24, 11, 0)).is_none());
+        assert!(!registry
+            .chain(&order(&[provider::FIXTURE]), &order(&[provider::FIXTURE]))
+            .is_historical());
+    }
+
+    #[tokio::test]
+    async fn a_history_chain_resolves_the_past_like_a_live_chain_resolves_the_present() {
+        let clock = open_clock();
+        let history = history_fixture();
+        let mut registry = ProviderRegistry::new();
+        registry.both(fixture(&clock)).history(history.clone());
+        // The live chain can still be built, and the registry is not spent.
+        let live = registry
+            .chain(&order(&[provider::FIXTURE]), &order(&[provider::FIXTURE]))
+            .with_clock(clock.clone());
+        assert_eq!(registry.history_names(), vec![provider::FIXTURE]);
+
+        let at = ny(2026, 8, 24, 11, 15);
+        let past = registry.history_chain_at(at).unwrap();
+        assert!(past.is_historical());
+        assert_eq!(past.now(), at);
+        assert_eq!(past.spot_names(), vec![provider::FIXTURE]);
+        assert_eq!(past.option_names(), vec![provider::FIXTURE]);
+        assert!(past.unknown().is_empty());
+
+        let book = vec![contract(7325, Right::Put), contract(8200, Right::Call)];
+        let snapshot = past
+            .snapshot(&SnapshotRequest::new("SPX", book.clone()))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.as_of, at);
+        assert_eq!(snapshot.spot.as_of, at);
+        assert_eq!(snapshot.spot_source, provider::FIXTURE);
+        assert_eq!(
+            snapshot.spot.last,
+            Decimal::try_from(history.history_spot(at)).unwrap()
+        );
+        // The book plus its ATM calibration pair, all quoted at `at`.
+        assert_eq!(snapshot.quotes.len(), book.len() + 2);
+        assert!(snapshot.quotes.iter().all(|q| q.as_of == at));
+        let live_snapshot = live
+            .snapshot(&SnapshotRequest::new("SPX", book))
+            .await
+            .unwrap();
+        assert_ne!(snapshot.spot.last, live_snapshot.spot.last);
+        // The fixture's own "not live data" sentence rides along, as live.
+        assert!(snapshot.degraded.iter().any(|d| d.starts_with("fixture: ")));
+
+        // The listing is as of `at`'s date: that Monday is still listed.
+        let (listing, _) = past.resolve_expirations("SPX").await;
+        let (_, listed) = listing.unwrap();
+        assert_eq!(
+            listed[0].expiry,
+            chrono::NaiveDate::from_ymd_opt(2026, 8, 24).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn at_a_historical_close_the_spot_is_the_close_not_a_market_closed_caveat() {
+        let mut registry = ProviderRegistry::new();
+        registry.history(history_fixture());
+        // Friday's closing instant, and a Saturday: both off-session.
+        for at in [ny(2026, 8, 28, 16, 0), ny(2026, 8, 29, 12, 0)] {
+            let snapshot = registry
+                .history_chain_at(at)
+                .unwrap()
+                .snapshot(&SnapshotRequest::new(
+                    "SPX",
+                    vec![contract(7325, Right::Put)],
+                ))
+                .await
+                .unwrap();
+            assert!(
+                !snapshot
+                    .degraded
+                    .iter()
+                    .any(|d| d.contains("market closed")),
+                "{at}: {:?}",
+                snapshot.degraded
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_history_rung_with_no_data_falls_through_and_says_why() {
+        // Two history sources: the first's archive starts later than the
+        // second's, so a time between them is served by the second.
+        #[derive(Debug)]
+        struct Renamed(Arc<FixtureSource>);
+        #[async_trait::async_trait]
+        impl HistorySource for Renamed {
+            fn name(&self) -> &'static str {
+                "archive"
+            }
+            fn health(&self) -> Health {
+                Health::Ready
+            }
+            fn earliest(&self) -> Option<chrono::DateTime<Utc>> {
+                HistorySource::earliest(&*self.0)
+            }
+            async fn spot_at(
+                &self,
+                underlying: &str,
+                at: chrono::DateTime<Utc>,
+            ) -> Result<UnderlyingQuote> {
+                self.0.spot_at(underlying, at).await
+            }
+            async fn quotes_at(
+                &self,
+                contracts: &[OptionContract],
+                at: chrono::DateTime<Utc>,
+            ) -> Result<Vec<OptionQuote>> {
+                self.0.quotes_at(contracts, at).await
+            }
+            async fn expirations_at(
+                &self,
+                underlying: &str,
+                at: chrono::DateTime<Utc>,
+            ) -> Result<Vec<ChainExpiry>> {
+                self.0.expirations_at(underlying, at).await
+            }
+            async fn chain_at(
+                &self,
+                underlying: &str,
+                expiry: &ChainExpiry,
+                window: Option<(Decimal, Decimal)>,
+                at: chrono::DateTime<Utc>,
+            ) -> Result<Vec<OptionQuote>> {
+                self.0.chain_at(underlying, expiry, window, at).await
+            }
+        }
+        let late = Arc::new(
+            FixtureSource::new(FixtureConfig::default()).with_history_anchor(ny(2027, 3, 1, 12, 0)),
+        );
+        let mut registry = ProviderRegistry::new();
+        registry
+            .history(Arc::new(Renamed(late)))
+            .history(history_fixture());
+        assert_eq!(registry.history_names(), vec!["archive", provider::FIXTURE]);
+        // The earliest either can serve.
+        assert_eq!(registry.history_earliest(), Some(ny(2025, 8, 30, 12, 0)));
+
+        let at = ny(2025, 12, 1, 12, 0);
+        let snapshot = registry
+            .history_chain_at(at)
+            .unwrap()
+            .snapshot(&SnapshotRequest::new(
+                "SPX",
+                vec![contract(7325, Right::Put)],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(snapshot.spot_source, provider::FIXTURE);
+        assert!(
+            snapshot
+                .degraded
+                .iter()
+                .any(|d| d.starts_with("archive: ") && d.contains("no historical data")),
+            "{:?}",
+            snapshot.degraded
+        );
+
+        // Before both: an error carrying every rung's sentence.
+        let err = registry
+            .history_chain_at(ny(2025, 1, 2, 12, 0))
+            .unwrap()
+            .snapshot(&SnapshotRequest::new("SPX", vec![]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err.matches("no historical data").count(), 2, "{err}");
+        assert!(err.contains("archive: "), "{err}");
+    }
+
+    #[test]
+    fn re_registering_a_history_source_replaces_it_and_an_unbounded_one_has_no_earliest() {
+        let mut registry = ProviderRegistry::new();
+        registry.history(history_fixture());
+        let unanchored = Arc::new(FixtureSource::new(FixtureConfig::default()));
+        registry.history(unanchored);
+        assert_eq!(registry.history_names(), vec![provider::FIXTURE]);
+        assert_eq!(
+            registry.history_earliest(),
+            None,
+            "an unanchored fixture serves any instant"
+        );
+        let cloned = registry.clone();
+        assert_eq!(cloned.history_names(), registry.history_names());
     }
 
     #[tokio::test]

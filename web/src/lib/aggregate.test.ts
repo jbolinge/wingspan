@@ -6,6 +6,7 @@ import {
   invertIds,
   isFrontExpiryReference,
   pruneIds,
+  reconcileSelection,
   selectAllIds,
   selectedPlaceholderReference,
   selectedReferenceNote,
@@ -116,6 +117,33 @@ describe('selection algebra', () => {
 
   it('prunes ids that no longer exist', () => {
     expect(pruneIds(trades, ['a', 'zzz'])).toEqual(['a'])
+  })
+
+  it('live, a trade that left the book is dropped and nothing is parked', () => {
+    expect(reconcileSelection(trades, ['a', 'zzz'], [], false)).toEqual({ selected: ['a'], parked: [] })
+  })
+
+  it('travelling, a trade the as-of book does not hold yet is parked, not lost', () => {
+    const before = [makeTrade({ id: 'a' })]
+    const travelled = reconcileSelection(before, ['a', 'b', 'c'], [], true)
+    expect(travelled).toEqual({ selected: ['a'], parked: ['b', 'c'] })
+    // Still travelling, a later instant holds `b` again: it comes back.
+    const asOf = [makeTrade({ id: 'a' }), makeTrade({ id: 'b' })]
+    const later = reconcileSelection(asOf, travelled.selected, travelled.parked, true)
+    expect(later).toEqual({ selected: ['a', 'b'], parked: ['c'] })
+    // Live, but the list is still the as-of one: `c` waits…
+    const stale = reconcileSelection(asOf, later.selected, later.parked, false)
+    expect(stale).toEqual({ selected: ['a', 'b'], parked: ['c'] })
+    // …and the Live list brings it back.
+    expect(reconcileSelection(trades, stale.selected, stale.parked, false)).toEqual({
+      selected: ['a', 'b', 'c'],
+      parked: [],
+    })
+  })
+
+  it('never duplicates an id that is both selected and parked', () => {
+    expect(reconcileSelection(trades, ['b'], ['b', 'c'], false)).toEqual({ selected: ['b', 'c'], parked: [] })
+    expect(reconcileSelection([], ['b'], ['b'], true)).toEqual({ selected: [], parked: ['b'] })
   })
 
   it('resolves ids back to trades', () => {
