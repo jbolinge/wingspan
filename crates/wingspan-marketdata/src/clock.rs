@@ -11,12 +11,26 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use arc_swap::ArcSwapOption;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
 use chrono_tz::Tz;
 
 /// Where "now" comes from.
 pub trait Clock: fmt::Debug + Send + Sync {
+    /// The instant everything is *valued* at: the present, or — under
+    /// [`TravelClock`] — the past moment the user travelled to.
     fn now(&self) -> DateTime<Utc>;
+
+    /// The real present, whatever [`Clock::now`] has been pinned to.
+    ///
+    /// Only a [`TravelClock`] tells the two apart; every other clock is its
+    /// own present. Anything that measures *elapsed* time against the world
+    /// — the refresh loop's suspend detection, a token's expiry, a request
+    /// budget — reads this, because a travelled `now` never moves and would
+    /// make a resume from suspend look like no time had passed at all.
+    fn wall(&self) -> DateTime<Utc> {
+        self.now()
+    }
 }
 
 /// The real clock.
@@ -36,6 +50,62 @@ pub struct FixedClock(pub DateTime<Utc>);
 impl Clock for FixedClock {
     fn now(&self) -> DateTime<Utc> {
         self.0
+    }
+}
+
+/// A clock that can be pinned to a past instant — time travel.
+///
+/// `now()` is the pinned instant while one is set and the base clock's
+/// otherwise; `wall()` is always the base clock's. The app wraps its base
+/// clock (the system clock, or the demo's pinned present) in one of these and
+/// hands it to everything that *values* — the fallback chain, the market
+/// service, the cache and statement rungs — so pinning it is the single act
+/// that makes "the current time" mean the selected one everywhere at once.
+/// The network clients get the base clock instead: a token's expiry or a
+/// request budget measured against a pinned past would never run out.
+///
+/// Lock-free ([`arc_swap`]): `now()` is read on every quote and every DTE.
+#[derive(Debug)]
+pub struct TravelClock {
+    base: Arc<dyn Clock>,
+    pinned: ArcSwapOption<DateTime<Utc>>,
+}
+
+impl TravelClock {
+    /// Unpinned: indistinguishable from `base` until [`TravelClock::pin`].
+    #[must_use]
+    pub fn new(base: Arc<dyn Clock>) -> Self {
+        Self {
+            base,
+            pinned: ArcSwapOption::empty(),
+        }
+    }
+
+    /// The clock this one travels away from — "the present".
+    #[must_use]
+    pub fn base(&self) -> &Arc<dyn Clock> {
+        &self.base
+    }
+
+    /// The instant `now()` is pinned to, or `None` when live.
+    #[must_use]
+    pub fn pinned(&self) -> Option<DateTime<Utc>> {
+        self.pinned.load().as_deref().copied()
+    }
+
+    /// Pin `now()` to `at`, or (`None`) let it follow the base clock again.
+    pub fn pin(&self, at: Option<DateTime<Utc>>) {
+        self.pinned.store(at.map(Arc::new));
+    }
+}
+
+impl Clock for TravelClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.pinned().unwrap_or_else(|| self.base.now())
+    }
+
+    fn wall(&self) -> DateTime<Utc> {
+        self.base.wall()
     }
 }
 
@@ -290,6 +360,28 @@ mod tests {
         assert_eq!(cal.session(ny(2026, 12, 18, 14, 0)), Session::Open);
         // Today's close counts once 13:00 has passed.
         assert_eq!(cal.prior_close_date(ny(2026, 11, 27, 14, 0)), Some(friday));
+    }
+
+    #[test]
+    fn a_travel_clock_pins_now_but_never_the_wall() {
+        let present = ny(2026, 8, 31, 12, 0);
+        let past = ny(2026, 8, 24, 10, 15);
+        let clock = TravelClock::new(Arc::new(FixedClock(present)));
+        // Unpinned it is the base clock, in both senses.
+        assert_eq!(clock.pinned(), None);
+        assert_eq!(clock.now(), present);
+        assert_eq!(clock.wall(), present);
+
+        clock.pin(Some(past));
+        assert_eq!(clock.pinned(), Some(past));
+        assert_eq!(clock.now(), past);
+        assert_eq!(clock.wall(), present, "the present never moves");
+        assert_eq!(clock.base().now(), present);
+
+        clock.pin(None);
+        assert_eq!(clock.now(), present);
+        // Every other clock is its own present.
+        assert_eq!(FixedClock(past).wall(), past);
     }
 
     #[test]

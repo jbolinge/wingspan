@@ -45,6 +45,7 @@ use wingspan_pricing::{bsm, VOL_MAX, VOL_MIN};
 use crate::chain::market_date;
 use crate::clock::{system_clock, Clock, MarketCalendar};
 use crate::error::{MarketDataError, Result};
+use crate::history::HistorySource;
 use crate::provider;
 use crate::source::{ChainExpiry, ExpiryKind, OptionQuoteSource, SpotSource};
 
@@ -136,15 +137,30 @@ impl FixtureConfig {
     /// Forward for `t` years.
     #[must_use]
     pub fn forward(&self, t: f64) -> f64 {
-        bsm::forward_from_spot(self.spot, self.carry, t)
+        self.forward_from(self.spot, t)
+    }
+
+    /// Forward for `t` years off an index level of `spot` — the historical
+    /// surface's, which is the same surface carried from another level.
+    #[must_use]
+    pub fn forward_from(&self, spot: f64, t: f64) -> f64 {
+        bsm::forward_from_spot(spot, self.carry, t)
     }
 
     /// Implied vol for one contract, seen from `now`.
     #[must_use]
     pub fn iv(&self, contract: &OptionContract, now: DateTime<Utc>) -> f64 {
+        self.iv_from(contract, self.spot, now)
+    }
+
+    /// Implied vol for one contract, seen from `now` with the index at
+    /// `spot`. The smile is written in moneyness, so it moves with the
+    /// index: sticky-moneyness, which is what a synthetic history wants.
+    #[must_use]
+    pub fn iv_from(&self, contract: &OptionContract, spot: f64, now: DateTime<Utc>) -> f64 {
         let t = year_fraction_to_expiry(&ACT_365, now, contract);
         let strike = decimal_to_f64(contract.strike);
-        let forward = self.forward(t);
+        let forward = self.forward_from(spot, t);
         if strike <= 0.0 || forward <= 0.0 {
             return self.atm_vol(t);
         }
@@ -159,6 +175,10 @@ pub struct FixtureSource {
     clock: Arc<dyn Clock>,
     /// Whose holidays the listed chain skips, and whose time zone `D` is in.
     calendar: MarketCalendar,
+    /// Where the synthetic history meets the live fixture — see
+    /// [`FixtureSource::with_history_anchor`]. `None`: the history is the
+    /// live surface at a constant spot, with no first date.
+    history_anchor: Option<DateTime<Utc>>,
 }
 
 impl Default for FixtureSource {
@@ -174,7 +194,36 @@ impl FixtureSource {
             config,
             clock: system_clock(),
             calendar: MarketCalendar::default(),
+            history_anchor: None,
         }
+    }
+
+    /// Give the fixture a synthetic **history** that meets the live surface
+    /// at `anchor` — the demo wiring passes the base clock's present.
+    ///
+    /// The index wanders either side of the anchor as
+    ///
+    /// ```text
+    /// spot(at) = spot · (1 + 0.010·sin(1.7·d) + 0.004·sin(7.3·d)),  d = (at − anchor) in days
+    /// ```
+    ///
+    /// rounded to cents: exactly the live spot at the anchor (so Live and
+    /// "travelled to now" are the same number), a slow swing of about ±1 %
+    /// over a few days with a faster ±0.4 % ripple on top, so stepping a day
+    /// or an hour visibly moves the book. Every option is priced on the same
+    /// surface as the live quotes at that spot and that instant. The history
+    /// starts [`HISTORY_DAYS`] before the anchor; anything earlier is
+    /// [`MarketDataError::NoHistory`] naming the first date.
+    #[must_use]
+    pub fn with_history_anchor(mut self, anchor: DateTime<Utc>) -> Self {
+        self.history_anchor = Some(anchor);
+        self
+    }
+
+    /// The instant the synthetic history meets the live fixture, if set.
+    #[must_use]
+    pub fn history_anchor(&self) -> Option<DateTime<Utc>> {
+        self.history_anchor
     }
 
     /// The same surface listing its chain against `calendar` — holidays in it
@@ -206,20 +255,30 @@ impl FixtureSource {
     }
 
     /// Theoretical price, mark (rounded to a nickel like a real SPX quote),
-    /// bid and ask for one contract.
+    /// bid and ask for one contract, at the configured (live) spot.
     #[must_use]
     pub fn quote_at(&self, contract: &OptionContract, now: DateTime<Utc>) -> OptionQuote {
+        self.quote_at_spot(contract, self.config.spot, now)
+    }
+
+    /// [`FixtureSource::quote_at`] with the index at `spot` — the one pricing
+    /// path for the live quotes (at the configured spot) and the historical
+    /// ones (at [`FixtureSource::history_spot`]).
+    #[must_use]
+    pub fn quote_at_spot(
+        &self,
+        contract: &OptionContract,
+        spot: f64,
+        now: DateTime<Utc>,
+    ) -> OptionQuote {
         let t = year_fraction_to_expiry(&ACT_365, now, contract);
         let strike = decimal_to_f64(contract.strike);
-        let forward = self.config.forward(t);
+        let forward = self.config.forward_from(spot, t);
         let discount = bsm::discount_factor(self.config.rate, t);
         let (value, iv) = if t <= 0.0 {
-            (
-                bsm::intrinsic(contract.right, self.config.spot, strike),
-                None,
-            )
+            (bsm::intrinsic(contract.right, spot, strike), None)
         } else {
-            let iv = self.config.iv(contract, now);
+            let iv = self.config.iv_from(contract, spot, now);
             (
                 bsm::price(contract.right, forward, strike, discount, iv, t),
                 Some(iv),
@@ -240,7 +299,7 @@ impl FixtureSource {
             greeks_hint: iv.map(|iv| {
                 let g = bsm::analytic(&bsm::BsmInputs {
                     right: contract.right,
-                    spot: self.config.spot,
+                    spot,
                     strike,
                     rate: self.config.rate,
                     carry: self.config.carry,
@@ -336,7 +395,14 @@ impl FixtureSource {
     /// money as expiry approaches. Ascending, no duplicates.
     #[must_use]
     pub fn chain_strikes(&self, dte: i64) -> Vec<Decimal> {
-        let spot = self.config.spot;
+        Self::chain_strikes_around(self.config.spot, dte)
+    }
+
+    /// [`FixtureSource::chain_strikes`] around an index level of `spot` — the
+    /// historical chain lists its strikes around the historical spot, as the
+    /// real chain did on that day.
+    #[must_use]
+    pub fn chain_strikes_around(spot: f64, dte: i64) -> Vec<Decimal> {
         let mut strikes = BTreeSet::new();
         let mut grid = |step: f64, lo: f64, hi: f64| {
             if !(step > 0.0 && lo.is_finite() && hi.is_finite()) {
@@ -359,9 +425,8 @@ impl FixtureSource {
         strikes.into_iter().map(Decimal::from).collect()
     }
 
-    /// The listed entry for `(expiry, root)` as of the clock's market date.
-    fn listed(&self, expiry: &ChainExpiry) -> Option<(ChainExpiry, i64)> {
-        let today = market_date(&self.calendar, self.clock.now());
+    /// The listed entry for `(expiry, root)` as of market date `today`.
+    fn listed(&self, expiry: &ChainExpiry, today: NaiveDate) -> Option<(ChainExpiry, i64)> {
         self.listed_expirations(today)
             .into_iter()
             .find(|e| e.expiry == expiry.expiry && e.root == expiry.root)
@@ -435,15 +500,30 @@ impl OptionQuoteSource for FixtureSource {
         expiry: &ChainExpiry,
         _window: Option<(Decimal, Decimal)>,
     ) -> Result<Vec<OptionQuote>> {
-        let Some((listed, dte)) = self.listed(expiry) else {
+        let now = self.clock.now();
+        self.chain_quotes(underlying, expiry, self.config.spot, now)
+    }
+}
+
+impl FixtureSource {
+    /// Every strike of one listed expiry, both rights, priced at `spot` and
+    /// `now` — the live chain and the historical one are this one function.
+    fn chain_quotes(
+        &self,
+        underlying: &str,
+        expiry: &ChainExpiry,
+        spot: f64,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<OptionQuote>> {
+        let today = market_date(&self.calendar, now);
+        let Some((listed, dte)) = self.listed(expiry, today) else {
             return Err(MarketDataError::NoData {
                 provider: provider::FIXTURE,
                 detail: format!("{underlying} {} {}", expiry.root, expiry.expiry),
             });
         };
-        let now = self.clock.now();
         let mut quotes = Vec::new();
-        for strike in self.chain_strikes(dte) {
+        for strike in Self::chain_strikes_around(spot, dte) {
             for right in [Right::Call, Right::Put] {
                 let contract = OptionContract {
                     underlying: underlying.to_string(),
@@ -454,10 +534,125 @@ impl OptionQuoteSource for FixtureSource {
                     right,
                     multiplier: 100,
                 };
-                quotes.push(self.quote_at(&contract, now));
+                quotes.push(self.quote_at_spot(&contract, spot, now));
             }
         }
         Ok(quotes)
+    }
+
+    /// The synthetic index level at `at`, rounded to cents (see
+    /// [`FixtureSource::with_history_anchor`]): the configured spot exactly
+    /// at the anchor, or always when there is no anchor.
+    #[must_use]
+    pub fn history_spot(&self, at: DateTime<Utc>) -> f64 {
+        let base = self.config.spot;
+        let Some(anchor) = self.history_anchor else {
+            return round_to_cent(base);
+        };
+        // Milliseconds rather than whole seconds so two instants a fraction
+        // apart are not the same level; exact at the anchor (d = 0).
+        #[allow(clippy::cast_precision_loss)]
+        let days = (at - anchor).num_milliseconds() as f64 / 86_400_000.0;
+        round_to_cent(base * (1.0 + 0.010 * (1.7 * days).sin() + 0.004 * (7.3 * days).sin()))
+    }
+
+    /// Refuse an instant before the history starts, naming where it does.
+    fn check_history(&self, at: DateTime<Utc>) -> Result<()> {
+        match HistorySource::earliest(self) {
+            Some(earliest) if at < earliest => {
+                let first = earliest.with_timezone(&self.calendar.tz);
+                Err(MarketDataError::NoHistory {
+                    provider: provider::FIXTURE,
+                    detail: format!(
+                        "the synthetic history starts on {} at {} New York time",
+                        first.format("%Y-%m-%d"),
+                        first.format("%H:%M")
+                    ),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+/// How far back the fixture's synthetic history reaches from its anchor: a
+/// year and a day, so a whole year of the demo book's past is reachable.
+pub const HISTORY_DAYS: i64 = 366;
+
+#[async_trait]
+impl HistorySource for FixtureSource {
+    fn name(&self) -> &'static str {
+        provider::FIXTURE
+    }
+
+    fn health(&self) -> Health {
+        Health::Degraded(FIXTURE_REASON.to_string())
+    }
+
+    fn earliest(&self) -> Option<DateTime<Utc>> {
+        self.history_anchor
+            .map(|anchor| anchor - Duration::days(HISTORY_DAYS))
+    }
+
+    /// `change` is measured from the close of the trading day before `at`'s
+    /// market date — the day's change a feed would have shown at `at`.
+    async fn spot_at(&self, underlying: &str, at: DateTime<Utc>) -> Result<UnderlyingQuote> {
+        self.check_history(at)?;
+        let spot = self.history_spot(at);
+        let previous =
+            wingspan_core::calendar::previous_trading_day(market_date(&self.calendar, at));
+        let prior_close =
+            self.history_spot(wingspan_core::calendar::close_instant(previous).with_timezone(&Utc));
+        Ok(UnderlyingQuote {
+            symbol: underlying.to_string(),
+            last: f64_to_decimal(spot).unwrap_or_default(),
+            change: f64_to_decimal(round_to_cent(spot - prior_close)),
+            as_of: at,
+        })
+    }
+
+    async fn quotes_at(
+        &self,
+        contracts: &[OptionContract],
+        at: DateTime<Utc>,
+    ) -> Result<Vec<OptionQuote>> {
+        self.check_history(at)?;
+        let spot = self.history_spot(at);
+        Ok(contracts
+            .iter()
+            .map(|c| self.quote_at_spot(c, spot, at))
+            .collect())
+    }
+
+    async fn expirations_at(
+        &self,
+        _underlying: &str,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<ChainExpiry>> {
+        self.check_history(at)?;
+        Ok(self.listed_expirations(market_date(&self.calendar, at)))
+    }
+
+    async fn chain_at(
+        &self,
+        underlying: &str,
+        expiry: &ChainExpiry,
+        _window: Option<(Decimal, Decimal)>,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<OptionQuote>> {
+        self.check_history(at)?;
+        self.chain_quotes(underlying, expiry, self.history_spot(at), at)
+    }
+
+    /// The synthetic level at `date`'s closing instant (13:00 New York on an
+    /// early-close day); `None` for a day the market did not trade.
+    async fn close_on(&self, _underlying: &str, date: NaiveDate) -> Result<Option<f64>> {
+        if !wingspan_core::calendar::is_trading_day(date) {
+            return Ok(None);
+        }
+        let close = wingspan_core::calendar::close_instant(date).with_timezone(&Utc);
+        self.check_history(close)?;
+        Ok(Some(self.history_spot(close)))
     }
 }
 
@@ -799,6 +994,230 @@ mod tests {
             let err = src.chain("SPX", &expiry, None).await.unwrap_err();
             assert!(matches!(err, MarketDataError::NoData { .. }), "{err}");
         }
+    }
+
+    fn ny(y: i32, m: u32, d: u32, h: u32, mi: u32) -> DateTime<Utc> {
+        chrono_tz::America::New_York
+            .with_ymd_and_hms(y, m, d, h, mi, 0)
+            .unwrap()
+            .with_timezone(&Utc)
+    }
+
+    /// The demo present, 2026-08-31 12:00 New York, as the history anchor.
+    fn anchored() -> FixtureSource {
+        demo_source().with_history_anchor(ny(2026, 8, 31, 12, 0))
+    }
+
+    /// The refactor that gave the pricing path a spot argument must not move
+    /// a single live number: the goldens and the contract dump depend on it.
+    #[test]
+    fn the_live_quote_is_the_spot_aware_quote_at_the_configured_spot() {
+        let src = demo_source();
+        for c in demo_contracts() {
+            for at in [now(), ny(2026, 9, 18, 9, 30), ny(2026, 12, 1, 15, 0)] {
+                assert_eq!(src.quote_at(&c, at), src.quote_at_spot(&c, 7750.0, at));
+            }
+        }
+        let config = FixtureConfig::default();
+        let c = contract(dec!(7325), Right::Put, (2027, 2, 19));
+        assert_eq!(
+            config.iv(&c, now()).to_bits(),
+            config.iv_from(&c, config.spot, now()).to_bits()
+        );
+        assert_eq!(
+            src.chain_strikes(18),
+            FixtureSource::chain_strikes_around(7750.0, 18)
+        );
+    }
+
+    #[test]
+    fn the_history_meets_the_live_spot_at_the_anchor_and_wanders_either_side() {
+        let src = anchored();
+        let anchor = ny(2026, 8, 31, 12, 0);
+        assert_eq!(src.history_anchor(), Some(anchor));
+        assert_eq!(
+            src.history_spot(anchor),
+            7750.0,
+            "exactly live at the anchor"
+        );
+        let mut levels = BTreeSet::new();
+        for days in -30..=0 {
+            for hour in [10, 12, 15] {
+                let at = ny(2026, 8, 31, hour, 0) + Duration::days(days);
+                let level = src.history_spot(at);
+                assert!(
+                    (7750.0 * 0.985..=7750.0 * 1.015).contains(&level),
+                    "{at}: {level}"
+                );
+                assert_eq!(level, round_to_cent(level), "cents");
+                levels.insert((level * 100.0) as i64);
+            }
+        }
+        assert!(
+            levels.len() > 80,
+            "a wander, not a constant: {}",
+            levels.len()
+        );
+        // An hour and a day both visibly move it.
+        assert_ne!(
+            src.history_spot(anchor),
+            src.history_spot(anchor - Duration::hours(1))
+        );
+        assert_ne!(
+            src.history_spot(anchor),
+            src.history_spot(anchor - Duration::days(1))
+        );
+        // Deterministic.
+        let at = ny(2026, 8, 24, 11, 15);
+        assert_eq!(src.history_spot(at), anchored().history_spot(at));
+        // With no anchor the history is the constant base spot.
+        assert_eq!(demo_source().history_spot(at), 7750.0);
+        assert_eq!(HistorySource::earliest(&demo_source()), None);
+    }
+
+    #[tokio::test]
+    async fn spot_at_is_stamped_at_its_instant_with_the_change_since_the_prior_close() {
+        let src = anchored();
+        // Monday 2026-08-24 11:15 New York: the prior close is Friday's.
+        let at = ny(2026, 8, 24, 11, 15);
+        let quote = src.spot_at("SPX", at).await.unwrap();
+        assert_eq!(quote.symbol, "SPX");
+        assert_eq!(quote.as_of, at);
+        assert_eq!(quote.last, f64_to_decimal(src.history_spot(at)).unwrap());
+        let friday_close = src.history_spot(ny(2026, 8, 21, 16, 0));
+        assert_eq!(
+            quote.change,
+            f64_to_decimal(round_to_cent(src.history_spot(at) - friday_close))
+        );
+        // At the anchor the level is the live one.
+        let live = src.spot("SPX").await.unwrap();
+        let travelled = src.spot_at("SPX", ny(2026, 8, 31, 12, 0)).await.unwrap();
+        assert_eq!(travelled.last, live.last);
+    }
+
+    #[tokio::test]
+    async fn historical_quotes_are_the_live_surface_at_the_historical_spot_and_instant() {
+        let src = anchored();
+        let book = demo_contracts();
+        let at = ny(2026, 8, 24, 11, 15);
+        let quotes = src.quotes_at(&book, at).await.unwrap();
+        assert_eq!(quotes.len(), book.len());
+        let spot = src.history_spot(at);
+        for (c, q) in book.iter().zip(&quotes) {
+            assert_eq!(*q, src.quote_at_spot(c, spot, at));
+            assert_eq!(q.as_of, at);
+        }
+        // Different from live, and identical to live at the anchor.
+        assert_ne!(quotes, src.quotes(&book).await.unwrap());
+        assert_eq!(
+            src.quotes_at(&book, ny(2026, 8, 31, 12, 0)).await.unwrap(),
+            src.quotes(&book).await.unwrap(),
+            "travelling to the present is Live"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_historical_chain_is_listed_and_struck_as_of_its_day() {
+        let src = anchored();
+        let at = ny(2026, 8, 24, 11, 15);
+        let listed = src.expirations_at("SPX", at).await.unwrap();
+        assert_eq!(listed, src.listed_expirations(day(2026, 8, 24)));
+        assert!(
+            listed.iter().any(|e| e.expiry == day(2026, 8, 24)),
+            "0 DTE that day"
+        );
+        assert!(listed.iter().all(|e| e.expiry >= day(2026, 8, 24)));
+
+        let oct = listed
+            .iter()
+            .find(|e| e.expiry == day(2026, 10, 16) && e.root == "SPX")
+            .unwrap()
+            .clone();
+        let chain = src.chain_at("SPX", &oct, None, at).await.unwrap();
+        let spot = src.history_spot(at);
+        let strikes = FixtureSource::chain_strikes_around(spot, oct.dte(day(2026, 8, 24)));
+        assert_eq!(chain.len(), 2 * strikes.len());
+        assert!(chain
+            .iter()
+            .all(|q| q.as_of == at && oct.contains(&q.contract)));
+        let held = chain
+            .iter()
+            .find(|q| q.contract.strike == dec!(7500) && q.contract.right == Right::Put)
+            .unwrap();
+        assert_eq!(*held, src.quote_at_spot(&held.contract, spot, at));
+        // An expiry that was not listed yet (or any more) has no chain.
+        let gone = ChainExpiry {
+            expiry: day(2026, 8, 21),
+            root: "SPXW".into(),
+            settlement: Settlement::Pm,
+            kind: ExpiryKind::Weekly,
+        };
+        assert!(matches!(
+            src.chain_at("SPX", &gone, None, at).await,
+            Err(MarketDataError::NoData { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn closes_are_the_history_at_each_sessions_closing_instant() {
+        let src = anchored();
+        assert_eq!(
+            src.close_on("SPX", day(2026, 8, 21)).await.unwrap(),
+            Some(src.history_spot(ny(2026, 8, 21, 16, 0)))
+        );
+        // An early close settles at 13:00.
+        assert_eq!(
+            src.close_on("SPX", day(2025, 11, 28)).await.unwrap(),
+            Some(src.history_spot(ny(2025, 11, 28, 13, 0)))
+        );
+        // No session, no close: a Saturday and Labor Day.
+        assert_eq!(src.close_on("SPX", day(2026, 8, 22)).await.unwrap(), None);
+        assert_eq!(src.close_on("SPX", day(2025, 9, 1)).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn before_the_first_date_there_is_no_history_and_it_says_where_it_starts() {
+        let src = anchored();
+        let earliest = HistorySource::earliest(&src).unwrap();
+        assert_eq!(
+            earliest,
+            ny(2026, 8, 31, 12, 0) - Duration::days(HISTORY_DAYS)
+        );
+        assert_eq!(earliest, ny(2025, 8, 30, 12, 0));
+        let before = earliest - Duration::minutes(1);
+        let err = src.spot_at("SPX", before).await.unwrap_err();
+        assert!(err.is_no_history());
+        assert_eq!(err.provider(), provider::FIXTURE);
+        assert_eq!(
+            err.to_string(),
+            "fixture: no historical data: the synthetic history starts on 2025-08-30 \
+             at 12:00 New York time"
+        );
+        assert!(src
+            .quotes_at(&demo_contracts(), before)
+            .await
+            .unwrap_err()
+            .is_no_history());
+        assert!(src
+            .expirations_at("SPX", before)
+            .await
+            .unwrap_err()
+            .is_no_history());
+        let oct = src.listed_expirations(day(2025, 8, 29))[0].clone();
+        assert!(src
+            .chain_at("SPX", &oct, None, before)
+            .await
+            .unwrap_err()
+            .is_no_history());
+        assert!(src
+            .close_on("SPX", day(2025, 8, 29))
+            .await
+            .unwrap_err()
+            .is_no_history());
+        // The first instant itself is served.
+        assert!(src.spot_at("SPX", earliest).await.is_ok());
+        assert!(matches!(HistorySource::health(&src), Health::Degraded(_)));
+        assert_eq!(HistorySource::name(&src), provider::FIXTURE);
     }
 
     #[tokio::test]
