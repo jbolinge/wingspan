@@ -223,6 +223,17 @@ Assembly, in order:
    trade. The money does not move: the banked settlement becomes a recorded
    close at the same price (`docs/IPC.md` §commit_model).
 
+   **A trade whose every leg has expired is closed** (since 0.7.0, live and
+   as of any instant): when it holds no open leg and at least one expired
+   one, its status is Closed, `closed_on` is the latest of those expiries
+   (and of any applied row close) and DIT is measured to it — so a position
+   whose last contract expired Jan 3 is no longer under Open positions on
+   Jan 4. Nothing is written; its expired legs settle exactly as above
+   (listed under Closed with their settlement). A trade that still holds an
+   unexpired leg stays open with its expired legs banked, which is where
+   Close + Commit records their settlement. `ClosedTradeHasOpenLegs` is not
+   raised for such a trade (it has no open leg).
+
    **A leg that settled earlier today** (an SPX AM monthly after 09:30 ET on
    its expiry day, an SPXW/XSP leg after the close) is still an open leg, but
    its payoff is a fact: it is valued by **the same settlement ladder** (a
@@ -240,6 +251,50 @@ Assembly, in order:
    across all trades → per-contract `Match | QtyMismatch | Unassigned |
    Missing`. Per-trade attribution knowingly differs from broker/tax lots, and
    the UI says so.
+
+### Time travel (since 0.7.0)
+
+The app can look at a past instant **T** as if it were the present
+(`docs/IPC.md` §Time travel, `docs/ARCHITECTURE.md` §Time travel). "Today"
+is then the New York date of T, and the book is **assembled as of T**
+(`legs::assemble_as_of`, `LoadOptions.as_of`):
+
+- **Ids first, cut-off second.** Rows are grouped and trade ids minted over
+  *all* rows, whatever T is, so an id (and its `-2` suffix) is the same at
+  every instant — the SPA keys selection on it. Then each group's rows are
+  cut off at T.
+- **An open is visible** iff it is dated before T's date, or on T's date
+  with no `Key` instant (field 2), or with one at or before T on the
+  `[trades] timezone` clock. A row whose open is not visible is dropped
+  whole — no leg, no cash, no fee; a trade with no visible row does not
+  exist at T (no trade, no warnings). Placed Feb 6, viewed Feb 5: not there.
+- **A close is applied** iff it is dated before T's date, or on T's date
+  with a close instant (`Key` field 4, `docs/DATA-FORMATS.md`) at or before
+  T. **A date-only close on T's date is not applied until the next day**:
+  a leg is shown on every day it was held for any part of. A close not yet
+  applied reads as if the row had no `Closed`/`Close Price` (the leg is
+  open). The row's fees are kept whole — a documented approximation: a
+  closing fee already in the cell is counted from the open.
+- Status and `closed_on` are recomputed from what is visible (closed only
+  when every visible row's close is applied); then the fully-expired-trade
+  rule above closes a trade whose remaining legs all expired before T.
+- **No future settlement.** The close ledger never serves an entry seen
+  after T, and an old entry with no `seen` only for a date before T's date.
+  The closes an as-of book needs for its expired legs (and for legs expiring
+  on T's date) are asked of the history provider (`close_on`) when the
+  ledger has no final print for them, held in memory and never written.
+- **The grid.** Every instant the app can look at is a grid instant of a
+  New York regular session: 15 minutes counted from the 09:30 open, the
+  close included (16:00, 13:00 on an early close), on NYSE trading days only
+  (`wingspan_core::calendar` — the rule-based holidays of
+  `web/src/lib/tradingDays.ts`, tested with the same vectors). `anchor(t)`
+  is the latest grid instant at or before t (outside a session: the
+  previous session's close). `±15m`/`±1h` cross a session edge once — past
+  the close lands on the close, from the close on the next session's open,
+  and backwards alike; `±1d` keeps the New York time of day on the
+  previous/next trading day, clamped into its session. All of it is computed
+  in New York wall-clock time, so DST weeks need nothing special
+  (`wingspan_core::timeline`).
 
 ## Pricing and the risk engine (`wingspan-pricing`)
 

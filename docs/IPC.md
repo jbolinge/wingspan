@@ -49,11 +49,19 @@ No request body.
   "degraded": ["Schwab: token file missing", "yfinance quotes are ~15 min delayed"],
   "spot": { "symbol": "SPX", "last": 6501.25, "change": -12.5, "as_of": "..." },
   "quote_count": 14,
-  "market_open": true
+  "market_open": true,
+  "historical": false                 // additive since 0.7.0
 }
 ```
 `quote_count` counts every quote in the snapshot: the book's contracts and
 any the Model tab registered with `set_model_contracts`.
+
+`historical` (additive since 0.7.0) is `true` while the app is looking at a
+past instant (`set_time_travel`): the snapshot is the history provider's
+market at that instant, `as_of` **is** that instant, and its age against the
+wall clock means nothing — the SPA's provider pill reads `HISTORY · <source>`
+and never STALE/DELAYED/OFFLINE on that account. An older server sends no
+field; read it as `false`.
 
 ### `trades`
 No request body. Open trades + portfolio stats.
@@ -198,6 +206,15 @@ records the settlement (`commit_model`, expired contracts). `settlement` is
 an estimate when the row carries an `expired_leg_unknown_settlement` warning
 for the contract. A contract expiring *today* is still in `legs`, never
 here. Empty for most trades.
+
+**A trade whose every leg has expired is closed** (since 0.7.0, live too): when
+nothing is left in `legs` and `expired_legs` is not empty, the trade is
+listed by `trades_closed`, not `trades`, with `status: "closed"`,
+`closed_on` = the latest of those expiries (and of any applied row close),
+and DIT measured to it. Nothing is written anywhere; its expired legs keep
+their settlements exactly as above. A trade that still holds a live leg stays
+open with its expired legs banked here, so Close + Commit can still record
+their settlement.
 
 #### Greeks (units published as tooltips)
 `{ "delta": -1.2, "gamma": 0.003, "theta": 55.0, "vega": -320.0 }`
@@ -1438,6 +1455,105 @@ deletes. Nothing outside `<state_dir>` is touched.
 On success the SPA refreshes the account list and invalidates what depends
 on the book, as after Clear.
 
+## Time travel
+
+Additive since 0.7.0. The app can look at a past instant as if it were the
+present — like OptionNet Explorer's date picker: the book is re-assembled as
+of that instant, every quote, mark, greek, settlement and chain comes from a
+**history provider** at that instant, and `trades`, `trades_closed`,
+`portfolio`, `risk_graph`, `what_if`, the chain and `commit_model` all treat
+it as "now". Nothing about it is persisted: a restart, a settings save or
+entering/leaving the demo always comes back Live.
+
+A history provider is a market-data source that can serve option prices for
+a past instant (`HistorySource` in `wingspan-marketdata`). Today the only one
+is the synthetic fixture of the demo wiring (`--demo`, "Load demo book",
+tests). With none configured the feature is **unavailable**: `time_travel`
+says so (`available: false` and a `reason` sentence), every move is refused
+with 422 `history-unavailable`, and the app is live-only exactly as before.
+
+Every instant the app can look at is a **grid instant** of a New York regular
+session: 15-minute steps counted from the 09:30 open, the close (16:00, or
+13:00 on an early-close day) included. See `docs/DOMAIN.md`, "Time travel".
+
+### `time_travel`
+No request body. Never fails.
+```jsonc
+{
+  "available": true,             // a history provider is configured
+  "reason": null,                // one sentence when available is false:
+                                 // "Past dates need a market-data provider with historical
+                                 //  option prices; none is configured."
+  "provider": "fixture",         // the history provider's name(s), ", "-joined; null when none
+  "live": true,
+  "at": "2026-08-31T16:00:00Z",  // the app's now: the selected instant, or the present when live
+  "present": "2026-08-31T16:00:00Z", // the real present (never moves while travelling)
+  "date": "2026-08-31",          // New York date of `at`
+  "earliest": "2025-08-30",      // first New York date the provider can serve; null = unknown/none
+  "session": { "open": "2026-08-31T13:30:00Z", "close": "2026-08-31T20:00:00Z" }, // null on a non-trading day
+  "steps": {                     // where each button would land; null = that button is disabled
+    "minus_1d": "2026-08-28T16:00:00Z", "minus_1h": "2026-08-31T15:00:00Z",
+    "minus_15m": "2026-08-31T15:45:00Z",
+    "plus_15m": null, "plus_1h": null, "plus_1d": null
+  },
+  "timezone": "America/New_York"
+}
+```
+`steps`: Live, every `plus_*` is `null` (there is no future to step to) and
+each `minus_*` is the step from the present snapped to the grid (at 10:07,
+`minus_15m` is 09:45). Travelling, every step is from `at`; a `plus_*` past
+the present and a `minus_*` before `earliest` are `null`. All six are `null`
+when `available` is false. The SPA disables exactly the buttons whose target
+is `null`, so it never offers a move the server would refuse.
+
+### `set_time_travel`
+`{ "request": <one of the shapes below> }` → the `time_travel` answer after
+the move. Exactly one of `live`, `at`, `step`, `date` (else 400
+`bad-request`):
+
+| request | target |
+|---|---|
+| `{ "live": true }` | back to the present. Already Live is a no-op that succeeds. Never fails for want of a network. |
+| `{ "at": "<RFC 3339 instant>" }` | that instant snapped back to the grid (the latest grid instant at or before it; outside a session, the previous session's close) |
+| `{ "step": "-1d" \| "-1h" \| "-15m" \| "+15m" \| "+1h" \| "+1d" }` | relative to the app's current time. Minutes cross a session edge once: past today's close lands on the close, from the close on the next session's open (and backwards alike). `±1d` keeps the New York time of day on the previous/next trading day, clamped into its session. `+…` while Live is 422 `out-of-range`. |
+| `{ "date": "YYYY-MM-DD", "time": "HH:MM" }` | that New York date (`time`, optional, is New York wall-clock). Without `time`: travelling keeps the current time of day; from Live it is the present's time of day when the market is open now, else that date's close. Clamped into the session and floored to the grid; today at a time still to come becomes the latest grid instant of the present. |
+
+Refusals — every one leaves the app exactly where it was (clock, book,
+snapshot):
+
+| status | slug | when |
+|---|---|---|
+| 400 | `bad-request` | not exactly one of the four fields; `time` without `date`; `live: false`; an unparseable `at`, `step`, `date` or `time` |
+| 422 | `history-unavailable` | no history provider is configured (`detail` is the `reason` sentence) |
+| 422 | `out-of-range` | a target after the present (a `date` after today, a `+` step at Live); a `date` that is not a NYSE trading day ("the market was closed on …") |
+| 422 | `no-history` | the target is before the provider's `earliest`, or the provider could not serve the market at that instant; `detail` names the instant in New York time and carries every provider's sentence |
+
+**How a move happens** (both transports): the server fetches the historical
+snapshot for the target **first**, publishing nothing; only if that worked
+does it pin the app's clock, switch the market service to the history
+provider and publish the book as of the instant, then emit `trades_changed
+{ "reason": "reload" }` (and `snapshot` with `historical: true`). The trade
+source is never re-read for a time change — the book is re-assembled from the
+text last loaded — and no network or file is touched. While travelling:
+
+- the book is the **as-of book** (`docs/DOMAIN.md`): a trade opened after the
+  instant does not exist; a close after it is not applied yet; `trades.as_of`,
+  DTE and DIT are measured from the instant;
+- the market data does not refresh on its timer (the past does not change),
+  but a book or model change at the instant is quoted at the instant;
+- the close ledger and the snapshot cache on disk are never written, the
+  valuation date never rolls, and no settlement is read from a close seen
+  after the instant;
+- `commit_model` dates its rows at the instant (Opened/Closed and the `Key`
+  instants) and is refused with 422 `invalid-commit` when the account
+  already holds activity after it — "this account has activity after
+  `<YYYY-MM-DD HH:MM>` New York time (latest: …); go to that time or later,
+  or to Live, to commit".
+
+The SPA's time bar (`TimeTravelBar.tsx`) reads `time_travel` every 30 s and
+on `trades_changed`/`app_ready`; a successful `set_time_travel` writes its
+answer into the cache and invalidates every other query.
+
 ## Settings & diagnostics
 
 *(Desktop-only — none of these have a `wingspan-devserver` route.)*
@@ -1590,13 +1706,15 @@ understand the error. The slugs, beyond the per-command notes above:
 | 404 | `not-found` | no such trade id (in `commit_model`: no such trade in the account file); an `option_chain` `(expiry, root)` the provider does not list; an account id `accounts` does not list (`select_account`, `update_account`, `delete_account`) |
 | 422 | `account-read-only` | `commit_model` (dry run included) when the active source is not a registered model account — a live sheet, an imported or configured CSV, the demo book, nothing; `update_account` or `delete_account` on a `live` or `import` account; `delete_account` on a model account whose file `[trades] csv_path` names |
 | 422 | `invalid-account-name` | `create_account`/`update_account`: a name that is empty, too long, holds a control character, makes no slug, or is already taken; a `<slug>.csv` already in the accounts folder |
-| 422 | `invalid-commit` | `commit_model`: nothing to commit, a multiplier other than 100, two prices for one contract, a closed trade in `trade_ids`, an unusable `new_trade_name` or one whose trade id already exists, quantity left to open with no trade to open it in ("name the new trade"), or an expired contract with quantity left to open (it may only close) |
+| 422 | `invalid-commit` | `commit_model`: while travelling, an account that already holds activity after the selected instant (since 0.7.0); nothing to commit, a multiplier other than 100, two prices for one contract, a closed trade in `trade_ids`, an unusable `new_trade_name` or one whose trade id already exists, quantity left to open with no trade to open it in ("name the new trade"), or an expired contract with quantity left to open (it may only close) |
 | 422 | `commit-unpriced` | `commit_model`: a leg with no `price` whose contract the snapshot does not quote with a mark, or an expired one with no settlement value known — `detail` names every such contract |
 | 422 | `sheet-not-shared` | the fetch was redirected to `accounts.google.com`, or answered 401/403 — the sheet is not shared with anyone-with-the-link |
 | 422 | `sheet-tab-not-found` | the fetch answered 200 with gviz's own error payload — no tab of that name in that spreadsheet |
 | 422 | `sheet-unreachable` | a network error, a timeout, a 5xx, or a response past the size limit; the previous book stays on screen |
 | 422 | `invalid-trade-source` | a URL or path Wingspan will not use (bad shape, a host that is not `docs.google.com`, a CSV path that did not come from the picker), a spreadsheet id `docs.google.com` answers `404` for, a CSV it cannot parse, or a required column the header does not carry |
-| 422 | `out-of-range` | `risk_graph` with `points` > 2001 or more than 32 `dates`; `what_if` with a `date` before the valuation date; `risk_graph`/`what_if` with a date more than 20000 days from today (a graph nothing could draw, and an offset chrono would overflow on) — a past `expiry:<date>` is not refused but dropped, with `stale_graph_date`; more than 64 `model_legs` or model contracts, a modeled `qty` of 0 or past ±999, a modeled strike ≤ 0 or > 100000, a modeled expiry before the valuation date or more than 20000 days out; a `commit_model` `price` below 0, above 100000 or with more than 4 decimals, more than 64 `trade_ids`, or a result past the 8 MiB Legs-file limit; an account fee below 0, above 100 or with more than 2 decimals; a 65th model account |
+| 422 | `out-of-range` | `risk_graph` with `points` > 2001 or more than 32 `dates`; `what_if` with a `date` before the valuation date; `risk_graph`/`what_if` with a date more than 20000 days from today (a graph nothing could draw, and an offset chrono would overflow on) — a past `expiry:<date>` is not refused but dropped, with `stale_graph_date`; more than 64 `model_legs` or model contracts, a modeled `qty` of 0 or past ±999, a modeled strike ≤ 0 or > 100000, a modeled expiry before the valuation date or more than 20000 days out; a `commit_model` `price` below 0, above 100000 or with more than 4 decimals, more than 64 `trade_ids`, or a result past the 8 MiB Legs-file limit; an account fee below 0, above 100 or with more than 2 decimals; a 65th model account; a `set_time_travel` target after the present or on a day the market was closed |
+| 422 | `history-unavailable` | `set_time_travel` with no history provider configured (since 0.7.0) |
+| 422 | `no-history` | `set_time_travel` to an instant the history provider cannot serve: before its `earliest`, or its fetch failed (since 0.7.0) |
 | 422 | `unprocessable` | a file the native chooser returned that this computer has no path for, or more than one file; a `reveal_folder` path outside its allow-list |
 | 422 | `settings` | a settings patch that fails validation; a picked file outside what a picker allows, with no path on this computer, or more than one file |
 | 500 | `internal` | a command's own task panicked, or a filesystem operation Wingspan cannot recover from; an `accounts.json` that cannot be read (or, for `delete_account`, an account file that cannot be removed); a `commit_model` whose new content would not read back as intended (nothing is written) |
@@ -1629,9 +1747,9 @@ Tauri events, not a stream — the SPA calls `listen()` for each.
 
 | event | payload | when |
 |---|---|---|
-| `snapshot` | the `market_snapshot` body | every successful refresh |
+| `snapshot` | the `market_snapshot` body | every successful refresh, and every `set_time_travel` move (`historical` says which side of it) |
 | `provider` | `{ "spot_source": ..., "option_source": ..., "degraded": [...] }` | only when the *source* or degradation reasons change (so the status pill does not flicker) |
-| `trades_changed` | `{ "reason": "fetch" \| "reload" }` | `"fetch"`: a background refetch (boot's background refetch, or `[trades] poll_secs`) found a **changed digest**; `"reload"`: `reload` ran, the source changed (`select_account` and `create_account` included, and `delete_account` of the active account), or `commit_model` wrote the account file |
+| `trades_changed` | `{ "reason": "fetch" \| "reload" }` | `"fetch"`: a background refetch (boot's background refetch, or `[trades] poll_secs`) found a **changed digest**; `"reload"`: `reload` ran, the source changed (`select_account` and `create_account` included, and `delete_account` of the active account), `commit_model` wrote the account file, or `set_time_travel` moved the app's clock (the book is now as of another instant) |
 | `heartbeat` | `{}` | every 15 s while the application is running; 45 s of silence puts the status dot out |
 | `app_ready` | none | boot, or a rebuild (a settings write, entering/leaving the demo), finished successfully |
 | `app_error` | `{ "detail": "..." }` | boot, or a rebuild, failed |
@@ -1678,6 +1796,8 @@ pickers, shell) have none.
 | `create_account` | `POST /api/v1/accounts` |
 | `update_account` | `PATCH /api/v1/accounts` (the body is the command's `request`, `id` included) |
 | `select_account` | `PUT /api/v1/accounts/active` |
+| `time_travel` | `GET /api/v1/time` |
+| `set_time_travel` | `PUT /api/v1/time` (the body is the command's `request`) |
 | `delete_account` | `DELETE /api/v1/accounts/{id}` (no body; the id is the one path segment — `DELETE /api/v1/accounts/active` deletes the account whose slug is `active`) |
 | `pick_csv_file`, `open_sheet`, `load_demo`, `leave_demo`, `settings_read`, `settings_update`, `pick_python`, `pick_env_file`, `pick_token_file`, `pick_tastytrade_env_file`, `probe_python`, `diagnostics`, `reveal_folder`, `open_log_folder`, `open_config_file`, `check_for_updates`, `copy_text` | *(none — desktop-only; the browser copies with `navigator.clipboard`)* |
 

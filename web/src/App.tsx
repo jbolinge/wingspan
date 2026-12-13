@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useEventStream } from './api/events'
-import { useGraphDatePrune, useModelUniverseSync, useTrades, useWarnings } from './api/queries'
+import { useGraphDatePrune, useModelUniverseSync, useTimeTravel, useTrades, useTravelling, useWarnings } from './api/queries'
 import { ClosedTrades } from './components/ClosedTrades'
 import { DataHealth } from './components/DataHealth'
 import { PortfolioCards } from './components/PortfolioCards'
@@ -11,7 +11,7 @@ import { SplitHandle } from './components/SplitHandle'
 import { StatusBar } from './components/StatusBar'
 import { TimeTravelBar } from './components/TimeTravelBar'
 import { Card, ErrorNote, Pill, Spinner } from './components/ui'
-import { pruneIds } from './lib/aggregate'
+import { reconcileSelection } from './lib/aggregate'
 import { useMenuBridge } from './lib/menu'
 import { partitionWarnings } from './lib/warnings'
 import { applyTheme, useAppStore, type Tab } from './store/appStore'
@@ -72,13 +72,25 @@ export default function App() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [maximizedOnScreen, setGraphMaximized])
 
-  // A renamed or newly closed trade must not linger in the selection.
+  // A renamed or newly closed trade must not linger in the selection. While
+  // travelling, a trade the as-of book does not hold (not opened yet, closed
+  // by then) is parked rather than dropped, and comes back when the book
+  // holds it again: a travelled date must never cost the persisted selection
+  // (`reconcileSelection`).
   const list = trades.data?.trades
+  const travelling = useTravelling()
+  // Until the clock has answered (or failed to), "travelling" is not known
+  // yet: a reload in the past must not read the as-of list as a Live one.
+  const clockKnown = !useTimeTravel().isPending
+  const parked = useRef<string[]>([])
   useEffect(() => {
-    if (!list) return
-    const pruned = pruneIds(list, selected)
-    if (pruned.length !== selected.length) setSelected(pruned)
-  }, [list, selected, setSelected])
+    if (!list || !clockKnown) return
+    const next = reconcileSelection(list, selected, parked.current, travelling)
+    parked.current = next.parked
+    if (next.selected.length !== selected.length || next.selected.some((id, i) => id !== selected[i])) {
+      setSelected(next.selected)
+    }
+  }, [list, selected, setSelected, travelling, clockKnown])
 
   const openTrades = list ?? []
   // The badge counts what the Data health tab will actually list: the

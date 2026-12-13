@@ -129,6 +129,40 @@ export function pruneIds(trades: Trade[], ids: readonly string[]): string[] {
   return ids.filter((id) => live.has(id))
 }
 
+/**
+ * The selection after the open book changed, time travel included.
+ *
+ * Live, a selected trade that left the book is gone for good (renamed,
+ * closed): `pruneIds`. While travelling a trade also leaves the book because
+ * the chosen instant is before it was opened (or after it closed) — that is
+ * not the trader's doing, and the selection is persisted, so dropping the id
+ * outright would lose it for good once the app is Live again. Those ids are
+ * *parked* instead: out of the selection (every request built from it names
+ * only trades the as-of book holds, so the server never 404s one), and put
+ * back as soon as the book holds them again — on any later instant, or Live.
+ *
+ * An id parked while travelling stays parked across a Live list that does
+ * not hold it yet (the list refetches after the clock moves, so the first
+ * Live render can still be the as-of list); one that never comes back costs
+ * nothing but an entry in memory. Order-stable: restored ids follow the kept
+ * ones in the order they were parked.
+ */
+export function reconcileSelection(
+  trades: Trade[],
+  selected: readonly string[],
+  parked: readonly string[],
+  travelling: boolean,
+): { selected: string[]; parked: string[] } {
+  const inBook = new Set(trades.map((t) => t.id))
+  const kept = selected.filter((id) => inBook.has(id))
+  const restored = parked.filter((id) => inBook.has(id) && !kept.includes(id))
+  const stillParked = parked.filter((id) => !inBook.has(id))
+  const newlyParked = travelling
+    ? selected.filter((id) => !inBook.has(id) && !stillParked.includes(id))
+    : []
+  return { selected: [...kept, ...restored], parked: [...stillParked, ...newlyParked] }
+}
+
 /* ---------- sorting ---------- */
 
 function sortValue(trade: Trade, key: SortKey): number | string {

@@ -111,8 +111,12 @@ format, so `7/14/2026` with no leading zeros is the common case). Side:
 anything else skips the row. Qty is unsigned and `0` skips the row; a
 signed cell that disagrees with Side warns (`sheet_value_disagrees`) and
 **Side wins**. `Key` is split on `|`: field 0 is `rsplit_once(whitespace)`
-into (name, ISO date) — names contain spaces, e.g. `Delta 1` — and field 2
-parses as `%Y-%m-%d %H:%M:%S` for the event instant. `OCC Symbol` is the
+into (name, ISO date) — names contain spaces, e.g. `Delta 1` — field 2
+parses as `%Y-%m-%d %H:%M:%S` for the event instant, and field 4 (since
+0.7.0), when present and parseable the same way, is the instant the row was
+**closed** (written by `commit_model`, below; a short or odd `Key` never
+warns). Both instants are on the `[trades] timezone` clock; only time travel
+reads them against a cut-off (`docs/DOMAIN.md` §Time travel). `OCC Symbol` is the
 compact TOS code (`SPX270219P6625`, `SPXW260821P5875`, `XSP261218P650`),
 with a fixed-width 21-character OSI string (`XSP   261218P00650000`)
 accepted as a fallback; the **root names the underlying** (`SPX`/`SPXW` →
@@ -260,6 +264,28 @@ timezone` clock (America/Chicago by default, like statement times),
 `Opened` is the **valuation date** (New York's calendar, `docs/IPC.md`
 "Valuation date") — which is harmless: the instant only orders events
 within one date.
+
+**The close instant, `Key` field 4** (since 0.7.0). When a commit closes a
+row — whole, or the closed part of a split — for a contract that has **not**
+expired, it writes the commit's instant into `Key` field 4: the `Key` is
+padded to four fields with empty ones and the instant appended,
+`Oct Strangle 2026-08-24||2026-08-24 10:12:35||2026-08-27 14:30:00`. A row
+with no `Key` gets none (it keeps date-only semantics), the still-open
+remainder of a split keeps its `Key` without field 4, and an expired close
+writes no close instant (it is dated its expiry). A hand-edited `Key` that
+already has five or more fields has field 4 replaced and the rest kept.
+The instant is what lets time travel apply a close made *during* the day it
+is looking at: a close with no instant is applied only from the next day.
+
+**Committing while looking at the past** (since 0.7.0). While time
+travelling, a commit is dated at the selected instant — `Opened`, `Closed`
+and both `Key` instants come from it — and is **refused** (422
+`invalid-commit`) when the file already holds any event after it: a row
+`Opened` or `Closed` after that date, or an open instant (field 2) or close
+instant (field 4) on that date later than that time. Writing an earlier
+event behind a later one would rewrite history the file already records;
+go to that time or later, or to Live, to commit. Live commits are never
+refused for this.
 
 **Numbers.** Prices are written as plain decimals with at least two
 decimals and no trailing zeros past them (`12.35`, `4.90`, `0.05`,

@@ -52,6 +52,15 @@ your machine except the market-data and sheet requests you configure.
   price you type), closing against the selected trades first; it is
   greyed out on the live account. A CSV you import is read in place and
   never written either.
+- **Time travel** — a calendar and step buttons (±1 day, ±1 hour, ±15
+  minutes) in the tab row pick a past trading day and time, and the whole
+  app — positions, P&L, greeks, the risk graph, the chain, Commit — treats
+  it as "now", as OptionNet Explorer's date picker does: a trade opened
+  later is not there yet, and a position whose contracts have all expired
+  is under Closed. **Live** comes back to the present. It needs a market-data
+  provider with historical option prices; none of the live providers has
+  them yet, so on a real book the control is shown disabled with a sentence
+  saying why (the demo book's synthetic prices have a history to try it on).
 - **Market data** — Schwab or tastytrade live quotes, falling back to a
   yfinance bridge, a cached snapshot or statement marks, each labelled
   honestly with a status pill and per-cell staleness.

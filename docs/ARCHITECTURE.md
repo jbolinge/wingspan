@@ -113,6 +113,61 @@ and a Settings save safe operations rather than half-applied ones: there is
 no state to leave inconsistent, because there is only ever one `Runtime` in
 force.
 
+## Time travel
+
+Since 0.7.0 the app can look at a past instant T as if it were the present
+(`docs/IPC.md` §Time travel; the domain rules are `docs/DOMAIN.md` §Time
+travel). Unlike a source change it is **not** a restart: it is switched
+**in place** inside the one `AppState`, like the daily valuation-date roll,
+under the same `source_change` then `reload_lock` locks a source change
+takes — so moves apply one at a time, and a relative step starts from where
+the previous one landed.
+
+- **Two clocks.** `AppState::build` wraps the caller's clock (the system
+  clock, or the pinned demo/`--as-of` instant — "the present") in a
+  `TravelClock`: `now()` is T while travelling, the present otherwise;
+  `wall()` is always the present. Valuation reads the travel clock (the
+  fallback chain, `MarketService`, the cache/statement/fixture rungs,
+  `AppState::now()`, valuation dates, the commit instant); the network
+  clients (Schwab, tastytrade, yfinance: tokens, budgets, cooldowns) get
+  the base clock, whose idea of now never moves. `AppState::wall_now()` is
+  the present, and bounds every move: never the future.
+- **The history capability.** A provider that can serve the past implements
+  `HistorySource` (`wingspan-marketdata/src/history.rs`: `spot_at`,
+  `quotes_at`, `expirations_at`, `chain_at`, `close_on`, `earliest`) and is
+  registered with `ProviderRegistry::history`. `history_chain_at(T)` builds
+  an ordinary `FallbackChain` of `HistoryAt` adapters at T on a fixed clock,
+  so every rule of the live ladder (dedup, calibration pairs, missing-quote
+  counts) applies unchanged — minus the live "market is closed" sentence.
+  Today only the demo's `FixtureSource` is one; with none registered the
+  feature reports itself unavailable and the app is live-only.
+- **Fetch, then commit.** A move fetches everything first — the as-of book
+  re-assembled from the source text kept in memory (never a network read,
+  never the trade source), the expiry closes the as-of book needs
+  (`close_on`, held in memory), and `MarketService::preview` of the market
+  at T, which publishes nothing. Any failure refuses the move (422
+  `no-history`) with **nothing changed**. Only then, with no `.await` in
+  between: pin the clock, `MarketService::enter_history(chain, snapshot)`,
+  publish the as-of book, emit `trades_changed {reload}`. Live is the
+  reverse (`leave_history` republishes the stashed live snapshot so the
+  screen is never empty, and wakes the refresh loop) and never fails.
+- **One atomic mode.** `MarketService` holds the history chain in one
+  `ArcSwapOption`; `ladder()` is it when set, else the live chain, and every
+  fetch goes through `ladder()`. An epoch counter bumped on every enter and
+  leave makes a fetch that straddles a switch publish, persist and cache
+  nothing.
+- **Gated while travelling:** the snapshot disk cache and the close ledger
+  are never written (`observe_snapshot` does nothing; a historical intraday
+  level is not a close); the valuation date never rolls; the refresh loop
+  does not fetch on its timer (an explicit request still quotes a new book
+  or model at T); the statement rung is left alone; the close ledger serves
+  no entry seen after T; `commit_model` refuses when the account holds
+  activity after T. The SPA prunes nothing persisted (expired model legs,
+  graph dates) and parks — rather than drops — a selected trade the as-of
+  book does not hold.
+- **Nothing persisted.** A rebuild (settings save, demo toggle) or a restart
+  always comes back Live.
+
 ## The Model tab: chain reads and model legs
 
 The option chain is a provider capability, not a snapshot field. Two
@@ -303,6 +358,7 @@ worst, never a registry entry that breaks boot.
 | vol dynamics (e.g. sticky-delta) | one impl of the `VolDynamics` trait in pricing |
 | an underlying | one row in the settlement-rules table (`contract.rs`); an index priced as a fraction of another (XSP = SPX ÷ 10) is one more row in `INDEX_PROXIES` there |
 | a graph line type | one `GraphDate` variant + SPA legend entry |
+| a history provider (past dates, e.g. ThetaData) | one impl of `HistorySource` in `wingspan-marketdata` + `ProviderRegistry::history` in `providers.rs`; the time bar enables itself |
 | a trade source (e.g. a broker API) | one impl of `TradeSource` in `wingspan-app` + one `SourceRef`/`SourceKind` variant |
 
 Manual leg entry is the seam this leaves open — `Vec<LegRow>` →
