@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Wingspan main window. Every entry must justify itself against a hostile filename rendered in the UI. No plugin permission. `reveal_folder` is the one command that takes a path from JS, and it answers only for an allow-list of three folders the app already knows. No command takes a path that decides what the app executes or where it reads a secret. The Model tab's four (`chain_expirations`, `option_chain`, `set_model_contracts`, `model_orders`) take no path and no secret and execute nothing: two read the option chain, one adds contracts to the quote universe, and `model_orders` writes the modeled legs out as thinkorswim order text. The six account commands (`accounts`, `select_account`, `create_account`, `update_account`, `delete_account`, `commit_model`) take no path: Rust derives every file from an account id or a display name inside its own accounts directory, `delete_account` removes only a registered model account's own CSV and its `.bak`, and `commit_model` refuses unless the active source is a model account Wingspan created. `copy_text` takes no path and executes nothing: it writes one string (at most 64 KiB) to the system clipboard.",
+  "description": "Wingspan main window. Every entry must justify itself against a hostile filename rendered in the UI. No plugin permission. `reveal_folder` is the one command that takes a path from JS, and it answers only for an allow-list of three folders the app already knows. No command takes a path that decides what the app executes or where it reads a secret. The Model tab's four (`chain_expirations`, `option_chain`, `set_model_contracts`, `model_orders`) take no path and no secret and execute nothing: two read the option chain, one adds contracts to the quote universe, and `model_orders` writes the modeled legs out as thinkorswim order text. The six account commands (`accounts`, `select_account`, `create_account`, `update_account`, `delete_account`, `commit_model`) take no path: Rust derives every file from an account id or a display name inside its own accounts directory, `delete_account` removes only a registered model account's own CSV and its `.bak`, and `commit_model` refuses unless the active source is a model account Wingspan created. The two time-travel commands (`time_travel`, `set_time_travel`) take no path and execute nothing: one reports the app clock, the other moves it to a past market instant (or back to Live), and the app refuses unless a history provider is configured. `copy_text` takes no path and executes nothing: it writes one string (at most 64 KiB) to the system clipboard.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen", "core:event:allow-unlisten",
@@ -14,6 +14,7 @@
     "allow-model-orders", "allow-copy-text",
     "allow-accounts", "allow-select-account", "allow-create-account",
     "allow-update-account", "allow-delete-account", "allow-commit-model",
+    "allow-time-travel", "allow-set-time-travel",
     "allow-load-demo", "allow-leave-demo", "allow-diagnostics",
     "allow-settings-read", "allow-settings-update", "allow-pick-python",
     "allow-pick-env-file", "allow-pick-token-file",

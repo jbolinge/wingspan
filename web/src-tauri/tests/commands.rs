@@ -62,6 +62,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("create_account", r#"{"request": {"name": "!!!"}}"#),
     ("update_account", r#"{"request": {"id": "nope"}}"#),
     ("delete_account", r#"{"request": {"id": "nope"}}"#),
+    ("time_travel", "{}"),
+    ("set_time_travel", r#"{"request": {"live": true}}"#),
     (
         "commit_model",
         r#"{"request": {"legs": [], "trade_ids": [], "new_trade_name": null, "dry_run": true}}"#,
@@ -1169,7 +1171,17 @@ fn load_demo_never_reads_the_saved_source() {
     let back = invoke(&window, "leave_demo", json("{}")).expect("the demo is left");
     assert_eq!(back["kind"], "csv", "the csv did not come back: {back}");
     assert_eq!(back["path"], staged.display().to_string());
-    assert_eq!(open_trade_ids(&window), staged_ids);
+    // The rebuilt app runs on the real clock, not the demo's pinned one, and a
+    // trade whose every leg has expired by the real date is closed (never
+    // written anywhere, just no longer open). So the staged book's own open
+    // trades come back minus any that the real calendar has since expired:
+    // never one that was not staged, and never nothing.
+    let back_ids = open_trade_ids(&window);
+    assert!(!back_ids.is_empty(), "the staged book came back empty");
+    assert!(
+        back_ids.iter().all(|id| staged_ids.contains(id)),
+        "{back_ids:?} is not a subset of {staged_ids:?}"
+    );
     assert_eq!(
         std::fs::read(wingspan_app::saved_source::path(&state_dir)).expect("the record file"),
         record_before,

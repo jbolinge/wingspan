@@ -48,6 +48,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/model/contracts", put(set_model_contracts))
         .route("/model/orders", post(model_orders))
         .route("/model/commit", post(commit_model))
+        .route("/time", get(time_travel).put(set_time_travel))
         .route(
             "/accounts",
             get(accounts).post(create_account).patch(update_account),
@@ -279,6 +280,21 @@ async fn delete_account_named_active(
             },
         )
         .await?,
+    ))
+}
+
+/// `GET /time` — the app clock (live or a past instant) and the step targets.
+async fn time_travel(State(state): State<Arc<AppState>>) -> Json<dto::TimeTravel> {
+    Json(wingspan_app::service::time_travel(&state))
+}
+
+/// `PUT /time` — move the app to another instant, or back to Live.
+async fn set_time_travel(
+    State(state): State<Arc<AppState>>,
+    JsonBody(request): JsonBody<dto::TimeTravelRequest>,
+) -> ApiResult<Json<dto::TimeTravel>> {
+    Ok(Json(
+        wingspan_app::service::set_time_travel(&state, request).await?,
     ))
 }
 

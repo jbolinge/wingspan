@@ -390,6 +390,27 @@ pub async fn commit_model(
     off_runtime_async(async move { service::commit_model(&rt.state, request).await }).await
 }
 
+// ------------------------------------------------------------ time travel
+
+/// The app clock: live or a selected past instant, and where each step
+/// button would land. Never fails.
+#[tauri::command]
+pub async fn time_travel(slot: State<'_, AppSlot>) -> Answer<dto::TimeTravel> {
+    let rt = slot.ready().await?;
+    off_runtime_infallible(move || service::time_travel(&rt.state)).await
+}
+
+/// Move the app to another instant (or back to Live). The switch re-assembles
+/// the book and fetches history, so it runs as an async command.
+#[tauri::command]
+pub async fn set_time_travel(
+    slot: State<'_, AppSlot>,
+    request: dto::TimeTravelRequest,
+) -> Answer<dto::TimeTravel> {
+    let rt = slot.ready().await?;
+    off_runtime_async(async move { service::set_time_travel(&rt.state, request).await }).await
+}
+
 // ------------------------------------------------------------------- shell
 
 /// The most text one `copy_text` puts on the clipboard. A full 64-leg ticket
