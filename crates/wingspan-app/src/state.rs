@@ -585,6 +585,9 @@ fn commit_problem(err: wingspan_core::commit::CommitError) -> ApiError {
             ApiError::new(ErrorKind::Unprocessable, "invalid-trade-source", detail)
         }
         CommitError::Verify(detail) => ApiError::internal(detail),
+        err @ CommitError::LaterActivity { .. } => {
+            ApiError::new(ErrorKind::Unprocessable, "invalid-commit", err.to_string())
+        }
     }
 }
 
@@ -1185,6 +1188,7 @@ impl AppState {
                 today,
                 instant,
                 fees,
+                refuse_later_activity: false,
             })
             .map_err(commit_problem)
         };

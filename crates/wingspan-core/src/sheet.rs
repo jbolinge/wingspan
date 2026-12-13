@@ -595,6 +595,7 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
         let key_cell = cell(rec, found.get(&Column::Key));
         let mut instance: Option<NaiveDate> = None;
         let mut instant: Option<NaiveDateTime> = None;
+        let mut closed_instant: Option<NaiveDateTime> = None;
         if !key_cell.is_empty() {
             if let Some(field0) = key_cell.split('|').next() {
                 if let Some((_, date_part)) = field0.trim().rsplit_once(char::is_whitespace) {
@@ -603,6 +604,14 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
             }
             if let Some(field2) = key_cell.split('|').nth(2) {
                 instant = NaiveDateTime::parse_from_str(field2.trim(), "%Y-%m-%d %H:%M:%S").ok();
+            }
+            // Field 4: the close's own instant, written by a commit that
+            // closed the row (`docs/DATA-FORMATS.md`, "Writing rows"). Absent
+            // or unreadable, the close stays date-only — never a warning: a
+            // short or odd Key is a human's, and says nothing wrong.
+            if let Some(field4) = key_cell.split('|').nth(4) {
+                closed_instant =
+                    NaiveDateTime::parse_from_str(field4.trim(), "%Y-%m-%d %H:%M:%S").ok();
             }
         }
 
@@ -694,6 +703,7 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
             origin: origin_tag,
             sheet_pnl,
             instant,
+            closed_instant,
         });
     }
 

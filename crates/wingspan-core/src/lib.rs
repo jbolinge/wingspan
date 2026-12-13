@@ -27,7 +27,10 @@
 //!   is what the desktop app (`wingspan-app`'s service layer) consumes.
 //! * [`sheet`] — the Legs table (a Google-Sheet tab, or a CSV of one).
 //! * [`legs`] — the source-agnostic `LegRow` intermediate and the trade
-//!   assembly that replays it through the cost book.
+//!   assembly that replays it through the cost book, live or as of a
+//!   time-travel cut-off.
+//! * [`timeline`] — time travel's 15-minute session grid and its steps, on
+//!   [`calendar`]'s rule-based NYSE holidays.
 //!
 //! Nothing in here panics on bad input: everything questionable becomes a
 //! [`Warning`], and everything unparseable a [`ParseError`] that names the
@@ -49,6 +52,7 @@ pub mod reconcile;
 pub mod sheet;
 pub mod statement;
 pub mod strategy;
+pub mod timeline;
 pub mod tos_format;
 pub mod tos_order;
 pub mod trade;

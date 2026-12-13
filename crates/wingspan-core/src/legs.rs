@@ -79,7 +79,29 @@ pub struct LegRow {
     pub label: Option<String>,
     pub origin: LegOrigin,
     pub sheet_pnl: Option<Decimal>,
+    /// The open's own clock time (the `Key`'s field 2), on the `[trades]`
+    /// timezone's clock, when the source carries one.
     pub instant: Option<NaiveDateTime>,
+    /// The close's own clock time (the `Key`'s field 4, written by a commit
+    /// that closes the row), on the same clock as [`LegRow::instant`]. `None`
+    /// keeps the close date-only: as of a cut-off, it applies from the day
+    /// after `closed_on` (see [`assemble_as_of`]).
+    pub closed_instant: Option<NaiveDateTime>,
+}
+
+/// A cut-off to assemble the book **as of**: time travel's "now".
+///
+/// Two readings of one instant, because the Legs table carries two kinds of
+/// time: `date` is the valuation date — the **New York** calendar date, the
+/// one `Opened`/`Closed` cells and expiries are compared with — and `local`
+/// is the same instant on the `[trades] timezone` clock (Central by default),
+/// the clock the `Key`'s instants are written in. Comparing a `Key` instant
+/// with `local` and a date cell with `date` keeps each comparison on its own
+/// clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct AsOf {
+    pub date: NaiveDate,
+    pub local: NaiveDateTime,
 }
 
 /// What the rows came from, for the book's provenance line.
@@ -121,6 +143,13 @@ struct Group {
     trade: Trade,
 }
 
+/// A grouping warning, tagged with the group it is about, so an as-of
+/// assembly can drop the warnings of a group that does not exist yet.
+struct GroupWarning {
+    group: usize,
+    warning: Warning,
+}
+
 /// Group rows into trade instances and mint each trade's id — the one
 /// implementation [`assemble`] and [`trade_ids`] share, so the id a commit
 /// names a trade by can never drift from the one the book gives it.
@@ -128,7 +157,11 @@ struct Group {
 /// Grouping is linear: a `HashMap<(trade, instance key), index>` indexes into
 /// a first-seen-order `Vec` so a 10k-row sheet never scans previously-seen
 /// groups per row.
-fn group_rows(rows: &[LegRow], info: &LegSourceInfo, warnings: &mut Vec<Warning>) -> Vec<Group> {
+fn group_rows(
+    rows: &[LegRow],
+    info: &LegSourceInfo,
+    warnings: &mut Vec<GroupWarning>,
+) -> Vec<Group> {
     let mut index: HashMap<(String, InstanceKey), usize> = HashMap::new();
     let mut groups: Vec<Group> = Vec::new();
 
@@ -157,11 +190,14 @@ fn group_rows(rows: &[LegRow], info: &LegSourceInfo, warnings: &mut Vec<Warning>
         }
     }
 
-    for group in &groups {
+    for (i, group) in groups.iter().enumerate() {
         if group.key == InstanceKey::Name && group.rows.len() >= 2 {
-            warnings.push(Warning::SheetTradeInstanceUnverified {
-                trade: group.name.clone(),
-                rows: group.rows.len(),
+            warnings.push(GroupWarning {
+                group: i,
+                warning: Warning::SheetTradeInstanceUnverified {
+                    trade: group.name.clone(),
+                    rows: group.rows.len(),
+                },
             });
         }
     }
@@ -201,9 +237,18 @@ fn group_rows(rows: &[LegRow], info: &LegSourceInfo, warnings: &mut Vec<Warning>
 
     // Make every id unique before anything is keyed on one.
     let mut trades: Vec<Trade> = groups.iter().map(|g| g.trade.clone()).collect();
-    crate::book::disambiguate_trade_ids(&mut trades, warnings);
+    let mut duplicates = Vec::new();
+    crate::book::disambiguate_trade_ids(&mut trades, &mut duplicates);
     for (group, trade) in groups.iter_mut().zip(trades) {
         group.trade = trade;
+    }
+    // Each duplicate warning names the renumbered trade by its new id.
+    for warning in duplicates {
+        let group = warning
+            .trade_id()
+            .and_then(|id| groups.iter().position(|g| g.trade.id == id))
+            .unwrap_or_default();
+        warnings.push(GroupWarning { group, warning });
     }
     groups
 }
@@ -218,7 +263,7 @@ pub fn trade_ids(rows: &[LegRow], as_of: NaiveDate) -> Vec<String> {
         as_of,
         timezone: chrono_tz::UTC,
     };
-    let mut ignored = Vec::new();
+    let mut ignored: Vec<GroupWarning> = Vec::new();
     let mut out = vec![String::new(); rows.len()];
     for group in group_rows(rows, &info, &mut ignored) {
         for &i in &group.rows {
@@ -228,21 +273,139 @@ pub fn trade_ids(rows: &[LegRow], as_of: NaiveDate) -> Vec<String> {
     out
 }
 
-/// Turn flat leg rows into assembled trades.
+/// Turn flat leg rows into assembled trades — live: every row as the source
+/// has it. [`assemble_as_of`] with no cut-off.
 #[must_use]
 pub fn assemble(
     rows: Vec<LegRow>,
     info: &LegSourceInfo,
     valuation_date: NaiveDate,
 ) -> (Vec<AssembledTrade>, Vec<Warning>) {
-    let mut warnings = Vec::new();
-    let groups = group_rows(&rows, info, &mut warnings);
+    assemble_as_of(rows, info, valuation_date, None)
+}
+
+/// Whether a row's **open** had happened by the cut-off: opened before its
+/// date, or on it at or before its clock time. A same-day open with no clock
+/// time (or one whose `Key` instant is not on the `Opened` date, which says
+/// nothing about that day) counts from the start of the day — the book shows
+/// a leg on every day it was held for any part of.
+fn open_visible(row: &LegRow, opened: NaiveDate, cut: &AsOf) -> bool {
+    opened < cut.date
+        || (opened == cut.date
+            && row
+                .instant
+                .is_none_or(|at| at.date() != opened || at <= cut.local))
+}
+
+/// Whether a row's **close** had happened by the cut-off: closed before its
+/// date, or on it with a recorded close instant (on that date) at or before
+/// its clock time. A date-only close on the cut-off date has **not** happened
+/// yet — it applies from the next day — so a leg closed on day D is still
+/// shown open all of D, the same "every day it was held" rule as
+/// [`open_visible`] from the other side.
+fn close_applied(row: &LegRow, cut: &AsOf) -> bool {
+    row.closed_on.is_some_and(|closed| {
+        closed < cut.date
+            || (closed == cut.date
+                && row
+                    .closed_instant
+                    .is_some_and(|at| at.date() == closed && at <= cut.local))
+    })
+}
+
+/// Turn flat leg rows into assembled trades **as of** a cut-off (`None` =
+/// live, every row as the source has it).
+///
+/// Rows are grouped and every trade's id minted over **all** rows first, so a
+/// trade's id — and a `-2` disambiguation suffix — is the same whatever the
+/// cut-off: the SPA keys its selection on ids, and moving through time must
+/// not reshuffle them. Then, per trade, the cut-off is applied row by row:
+///
+/// * a row whose open had not happened ([`open_visible`]) is dropped
+///   entirely: no leg, no cash, no fees;
+/// * a visible row whose close had not happened ([`close_applied`]) is
+///   replayed as still open — as if it had no `Closed`/`Close Price`. Its
+///   `Fees` cell is kept whole: a closing fee already in the cell is counted
+///   early, a documented approximation (the cell does not say which part of
+///   it was the close);
+/// * a trade with no visible row does not exist yet: no trade and none of
+///   its warnings;
+/// * the trade's status and close date come from the rows as they stood:
+///   closed only when every visible row's close had happened.
+///
+/// And always, live too: a trade whose every remaining leg has expired
+/// before the valuation date (it holds no live leg and at least one expired
+/// one) is **closed** — on the latest of those expiries and any close it
+/// recorded, with days-in-trade measured to that date. Nothing is written
+/// anywhere: its expired legs settle exactly as before
+/// ([`TradePosition::pnl`]); it simply stops being an open position the day
+/// after its last contract settled. A trade that still holds a live leg stays
+/// open with its expired legs banked.
+#[must_use]
+pub fn assemble_as_of(
+    rows: Vec<LegRow>,
+    info: &LegSourceInfo,
+    valuation_date: NaiveDate,
+    as_of: Option<&AsOf>,
+) -> (Vec<AssembledTrade>, Vec<Warning>) {
+    let mut group_warnings = Vec::new();
+    let groups = group_rows(&rows, info, &mut group_warnings);
     let mut rows: Vec<Option<LegRow>> = rows.into_iter().map(Some).collect();
 
-    let mut assembled: Vec<AssembledTrade> = Vec::with_capacity(groups.len());
-    for group in groups {
+    // Apply the cut-off: what each group held as of it. Live, every row is
+    // kept exactly as the source has it.
+    let mut kept: Vec<(Trade, Vec<LegRow>)> = Vec::with_capacity(groups.len());
+    let mut visible = vec![false; groups.len()];
+    for (g, group) in groups.into_iter().enumerate() {
         let trade = group.trade;
-        let group_rows: Vec<LegRow> = group.rows.iter().filter_map(|&i| rows[i].take()).collect();
+        let mut members: Vec<LegRow> = Vec::with_capacity(group.rows.len());
+        for &i in &group.rows {
+            let Some(mut row) = rows[i].take() else {
+                continue;
+            };
+            if let Some(cut) = as_of {
+                let opened = row.opened_on.unwrap_or(trade.opened_on);
+                if !open_visible(&row, opened, cut) {
+                    continue;
+                }
+                if !close_applied(&row, cut) {
+                    row.closed_on = None;
+                    row.close_price = None;
+                    row.closed_instant = None;
+                }
+            }
+            members.push(row);
+        }
+        if members.is_empty() {
+            // Not opened yet as of the cut-off (a live group always has a row).
+            continue;
+        }
+        visible[g] = true;
+        kept.push((trade, members));
+    }
+
+    let mut warnings: Vec<Warning> = group_warnings
+        .into_iter()
+        .filter(|w| visible.get(w.group).copied().unwrap_or(true))
+        .map(|w| w.warning)
+        .collect();
+
+    let mut assembled: Vec<AssembledTrade> = Vec::with_capacity(kept.len());
+    for (mut trade, group_rows) in kept {
+        // Status from the rows as they stood — live this is exactly the
+        // grouping's own answer.
+        let closed_on = group_rows
+            .iter()
+            .all(|r| r.closed_on.is_some())
+            .then(|| group_rows.iter().filter_map(|r| r.closed_on).max())
+            .flatten();
+        trade.closed_on = closed_on;
+        trade.status = if closed_on.is_some() {
+            TradeStatus::Closed
+        } else {
+            TradeStatus::Open
+        };
+
         let mut events: Vec<LegEvent> = Vec::with_capacity(group_rows.len() * 2);
         let mut commission = Decimal::ZERO;
         for row in &group_rows {
@@ -263,7 +426,9 @@ pub fn assemble(
                     price: row.close_price,
                     date: close_date,
                     phase: Phase::Close,
-                    at: row.instant,
+                    // The close's own clock time when one was recorded; else
+                    // the open's, as it always was.
+                    at: row.closed_instant.or(row.instant),
                     row: row_no,
                 });
             }
@@ -284,6 +449,8 @@ pub fn assemble(
         }) {
             position.structure = structure.to_string();
         }
+
+        close_if_fully_expired(&mut trade, &mut position, &group_rows);
 
         warnings.extend(position_warnings.iter().cloned());
         assembled.push(AssembledTrade {
@@ -310,6 +477,35 @@ pub fn assemble(
     });
 
     (assembled, warnings)
+}
+
+/// The fully-expired-trade rule (see [`assemble_as_of`]): an open trade that
+/// holds no live leg and at least one expired one is closed on the latest of
+/// those expiries and its applied row closes, with DIT measured to it.
+///
+/// The position's legs, expired legs, cash and fees are untouched, so its
+/// P&L (settlements included) is exactly what it was as an open trade; and
+/// with no live leg left, `ClosedTradeHasOpenLegs` cannot fire for it.
+fn close_if_fully_expired(trade: &mut Trade, position: &mut TradePosition, rows: &[LegRow]) {
+    if trade.status != TradeStatus::Open
+        || !position.legs.is_empty()
+        || position.expired_legs.is_empty()
+    {
+        return;
+    }
+    let Some(closed_on) = position
+        .expired_legs
+        .iter()
+        .map(|l| l.contract.expiry)
+        .chain(rows.iter().filter_map(|r| r.closed_on))
+        .max()
+    else {
+        return;
+    };
+    trade.status = TradeStatus::Closed;
+    trade.closed_on = Some(closed_on);
+    position.closed_on = Some(closed_on);
+    position.dit = (closed_on - trade.opened_on).num_days();
 }
 
 /// Marks off the `Mark` column — cross-checks and tests only, never pricing.
@@ -451,6 +647,7 @@ pub fn from_book(book: &Book) -> Vec<LegRow> {
                     origin: LegOrigin::Folder,
                     sheet_pnl: None,
                     instant: lot.instant,
+                    closed_instant: None,
                 });
                 remaining = remaining
                     .checked_sub(closing * remaining.signum())
@@ -491,6 +688,7 @@ pub fn from_book(book: &Book) -> Vec<LegRow> {
                     origin: LegOrigin::Folder,
                     sheet_pnl: None,
                     instant: lot.instant,
+                    closed_instant: None,
                 });
             }
         }

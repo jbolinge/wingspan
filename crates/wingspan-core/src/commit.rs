@@ -26,6 +26,16 @@
 //! live leg. Nothing is ever committed for an expired leg unasked: left in
 //! the file it is simply valued at its settlement by the book.
 //!
+//! **A close carries its instant.** Closing (or splitting and closing) a row
+//! of a live contract writes the commit's instant into the `Key`'s field 4 of
+//! the closed record, so time travel can place the close inside its day; the
+//! still-open remainder of a split, a row with no `Key`, and the close of an
+//! expired contract stay date-only.
+//!
+//! **Looking at the past.** With [`CommitInput::refuse_later_activity`] (time
+//! travel) a commit is refused when the file already records anything after
+//! its `(today, instant)`.
+//!
 //! **Untouched bytes stay untouched.** Each record is located by its byte
 //! offset and copied verbatim unless the commit closes or splits it; the
 //! text before the header (a title block, a BOM), blank lines, columns
@@ -117,11 +127,17 @@ pub struct CommitInput<'a> {
     /// the `Key` event timestamp.
     pub instant: NaiveDateTime,
     pub fees: CommitFees,
+    /// Refuse ([`CommitError::LaterActivity`]) when the file already records
+    /// anything after `(today, instant)`. Time travel sets it: a commit made
+    /// while looking at the past must not be slipped in underneath trades
+    /// that happened after it, which the as-of book could not show
+    /// consistently. Live commits pass `false` — the present has no later.
+    pub refuse_later_activity: bool,
 }
 
 /// Why a commit was refused. The mapping to the wire is the caller's:
-/// `NotFound` is 404, `Invalid` 422 `invalid-commit`, `Header` 422
-/// `invalid-trade-source`, `Verify` 500.
+/// `NotFound` is 404, `Invalid` and `LaterActivity` 422 `invalid-commit`,
+/// `Header` 422 `invalid-trade-source`, `Verify` 500.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CommitError {
     #[error("{0}")]
@@ -132,6 +148,11 @@ pub enum CommitError {
     Header(String),
     #[error("{0}")]
     Verify(String),
+    /// [`CommitInput::refuse_later_activity`] and the file holds an event
+    /// after the commit's time; `latest` is the latest one, `YYYY-MM-DD` or
+    /// `YYYY-MM-DD HH:MM:SS` (the `[trades]` clock).
+    #[error("the account has activity after the commit time (latest: {latest})")]
+    LaterActivity { latest: String },
 }
 
 /// A fill's side — a close of a short row is a `Buy`.
@@ -408,6 +429,54 @@ fn close_date(contract: &OptionContract, today: NaiveDate) -> NaiveDate {
     }
 }
 
+/// A record's `Key` with the close's instant as field 4: padded to four
+/// fields with empty ones, then the instant appended (`Oct Strangle
+/// 2026-08-24||2026-08-24 10:12:35||2026-08-27 14:30:00`). An empty Key stays
+/// empty — the row keeps date-only semantics. A Key that already has a field
+/// 4 (hand-edited) has just that field replaced; anything after it is kept.
+fn key_with_close(key: &str, instant: &str) -> Option<String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let mut fields: Vec<&str> = key.split('|').collect();
+    while fields.len() < 5 {
+        fields.push("");
+    }
+    fields[4] = instant;
+    Some(fields.join("|"))
+}
+
+/// The latest event in `rows` after the commit's `(today, instant)`, for
+/// [`CommitInput::refuse_later_activity`]: an open or close on a later date,
+/// or one on `today` whose recorded clock time is later than `instant`. A
+/// date-only event on `today` is not "after" — it could have been any time
+/// that day.
+fn later_activity(rows: &[LegRow], today: NaiveDate, instant: NaiveDateTime) -> Option<String> {
+    let mut latest: Option<(NaiveDate, Option<NaiveDateTime>)> = None;
+    let mut consider = |date: Option<NaiveDate>, at: Option<NaiveDateTime>| {
+        let Some(date) = date else {
+            return;
+        };
+        // A clock time only speaks for its own date.
+        let at = at.filter(|t| t.date() == date);
+        let after = date > today || (date == today && at.is_some_and(|t| t > instant));
+        if after && latest.is_none_or(|l| (date, at) > l) {
+            latest = Some((date, at));
+        }
+    };
+    for row in rows {
+        consider(row.opened_on, row.instant);
+        consider(row.closed_on, row.closed_instant);
+    }
+    latest.map(|(date, at)| {
+        at.map_or_else(
+            || date.format("%Y-%m-%d").to_string(),
+            |t| t.format("%Y-%m-%d %H:%M:%S").to_string(),
+        )
+    })
+}
+
 /// Plan a commit and produce the new file text.
 ///
 /// See the module docs for the rules; `docs/DATA-FORMATS.md` is the spec.
@@ -465,6 +534,11 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     };
 
     let (rows, old_summary, old_parse_warnings) = sheet::parse_csv(text, RowOrigin::Csv);
+    if input.refuse_later_activity {
+        if let Some(latest) = later_activity(&rows, today, input.instant) {
+            return Err(CommitError::LaterActivity { latest });
+        }
+    }
     let ids = legs::trade_ids(&rows, today);
     let (_, old_assembly_warnings) = legs::assemble(rows.clone(), &info_for(today), today);
     let old_errors = old_parse_warnings
@@ -713,6 +787,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     let pnl_col = col(Column::Pnl);
     let expiry_col = col(Column::Expiry);
     let today_iso = today.format("%Y-%m-%d").to_string();
+    let close_stamp = input.instant.format("%Y-%m-%d %H:%M:%S").to_string();
     for (r, _) in records.iter().enumerate() {
         let slice = slice_of(r)?;
         let Some(&k) = close_by_record.get(&r) else {
@@ -736,6 +811,18 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
         let original: Vec<String> = records[r].iter().map(str::to_string).collect();
 
         let mut closed = original.clone();
+        // A trade's close gets its own instant (Key field 4), so a time-travel
+        // view can tell a 10:00 close from a 15:00 one on the same day. An
+        // expiration is not a fill at a time: it stays date-only. The
+        // still-open remainder of a split (`rest` below) keeps the original
+        // Key.
+        if !is_expired(&row.contract, today) {
+            let key_idx = need(Column::Key);
+            let key = original.get(key_idx).map_or("", String::as_str);
+            if let Some(stamped) = key_with_close(key, &close_stamp) {
+                set(&mut closed, key_idx, stamped);
+            }
+        }
         set(
             &mut closed,
             need(Column::Closed),
@@ -946,6 +1033,7 @@ mod tests {
             today: date(2026, 12, 11),
             instant: date(2026, 12, 11).and_hms_opt(9, 30, 5).unwrap(),
             fees: fees(),
+            refuse_later_activity: false,
         }
     }
 
@@ -1027,7 +1115,7 @@ mod tests {
         let row = p.text.lines().nth(1).unwrap();
         assert_eq!(
             row,
-            "1,T,,SELL,2,2026-12-11,10.00,2026-12-11,4.50,,Closed,5.04,2026-12-18,SPXW261218P6500,,T 2026-12-11||2026-12-11 09:30:05"
+            "1,T,,SELL,2,2026-12-11,10.00,2026-12-11,4.50,,Closed,5.04,2026-12-18,SPXW261218P6500,,T 2026-12-11||2026-12-11 09:30:05||2026-12-11 09:30:05"
         );
         assert_eq!(p.lines[0].side, FillSide::Buy);
         assert_eq!(p.lines[0].fees, dec!(2.52));
@@ -1414,6 +1502,187 @@ mod tests {
         assert!(matches!(plan(&i), Err(CommitError::Invalid(m)) if m.contains("Opened")));
     }
 
+    // ---------------------------------------------------- close instants
+
+    #[test]
+    fn a_key_gets_the_close_instant_as_field_four() {
+        let at = "2026-08-27 14:30:00";
+        assert_eq!(
+            key_with_close("Oct Strangle 2026-08-24||2026-08-24 10:12:35", at).as_deref(),
+            Some("Oct Strangle 2026-08-24||2026-08-24 10:12:35||2026-08-27 14:30:00")
+        );
+        // A four-field Key (the tracker's `name date|contract|instant|side`).
+        assert_eq!(
+            key_with_close("D 2026-08-25|SPX270219P6800|2026-08-25 14:01:19|SELL", at).as_deref(),
+            Some("D 2026-08-25|SPX270219P6800|2026-08-25 14:01:19|SELL|2026-08-27 14:30:00")
+        );
+        // Short: padded.
+        assert_eq!(
+            key_with_close("D 2026-08-25", at).as_deref(),
+            Some("D 2026-08-25||||2026-08-27 14:30:00")
+        );
+        // A field 4 already there is replaced, what follows it kept.
+        assert_eq!(
+            key_with_close("a|b|c|d|old|f", at).as_deref(),
+            Some("a|b|c|d|2026-08-27 14:30:00|f")
+        );
+        assert_eq!(key_with_close("  ", at), None);
+    }
+
+    #[test]
+    fn a_close_records_its_instant_and_reads_back_with_it() {
+        let base = opened("T", vec![leg(IC, -2, dec!(10))]);
+        let mut i = input(&base, vec![leg(IC, 2, dec!(4.5))]);
+        i.trade_ids = vec!["t-2026-12-11".into()];
+        i.instant = date(2026, 12, 11).and_hms_opt(14, 30, 0).unwrap();
+        let p = plan(&i).unwrap();
+        assert!(
+            p.text
+                .lines()
+                .nth(1)
+                .unwrap()
+                .ends_with(",T 2026-12-11||2026-12-11 09:30:05||2026-12-11 14:30:00"),
+            "{}",
+            p.text
+        );
+        let (rows, _, warnings) = sheet::parse_csv(&p.text, RowOrigin::Csv);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            rows[0].closed_instant,
+            Some(date(2026, 12, 11).and_hms_opt(14, 30, 0).unwrap())
+        );
+        assert_eq!(
+            rows[0].instant,
+            Some(date(2026, 12, 11).and_hms_opt(9, 30, 5).unwrap())
+        );
+    }
+
+    #[test]
+    fn a_split_close_stamps_the_closed_record_and_not_the_remainder() {
+        let base = opened("T", vec![leg(IC, 3, dec!(10))]);
+        let mut i = input(&base, vec![leg(IC, -1, dec!(12))]);
+        i.trade_ids = vec!["t-2026-12-11".into()];
+        i.instant = date(2026, 12, 11).and_hms_opt(11, 0, 0).unwrap();
+        let p = plan(&i).unwrap();
+        let rows: Vec<&str> = p.text.lines().skip(1).collect();
+        assert!(
+            rows[0].ends_with("T 2026-12-11||2026-12-11 09:30:05||2026-12-11 11:00:00"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].ends_with("T 2026-12-11||2026-12-11 09:30:05"),
+            "{}",
+            rows[1]
+        );
+        let (parsed, _, _) = sheet::parse_csv(&p.text, RowOrigin::Csv);
+        assert!(parsed[0].closed_instant.is_some());
+        assert_eq!(parsed[1].closed_instant, None);
+    }
+
+    #[test]
+    fn a_row_with_no_key_and_an_expired_close_stay_date_only() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,N,,BUY,1,2026-12-01,5.00,,,,Open,1.26,2026-12-18,{IC},,\n"
+        );
+        let mut i = input(&text, vec![leg(IC, -1, dec!(6))]);
+        i.trade_ids = vec!["n-2026-12-01".into()];
+        let p = plan(&i).unwrap();
+        let row = p.text.lines().nth(1).unwrap();
+        assert!(row.ends_with(&format!(",{IC},,")), "{row}");
+
+        // The expired close's exact row is asserted in
+        // `an_expired_close_is_dated_its_expiry_and_carries_no_fee`; here,
+        // that it parses back with no close instant.
+        let base = expired_book();
+        let mut i = input(&base, vec![leg(GONE, 2, dec!(0))]);
+        i.trade_ids = vec!["e-2026-11-20".into()];
+        let p = plan(&i).unwrap();
+        let (rows, _, _) = sheet::parse_csv(&p.text, RowOrigin::Csv);
+        assert!(rows[0].closed_on.is_some());
+        assert_eq!(rows[0].closed_instant, None);
+    }
+
+    // ------------------------------------------------- later activity
+
+    /// A trade `L` opened 2026-12-08 10:00, one row closed 2026-12-10 at
+    /// 15:00, one still open.
+    fn later_book() -> String {
+        format!(
+            "{CANONICAL_HEADER}\n\
+             1,L,,BUY,1,2026-12-08,5.00,2026-12-10,6.00,,Closed,2.52,2026-12-18,{IC},,L 2026-12-08||2026-12-08 10:00:00||2026-12-10 15:00:00\n\
+             1,L,,BUY,1,2026-12-08,5.00,,,,Open,1.26,2026-12-18,{IC2},,L 2026-12-08||2026-12-08 10:00:00\n"
+        )
+    }
+
+    fn at(day: u32, h: u32, m: u32) -> (NaiveDate, NaiveDateTime) {
+        let d = date(2026, 12, day);
+        (d, d.and_hms_opt(h, m, 0).unwrap())
+    }
+
+    fn refusal(text: &str, (today, instant): (NaiveDate, NaiveDateTime)) -> Option<String> {
+        let mut i = input(text, vec![leg(IC2, -1, dec!(7))]);
+        i.trade_ids = vec!["l-2026-12-08".into()];
+        i.today = today;
+        i.instant = instant;
+        i.refuse_later_activity = true;
+        match plan(&i) {
+            Err(CommitError::LaterActivity { latest }) => Some(latest),
+            Ok(_) => None,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_commit_before_later_activity_is_refused_naming_the_latest_event() {
+        let text = later_book();
+        // Before the open's day: the latest event is the timed close.
+        assert_eq!(
+            refusal(&text, at(5, 12, 0)).as_deref(),
+            Some("2026-12-10 15:00:00")
+        );
+        // The open's day, before its instant.
+        assert_eq!(
+            refusal(&text, at(8, 9, 45)).as_deref(),
+            Some("2026-12-10 15:00:00")
+        );
+        // The close's day, before its instant.
+        assert_eq!(
+            refusal(&text, at(10, 14, 45)).as_deref(),
+            Some("2026-12-10 15:00:00")
+        );
+        // At or after the close's instant: nothing is later.
+        assert_eq!(refusal(&text, at(10, 15, 0)), None);
+        assert_eq!(refusal(&text, at(11, 9, 30)), None);
+    }
+
+    #[test]
+    fn a_date_only_event_on_the_commit_day_is_not_later_but_a_later_date_is() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,L,,BUY,1,2026-12-08,5.00,,,,Open,1.26,2026-12-18,{IC2},,L 2026-12-08\n\
+             1,L,,BUY,1,2026-12-09,5.00,,,,Open,1.26,2026-12-18,{IC},,\n"
+        );
+        assert_eq!(refusal(&text, at(9, 10, 0)), None, "date-only on the day");
+        assert_eq!(refusal(&text, at(8, 15, 0)).as_deref(), Some("2026-12-09"));
+    }
+
+    #[test]
+    fn without_the_flag_later_activity_is_not_checked() {
+        let text = later_book();
+        let mut i = input(&text, vec![leg(IC2, -1, dec!(7))]);
+        i.trade_ids = vec!["l-2026-12-08".into()];
+        let (today, instant) = at(5, 12, 0);
+        i.today = today;
+        i.instant = instant;
+        assert!(plan(&i).is_ok());
+        let err = CommitError::LaterActivity {
+            latest: "2026-12-10 15:00:00".into(),
+        };
+        assert!(err.to_string().contains("2026-12-10 15:00:00"));
+    }
+
     #[test]
     fn prices_keep_their_precision_and_two_decimal_floor() {
         assert_eq!(fmt_price(dec!(12.375)), "12.375");
@@ -1558,6 +1827,7 @@ mod properties {
                 today,
                 instant: today.and_hms_opt(9, 0, 0).unwrap(),
                 fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70) },
+                refuse_later_activity: false,
             };
             let plan = match plan(&input) {
                 Ok(plan) => plan,
@@ -1673,6 +1943,7 @@ mod properties {
                     today: NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
                     instant: NaiveDate::from_ymd_opt(2026, 12, 11).unwrap().and_hms_opt(9, 0, 0).unwrap(),
                     fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70) },
+                    refuse_later_activity: false,
                 };
                 match step.mode {
                     0 => input.new_trade_name = Some(format!("N{n}x{}", step.name)),
