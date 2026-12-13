@@ -928,6 +928,92 @@ async fn a_trade_whose_legs_all_expired_is_closed_and_settled_from_the_backfill(
     );
 }
 
+/// A close with no time of day (an expired close is dated its expiry and has
+/// none) is applied by the as-of book only from the next day, so on its own
+/// day the leg is shown open. A commit there must be refused as later
+/// activity: the whole file already holds that row closed, and letting the
+/// commit through would add a phantom position instead of closing the leg
+/// the trader sees.
+#[tokio::test]
+async fn a_commit_on_the_day_of_a_date_only_close_is_refused() {
+    let (state, state_dir) = lab().await;
+    let file = accounts::file_path(&state_dir, "lab");
+    let weekly = json!({
+        "underlying": "SPX", "root": "SPXW", "expiry": "2026-08-21",
+        "settlement": "pm", "strike": 7800.0, "right": "put", "multiplier": 100
+    });
+    go(&state, json!({ "date": "2026-08-20", "time": "10:00" }))
+        .await
+        .unwrap();
+    commit(
+        &state,
+        json!({
+            "legs": [
+                { "contract": weekly, "qty": 1, "price": 60.0 },
+                { "contract": october(7400.0), "qty": 1, "price": 3.10 },
+            ],
+            "new_trade_name": "Mixed", "dry_run": false
+        }),
+    )
+    .await
+    .expect("a commit");
+    let id = "mixed-2026-08-20";
+
+    // Live: record the expired leg's settlement (Close + Commit) — dated its
+    // expiry, with no clock time.
+    go(&state, json!({ "live": true })).await.unwrap();
+    commit(
+        &state,
+        json!({
+            "legs": [{ "contract": weekly, "qty": -1, "price": 0.0 }],
+            "trade_ids": [id], "dry_run": false
+        }),
+    )
+    .await
+    .expect("the expired close");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(",2026-08-21,"), "{text}");
+
+    // On the expiry day the leg is shown held…
+    go(&state, json!({ "date": "2026-08-21", "time": "12:00" }))
+        .await
+        .unwrap();
+    assert_eq!(legs_of(&state, id), 2);
+    // …and closing it there is refused, not booked as a new short.
+    let err = commit(
+        &state,
+        json!({
+            "legs": [{ "contract": weekly, "qty": -1, "price": 40.0 }],
+            "trade_ids": [id], "dry_run": false
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!((err.status(), err.slug), (422, "invalid-commit"));
+    assert!(
+        err.detail
+            .contains("the end of 2026-08-21, a close with no time of day"),
+        "{}",
+        err.detail
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), text, "nothing written");
+
+    // The next day the close has happened, in the book and for the guard.
+    go(&state, json!({ "date": "2026-08-24", "time": "10:00" }))
+        .await
+        .unwrap();
+    assert_eq!(legs_of(&state, id), 1);
+    commit(
+        &state,
+        json!({
+            "legs": [{ "contract": october(7400.0), "qty": -1, "price": 3.5 }],
+            "trade_ids": [id], "dry_run": true
+        }),
+    )
+    .await
+    .expect("a commit after the close's day goes through");
+}
+
 /// The futures the transports await must be `Send` (Tauri commands, axum
 /// handlers): the travel gate is a `std` mutex and must never be held
 /// across an `.await`.

@@ -500,13 +500,62 @@ fn ids_are_the_same_whatever_the_cut_off() {
 
     let (morning, warnings) = as_of(&rows, dt(2026, 8, 24, 11, 0));
     assert_eq!(ids(&morning), ["dup-2026-08-24-2"]);
-    // The duplicate warning is about the second (visible) trade: kept.
-    assert!(warnings.iter().any(|w| w.code() == "duplicate_trade_id"));
+    // The duplicate warning names both trades; with the first not open yet
+    // it would point at a trade the book does not hold: dropped.
+    assert!(
+        !warnings.iter().any(|w| w.code() == "duplicate_trade_id"),
+        "{warnings:?}"
+    );
 
-    let (afternoon, _) = as_of(&rows, dt(2026, 8, 24, 15, 0));
+    let (afternoon, warnings) = as_of(&rows, dt(2026, 8, 24, 15, 0));
     let mut both = ids(&afternoon);
     both.sort_unstable();
     assert_eq!(both, live_ids);
+    // Both exist: the warning is back, exactly as live.
+    assert!(warnings.iter().any(|w| w.code() == "duplicate_trade_id"));
+}
+
+/// The reverse of the case above: the trade that kept the original id is
+/// visible and the renumbered one is not yet. No warning names a trade the
+/// as-of book does not hold, either way round.
+#[test]
+fn a_duplicate_id_warning_needs_both_trades_to_exist() {
+    let oct = d(2026, 10, 16);
+    let rows = vec![
+        LegRow {
+            instance_no: Some(1),
+            ..at(
+                row("A", 2, spx(6000, Right::Put, oct), -1, d(2026, 8, 20)),
+                dt(2026, 8, 20, 9, 0),
+            )
+        },
+        LegRow {
+            instance_no: Some(2),
+            ..at(
+                row("A", 3, spx(5900, Right::Put, oct), -1, d(2026, 8, 20)),
+                dt(2026, 8, 20, 13, 0),
+            )
+        },
+    ];
+    let (all, live_warnings) = live(&rows, d(2026, 8, 31));
+    let mut live_ids = ids(&all);
+    live_ids.sort_unstable();
+    assert_eq!(live_ids, ["a-2026-08-20", "a-2026-08-20-2"]);
+    assert!(live_warnings
+        .iter()
+        .any(|w| w.code() == "duplicate_trade_id"));
+
+    let (morning, warnings) = as_of(&rows, dt(2026, 8, 20, 10, 0));
+    assert_eq!(ids(&morning), ["a-2026-08-20"]);
+    assert!(
+        !warnings.iter().any(|w| w.code() == "duplicate_trade_id"),
+        "{warnings:?}"
+    );
+    for w in &warnings {
+        if let Some(id) = w.trade_id() {
+            assert!(ids(&morning).contains(&id), "{w:?}");
+        }
+    }
 }
 
 #[test]

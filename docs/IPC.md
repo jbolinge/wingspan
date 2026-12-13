@@ -1550,8 +1550,10 @@ text last loaded — and no network or file is touched. While travelling:
   `<YYYY-MM-DD HH:MM>` New York time (latest: …); go to that time or later,
   or to Live, to commit".
 
-The SPA's time bar (`TimeTravelBar.tsx`) reads `time_travel` every 30 s and
-on `trades_changed`/`app_ready`; a successful `set_time_travel` writes its
+The SPA's time bar (`TimeTravelBar.tsx`) reads `time_travel` just after
+every wall-clock minute boundary while live (so the clock label turns over
+with the minute), every 30 s while travelling, and on
+`trades_changed`/`app_ready`; a successful `set_time_travel` writes its
 answer into the cache and invalidates every other query.
 
 ## Settings & diagnostics

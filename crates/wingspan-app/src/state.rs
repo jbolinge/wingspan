@@ -1180,18 +1180,18 @@ impl AppState {
 
     /// The current snapshot, priced. Cached by snapshot identity.
     pub fn priced(&self) -> Result<Arc<PricedMarket>, ApiError> {
-        let snapshot = self.market.current().ok_or_else(|| {
+        // The close ledger's cut-off is the instant the *snapshot* answers for,
+        // read with it as one value from the market service — never from the
+        // travel clock, which a switch moves before (going Live) or after
+        // (entering) the snapshot changes: read separately, a historical
+        // snapshot could be paired with no cut-off (settlements from its
+        // future) or with another instant's.
+        let (snapshot, cutoff) = self.market.current_as_of().ok_or_else(|| {
             ApiError::no_market(self.market.last_error().map_or_else(
                 || "no market snapshot yet".to_string(),
                 |e| format!("no market snapshot yet: {e}"),
             ))
         })?;
-        // Read after the snapshot: `set_time` pins the clock before it
-        // publishes a historical snapshot, so a historical snapshot is never
-        // paired with a live (absent) cut-off here. The cut-off is part of
-        // the cache key, so any momentary mismatch at a switch is recomputed
-        // on the next call rather than cached for the life of the snapshot.
-        let cutoff = self.travel.pinned();
         if let Some(current) = self.priced.load_full() {
             if Arc::ptr_eq(&current.snapshot, &snapshot) && current.quotes.cutoff() == cutoff {
                 return Ok(current);
@@ -2470,7 +2470,11 @@ impl AppState {
         for (date, level) in closes {
             self.closes.backfill(date, level);
         }
-        self.market.enter_history(chain, snapshot);
+        // The as-of universe goes in with the chain, under the service's
+        // switch lock: a refresh beginning right after the switch must quote
+        // the as-of book, not the one being left (`enter_history`).
+        self.market
+            .enter_history(chain, snapshot, book_state.contracts.clone());
         self.publish_time_change(book_state);
         tracing::info!(at = %at, "time travel: looking at {label}");
         Ok(())
@@ -3247,6 +3251,39 @@ mod tests {
         let err = book.select(&["nope".to_string()]).unwrap_err();
         assert_eq!(err.kind, crate::error::ErrorKind::NotFound);
         assert!(book.select(&["m1-2026-07-14".to_string()]).is_ok());
+    }
+
+    /// The ledger cut-off follows the snapshot, not the travel clock: the two
+    /// are moved one after the other by a switch (going Live unpins before
+    /// the historical snapshot is replaced; a move between past instants pins
+    /// the new one before its snapshot is published), and a reader caught in
+    /// between must never price a historical snapshot with no cut-off (the
+    /// whole ledger, the snapshot's future included) or another instant's.
+    #[tokio::test]
+    async fn the_ledger_cut_off_is_the_snapshots_own_instant() {
+        use chrono::TimeZone;
+        let state = testing::demo_state().await;
+        assert_eq!(state.priced().unwrap().quotes.cutoff(), None);
+        let at = chrono_tz::America::New_York
+            .with_ymd_and_hms(2026, 8, 25, 14, 0, 0)
+            .unwrap()
+            .with_timezone(&Utc);
+        state.set_time(Some(at)).await.unwrap();
+        assert_eq!(state.priced().unwrap().quotes.cutoff(), Some(at));
+
+        // The go-Live window: the clock unpinned, the snapshot still at `at`.
+        state.travel.pin(None);
+        assert_eq!(state.priced().unwrap().quotes.cutoff(), Some(at));
+        // A forward move's window: the clock at a later instant first.
+        state.travel.pin(Some(at + chrono::Duration::days(1)));
+        assert_eq!(state.priced().unwrap().quotes.cutoff(), Some(at));
+
+        // Once the snapshot is live again, so is the cut-off — whatever the
+        // clock says.
+        state.travel.pin(Some(at));
+        state.market.leave_history();
+        assert!(!state.market.in_history());
+        assert_eq!(state.priced().unwrap().quotes.cutoff(), None);
     }
 
     #[tokio::test]

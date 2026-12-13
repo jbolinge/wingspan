@@ -104,17 +104,48 @@ describe('TimeTravelBar', () => {
     expect(screen.getByRole('button', { name: 'Live' })).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('pending: buttons are disabled with a spinner until the move answers', async () => {
+  it('pending: buttons refuse clicks with a spinner until the move answers', async () => {
     const user = userEvent.setup()
     await setup(PAST)
     let release: (value: unknown) => void = () => {}
     h.respond = () => new Promise((resolve) => (release = resolve))
     await user.click(await screen.findByRole('button', { name: 'Back one day' }))
     expect(await screen.findByRole('status', { name: 'Moving in time' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Forward one day' })).toBeDisabled()
+    for (const name of ['Forward one day', 'Back one hour', 'Live']) {
+      expect(screen.getByRole('button', { name })).toHaveAttribute('aria-disabled', 'true')
+    }
+    expect(screen.getByRole('button', { name: /Choose the date and time/ })).toHaveAttribute('aria-disabled', 'true')
+    // A click while pending sends nothing and opens nothing.
+    await user.click(screen.getByRole('button', { name: 'Forward one day' }))
+    await user.click(screen.getByRole('button', { name: /Choose the date and time/ }))
+    await user.click(screen.getByRole('button', { name: 'Live' }))
+    expect(h.sent).toEqual([{ step: '-1d' }])
+    expect(screen.queryByRole('dialog')).toBeNull()
     await act(async () => release(PAST))
     await waitFor(() => expect(screen.queryByRole('status', { name: 'Moving in time' })).toBeNull())
     expect(screen.getByRole('button', { name: 'Forward one day' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Forward one day' })).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('keyboard focus stays on a step button through the move, so it can be pressed again', async () => {
+    const user = userEvent.setup()
+    await setup(PAST)
+    let release: (value: unknown) => void = () => {}
+    h.respond = () => new Promise((resolve) => (release = resolve))
+    const back = await screen.findByRole('button', { name: 'Back 15 minutes' })
+    back.focus()
+    await user.keyboard('{Enter}')
+    await screen.findByRole('status', { name: 'Moving in time' })
+    // A browser blurs an element the moment it becomes `disabled`; jsdom
+    // does not, so the attribute itself is what this guards.
+    expect(back).toBeEnabled()
+    expect(back).toHaveFocus()
+    await act(async () => release(PAST))
+    await waitFor(() => expect(screen.queryByRole('status', { name: 'Moving in time' })).toBeNull())
+    expect(back).toHaveFocus()
+    h.respond = null
+    await user.keyboard('{Enter}')
+    expect(h.sent).toEqual([{ step: '-15m' }, { step: '-15m' }])
   })
 
   it('a refused move says why, inline, and leaves the clock alone', async () => {
@@ -141,6 +172,23 @@ describe('TimeTravelBar', () => {
       await user.click(within(dialog).getByRole('button', { name: 'Tuesday, August 25, 2026' }))
       expect(h.sent).toEqual([{ date: '2026-08-25' }])
       expect(screen.queryByRole('dialog')).toBeNull()
+    })
+
+    it('focus returns to the calendar button after a pick, and stays there while it is pending', async () => {
+      const user = userEvent.setup()
+      await setup(BASE)
+      let release: (value: unknown) => void = () => {}
+      h.respond = () => new Promise((resolve) => (release = resolve))
+      const button = await screen.findByRole('button', { name: /Choose the date and time/ })
+      await user.click(button)
+      const dialog = await screen.findByRole('dialog')
+      await user.click(within(dialog).getByRole('button', { name: 'Tuesday, August 25, 2026' }))
+      await screen.findByRole('status', { name: 'Moving in time' })
+      expect(button).toBeEnabled() // see the step-button test: jsdom never blurs
+      expect(button).toHaveFocus()
+      await act(async () => release(PAST))
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Moving in time' })).toBeNull())
+      expect(button).toHaveFocus()
     })
 
     it('walks months back and stops at the first available date', async () => {

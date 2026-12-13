@@ -262,7 +262,8 @@ is then the New York date of T, and the book is **assembled as of T**
 - **Ids first, cut-off second.** Rows are grouped and trade ids minted over
   *all* rows, whatever T is, so an id (and its `-2` suffix) is the same at
   every instant — the SPA keys selection on it. Then each group's rows are
-  cut off at T.
+  cut off at T. A `duplicate_trade_id` warning names two trades, so it is
+  kept only while both exist at T.
 - **An open is visible** iff it is dated before T's date, or on T's date
   with no `Key` instant (field 2), or with one at or before T on the
   `[trades] timezone` clock. A row whose open is not visible is dropped

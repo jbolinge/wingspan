@@ -143,10 +143,14 @@ struct Group {
     trade: Trade,
 }
 
-/// A grouping warning, tagged with the group it is about, so an as-of
+/// A grouping warning, tagged with the group(s) it is about, so an as-of
 /// assembly can drop the warnings of a group that does not exist yet.
 struct GroupWarning {
     group: usize,
+    /// A second group the warning names (`DuplicateTradeId`'s original):
+    /// the warning holds only while **both** exist, or it would point at a
+    /// trade the as-of book does not hold.
+    other: Option<usize>,
     warning: Warning,
 }
 
@@ -194,6 +198,7 @@ fn group_rows(
         if group.key == InstanceKey::Name && group.rows.len() >= 2 {
             warnings.push(GroupWarning {
                 group: i,
+                other: None,
                 warning: Warning::SheetTradeInstanceUnverified {
                     trade: group.name.clone(),
                     rows: group.rows.len(),
@@ -242,13 +247,20 @@ fn group_rows(
     for (group, trade) in groups.iter_mut().zip(trades) {
         group.trade = trade;
     }
-    // Each duplicate warning names the renumbered trade by its new id.
+    // Each duplicate warning names the renumbered trade by its new id, and
+    // the trade that kept the original id.
+    let position_of = |id: &str| groups.iter().position(|g| g.trade.id == id);
     for warning in duplicates {
-        let group = warning
-            .trade_id()
-            .and_then(|id| groups.iter().position(|g| g.trade.id == id))
-            .unwrap_or_default();
-        warnings.push(GroupWarning { group, warning });
+        let group = warning.trade_id().and_then(position_of).unwrap_or_default();
+        let other = match &warning {
+            Warning::DuplicateTradeId { original, .. } => position_of(original),
+            _ => None,
+        };
+        warnings.push(GroupWarning {
+            group,
+            other,
+            warning,
+        });
     }
     groups
 }
@@ -386,7 +398,10 @@ pub fn assemble_as_of(
 
     let mut warnings: Vec<Warning> = group_warnings
         .into_iter()
-        .filter(|w| visible.get(w.group).copied().unwrap_or(true))
+        .filter(|w| {
+            let shown = |g: usize| visible.get(g).copied().unwrap_or(true);
+            shown(w.group) && w.other.is_none_or(shown)
+        })
         .map(|w| w.warning)
         .collect();
 

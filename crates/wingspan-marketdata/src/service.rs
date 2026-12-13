@@ -454,12 +454,29 @@ impl MarketService {
     /// another keeps that stash. The chain and listing caches are emptied
     /// (they belong to the other instant), `last_error` is cleared, and the
     /// epoch is bumped so a fetch still on the wire is discarded.
-    pub fn enter_history(&self, chain: Arc<FallbackChain>, snapshot: MarketSnapshot) {
+    ///
+    /// `book_contracts` — the book universe `snapshot` was previewed for —
+    /// becomes the universe (as [`MarketService::set_universe`] stores it)
+    /// under the same switch lock as the chain and the epoch. A refresh reads
+    /// the universe *after* [`MarketService::begin_fetch`], so were the caller
+    /// to set it afterwards, a refresh that began in between would carry the
+    /// new epoch and the history chain but quote the previous mode's book:
+    /// it would not be discarded, and would replace the complete preview with
+    /// a snapshot missing every contract only the as-of book holds — and in
+    /// history mode no timer refresh would ever repair it.
+    pub fn enter_history(
+        &self,
+        chain: Arc<FallbackChain>,
+        snapshot: MarketSnapshot,
+        book_contracts: Vec<OptionContract>,
+    ) {
         let snapshot = Arc::new(snapshot);
+        let universe = Arc::new(proxied(book_contracts));
         let _switching = lock(&self.publish);
         if self.history.load().is_none() {
             *lock(&self.live_stash) = self.current.load_full();
         }
+        self.universe.store(universe);
         self.history.store(Some(chain));
         self.epoch.fetch_add(1, Ordering::SeqCst);
         self.clear_chain_caches();
@@ -506,6 +523,24 @@ impl MarketService {
     #[must_use]
     pub fn current(&self) -> Option<Arc<MarketSnapshot>> {
         self.current.load_full()
+    }
+
+    /// The current snapshot together with the instant it answers for when it
+    /// is historical (`None` for a live one) — read as **one** value, under
+    /// the switch lock every publish and every enter/leave takes.
+    ///
+    /// In history mode only snapshots resolved through the history chain are
+    /// ever published (a fetch that straddles a switch is discarded), and
+    /// leaving replaces the historical snapshot under the same lock; so the
+    /// pair can never be a historical snapshot with a live answer, or one
+    /// instant's snapshot with another instant's — which a caller reading the
+    /// snapshot here and the instant from a clock could see mid-switch.
+    #[must_use]
+    pub fn current_as_of(&self) -> Option<(Arc<MarketSnapshot>, Option<DateTime<Utc>>)> {
+        let _switching = lock(&self.publish);
+        let snapshot = self.current.load_full()?;
+        let at = self.history.load().as_ref().map(|chain| chain.now());
+        Some((snapshot, at))
     }
 
     /// Receiver for `market` snapshot updates — the event pump forwards them
@@ -2259,8 +2294,8 @@ mod tests {
     ) -> MarketSnapshot {
         let chain = history_chain(history, at);
         let book = (*service.universe()).clone();
-        let snapshot = service.preview(&chain, book).await.unwrap();
-        service.enter_history(chain, snapshot.clone());
+        let snapshot = service.preview(&chain, book.clone()).await.unwrap();
+        service.enter_history(chain, snapshot.clone(), book);
         snapshot
     }
 
@@ -2310,6 +2345,36 @@ mod tests {
         assert!(!service.in_history());
         assert_eq!(service.epoch(), 0);
         assert_eq!(source.spot_calls(), 0, "the live ladder was not asked");
+    }
+
+    /// The race a reviewer found: a refresh that begins right after the
+    /// switch (the timer, or a stored nudge) carries the new epoch and the
+    /// history chain, so it is not discarded. It must quote the **as-of**
+    /// book — which only works if the switch installed that universe itself,
+    /// under its lock, rather than leaving it to a later `set_universe`.
+    #[tokio::test]
+    async fn the_switch_installs_the_as_of_universe_with_the_chain() {
+        let clock = clock_at(16);
+        let source = counting(&clock);
+        let (service, _dir) = service_with(&clock, &source);
+        let history = CountingHistory::new();
+        let at = travelled_to();
+        let chain = history_chain(&history, at);
+        // Held at `at` only: not in the live universe the service has.
+        let as_of_only = contract(7350, Right::Put);
+        assert!(!service.universe().contains(&as_of_only));
+        let book = vec![as_of_only.clone(), contract(8200, Right::Call)];
+        let snapshot = service.preview(&chain, book.clone()).await.unwrap();
+        service.enter_history(chain, snapshot, book);
+
+        // No `set_universe` in between: the window the race lives in.
+        assert!(service.universe().contains(&as_of_only));
+        let refreshed = service.refresh_once().await.unwrap();
+        assert_eq!(refreshed.as_of, at);
+        assert!(
+            refreshed.quotes.iter().any(|q| q.contract == as_of_only),
+            "the first fetch at T quotes the as-of book"
+        );
     }
 
     #[tokio::test]

@@ -31,6 +31,32 @@ export const STEP_BUTTONS: readonly {
   { step: '+1d', key: 'plus_1d', text: '+1d', label: 'Forward one day' },
 ]
 
+/** How often the `time_travel` answer is re-read while travelling: nothing
+ *  moves on its own then, so this only catches a change made elsewhere. */
+export const TRAVELLING_REFETCH_MS = 30_000
+
+/** How far past a minute boundary a live re-read lands, so the server's
+ *  present has certainly crossed it. */
+const MINUTE_SLACK_MS = 250
+
+/**
+ * When to re-read `time_travel` next. Live, the calendar button names the
+ * server's present to the minute, so the re-read is aligned to the next
+ * wall-clock minute boundary (plus a little slack): the label turns over
+ * within a moment of the real minute, never up to a minute late as a fixed
+ * 30 s poll could leave it. It is the server's present, not a browser-side
+ * ticker, because the server's present can be pinned (the demo's always
+ * is). Travelling (or not answered yet as travelling), every 30 s.
+ *
+ * Epoch-millisecond minute boundaries are minute boundaries in every real
+ * zone (all offsets are whole minutes).
+ */
+export function timeRefetchInterval(time: Pick<TimeTravel, 'live'> | undefined, nowMs: number): number {
+  if (time !== undefined && !time.live) return TRAVELLING_REFETCH_MS
+  const intoMinute = ((nowMs % 60_000) + 60_000) % 60_000
+  return 60_000 - intoMinute + MINUTE_SLACK_MS
+}
+
 function parts(date: Date, options: Intl.DateTimeFormatOptions): Record<string, string> {
   const out: Record<string, string> = {}
   for (const part of new Intl.DateTimeFormat('en-US', options).formatToParts(date)) {

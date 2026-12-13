@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { mockSnapshot } from '../api/mock'
 import { queryKeys } from '../api/queries'
 import type { MarketSnapshot } from '../api/types'
+import { formatAsOf } from '../lib/timeTravel'
 import { useAppStore } from '../store/appStore'
 import { renderWithClient, resetAppStore } from '../test/utils'
 import { StatusBar } from './StatusBar'
@@ -81,5 +82,18 @@ describe('StatusBar', () => {
     expect(await screen.findByText('HISTORY · yfinance')).toBeInTheDocument()
     expect(screen.queryByText(/DELAYED|STALE|OFFLINE/)).toBeNull()
     expect(screen.getByText(/as of/)).not.toHaveTextContent(/\(\d+s|ago|—\)/)
+  })
+
+  it('dates the snapshot tooltip while travelling: a clock time alone is ambiguous for a past day', async () => {
+    const user = userEvent.setup()
+    const { client } = renderWithClient(<StatusBar streamStatus="mock" />)
+    await screen.findByText('DELAYED · yfinance')
+    const past = { ...mockSnapshot(), historical: true, as_of: '2026-08-25T14:00:00Z' }
+    act(() => client.setQueryData(queryKeys.snapshot, past))
+    await screen.findByText('HISTORY · yfinance')
+    await user.hover(screen.getByText(/as of/))
+    const tip = await screen.findByRole('tooltip')
+    expect(tip).toHaveTextContent(`Historical snapshot as of ${formatAsOf(past.as_of)}`)
+    expect(tip).toHaveTextContent(/2026/)
   })
 })

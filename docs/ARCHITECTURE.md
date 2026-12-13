@@ -147,15 +147,21 @@ the previous one landed.
   (`close_on`, held in memory), and `MarketService::preview` of the market
   at T, which publishes nothing. Any failure refuses the move (422
   `no-history`) with **nothing changed**. Only then, with no `.await` in
-  between: pin the clock, `MarketService::enter_history(chain, snapshot)`,
-  publish the as-of book, emit `trades_changed {reload}`. Live is the
+  between: pin the clock, `MarketService::enter_history(chain, snapshot,
+  book contracts)` (the as-of universe is installed under the same switch
+  lock as the chain and the epoch, so a refresh starting right after the
+  switch can never quote the previous mode's book), publish the as-of book,
+  emit `trades_changed {reload}`. Live is the
   reverse (`leave_history` republishes the stashed live snapshot so the
   screen is never empty, and wakes the refresh loop) and never fails.
 - **One atomic mode.** `MarketService` holds the history chain in one
   `ArcSwapOption`; `ladder()` is it when set, else the live chain, and every
   fetch goes through `ladder()`. An epoch counter bumped on every enter and
   leave makes a fetch that straddles a switch publish, persist and cache
-  nothing.
+  nothing. `MarketService::current_as_of` reads the snapshot and the
+  instant it answers for as one value under that lock; the settlement
+  ladder's close-ledger cut-off comes from there, never from the travel
+  clock (which a switch moves a moment before or after the snapshot).
 - **Gated while travelling:** the snapshot disk cache and the close ledger
   are never written (`observe_snapshot` does nothing; a historical intraday
   level is not a close); the valuation date never rolls; the refresh loop

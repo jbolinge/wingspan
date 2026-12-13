@@ -116,9 +116,14 @@ export function StatusBar({ streamStatus }: { streamStatus: StreamStatus }) {
       <div className="ml-auto flex items-center gap-3">
         <Tooltip
           align="right"
-          content={`Snapshot taken ${fmtClock(snapshot.data?.as_of)} local. Quote count: ${
-            snapshot.data?.quote_count ?? 0
-          }. Market ${snapshot.data?.market_open ? 'open' : 'closed'}.`}
+          content={`${
+            // A past day needs its date: a clock time alone is ambiguous.
+            travelling && snapshot.data
+              ? `Historical snapshot as of ${formatAsOf(snapshot.data.as_of)}`
+              : `Snapshot taken ${fmtClock(snapshot.data?.as_of)} local`
+          }. Quote count: ${snapshot.data?.quote_count ?? 0}. Market ${
+            snapshot.data?.market_open ? 'open' : 'closed'
+          }.`}
         >
           <span className="cursor-help text-[11px] text-muted">
             as of{' '}

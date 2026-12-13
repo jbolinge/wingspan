@@ -15,6 +15,7 @@ import { newYorkDateOf } from '../lib/dates'
 import { expiryKey, isLiveModelLeg, modelContracts, modelContractsKey, valuationDateOf } from '../lib/model'
 import { usePickedFile } from '../lib/pickedFile'
 import { isTauri } from '../lib/tauri'
+import { timeRefetchInterval } from '../lib/timeTravel'
 import { useNow } from '../lib/useNow'
 import { useAppStore, type ModelLeg as ModelLegState } from '../store/appStore'
 import { ApiError, call, errorDetail, isMockActive } from './client'
@@ -118,14 +119,16 @@ export const TRADE_DEPENDENT_KEYS = [
 
 /**
  * `time_travel` — the app's clock: live or at a past instant, what each step
- * button would do, and whether any of it is available. Refetched every 30 s
- * so a live clock keeps its minute; `trades_changed` refetches it at once.
+ * button would do, and whether any of it is available. Live, re-read just
+ * after every wall-clock minute boundary so the clock label (and the step
+ * targets) turn over with the minute; travelling, every 30 s
+ * (`timeRefetchInterval`). `trades_changed` refetches it at once.
  */
 export function useTimeTravel(): UseQueryResult<TimeTravel> {
   return useQuery({
     queryKey: queryKeys.time,
     queryFn: () => call<TimeTravel>('time_travel'),
-    refetchInterval: 30_000,
+    refetchInterval: (query) => timeRefetchInterval(query.state.data, Date.now()),
   })
 }
 

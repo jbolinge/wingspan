@@ -149,8 +149,9 @@ pub enum CommitError {
     #[error("{0}")]
     Verify(String),
     /// [`CommitInput::refuse_later_activity`] and the file holds an event
-    /// after the commit's time; `latest` is the latest one, `YYYY-MM-DD` or
-    /// `YYYY-MM-DD HH:MM:SS` (the `[trades]` clock).
+    /// after the commit's time; `latest` is the latest one: `YYYY-MM-DD` (a
+    /// date-only open), `YYYY-MM-DD HH:MM:SS` (the `[trades]` clock) or
+    /// `the end of YYYY-MM-DD, a close with no time of day`.
     #[error("the account has activity after the commit time (latest: {latest})")]
     LaterActivity { latest: String },
 }
@@ -447,33 +448,69 @@ fn key_with_close(key: &str, instant: &str) -> Option<String> {
     Some(fields.join("|"))
 }
 
+/// Where an event sits inside its date, for [`later_activity`]. The order of
+/// the variants is the order within a day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Within {
+    /// A date-only open: the as-of book shows it from the start of its day.
+    StartOfDay,
+    /// An event with a clock time on its own date.
+    At(NaiveDateTime),
+    /// A date-only close: the as-of book applies it only from the next day
+    /// (`legs::assemble_as_of`), so it happened at the end of its day.
+    EndOfDay,
+}
+
 /// The latest event in `rows` after the commit's `(today, instant)`, for
-/// [`CommitInput::refuse_later_activity`]: an open or close on a later date,
-/// or one on `today` whose recorded clock time is later than `instant`. A
-/// date-only event on `today` is not "after" — it could have been any time
-/// that day.
+/// [`CommitInput::refuse_later_activity`].
+///
+/// It reads every row exactly the way the as-of book (`legs::assemble_as_of`)
+/// does, because the commit then works from the **whole** file: whatever the
+/// book at `(today, instant)` would not show yet is "later", and a commit is
+/// only safe when the file and that book agree row for row.
+///
+/// * An open is later when it is on a later date, or on `today` with a clock
+///   time (on its own date) after `instant`. A date-only open on `today`
+///   counts from the start of the day — the book shows it — so it is not.
+/// * A close is later when it is on a later date, or on `today` and **not**
+///   recorded at or before `instant`: a date-only close on `today` (every
+///   pre-0.7 close, and every expired close, which is dated its expiry with
+///   no clock time) is not applied by the book until the next day, so the
+///   leg is shown open; letting the commit through would have it work from
+///   a row the file already closed (a phantom new position, or "trade is
+///   closed" for a trade the trader sees open).
 fn later_activity(rows: &[LegRow], today: NaiveDate, instant: NaiveDateTime) -> Option<String> {
-    let mut latest: Option<(NaiveDate, Option<NaiveDateTime>)> = None;
-    let mut consider = |date: Option<NaiveDate>, at: Option<NaiveDateTime>| {
-        let Some(date) = date else {
-            return;
-        };
-        // A clock time only speaks for its own date.
-        let at = at.filter(|t| t.date() == date);
-        let after = date > today || (date == today && at.is_some_and(|t| t > instant));
-        if after && latest.is_none_or(|l| (date, at) > l) {
-            latest = Some((date, at));
+    let now = (today, Within::At(instant));
+    let mut latest: Option<(NaiveDate, Within)> = None;
+    let mut consider = |event: (NaiveDate, Within)| {
+        if event > now && latest.is_none_or(|l| event > l) {
+            latest = Some(event);
         }
     };
     for row in rows {
-        consider(row.opened_on, row.instant);
-        consider(row.closed_on, row.closed_instant);
+        // A clock time only speaks for its own date.
+        if let Some(opened) = row.opened_on {
+            let within = row
+                .instant
+                .filter(|t| t.date() == opened)
+                .map_or(Within::StartOfDay, Within::At);
+            consider((opened, within));
+        }
+        if let Some(closed) = row.closed_on {
+            let within = row
+                .closed_instant
+                .filter(|t| t.date() == closed)
+                .map_or(Within::EndOfDay, Within::At);
+            consider((closed, within));
+        }
     }
-    latest.map(|(date, at)| {
-        at.map_or_else(
-            || date.format("%Y-%m-%d").to_string(),
-            |t| t.format("%Y-%m-%d %H:%M:%S").to_string(),
-        )
+    latest.map(|(date, within)| match within {
+        Within::StartOfDay => date.format("%Y-%m-%d").to_string(),
+        Within::At(t) => t.format("%Y-%m-%d %H:%M:%S").to_string(),
+        Within::EndOfDay => format!(
+            "the end of {}, a close with no time of day",
+            date.format("%Y-%m-%d")
+        ),
     })
 }
 
@@ -1666,6 +1703,119 @@ mod tests {
         );
         assert_eq!(refusal(&text, at(9, 10, 0)), None, "date-only on the day");
         assert_eq!(refusal(&text, at(8, 15, 0)).as_deref(), Some("2026-12-09"));
+    }
+
+    /// The as-of book applies a date-only close only from the next day, so on
+    /// its own day the leg is shown open. A commit there must not go ahead
+    /// against the whole file, where the row is already closed: it would
+    /// work from a row the trader cannot see as closed (a pre-0.7 close here,
+    /// which wrote no close instant).
+    #[test]
+    fn a_date_only_close_on_the_commit_day_is_later_activity() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,L,,BUY,1,2026-12-08,5.00,2026-12-10,6.00,,Closed,2.52,2026-12-18,{IC},,L 2026-12-08||2026-12-08 10:00:00\n\
+             1,L,,BUY,1,2026-12-08,5.00,,,,Open,1.26,2026-12-18,{IC2},,L 2026-12-08||2026-12-08 10:00:00\n"
+        );
+        let end_of_day = Some("the end of 2026-12-10, a close with no time of day");
+        assert_eq!(refusal(&text, at(10, 9, 30)).as_deref(), end_of_day);
+        assert_eq!(refusal(&text, at(10, 16, 0)).as_deref(), end_of_day);
+        assert_eq!(refusal(&text, at(9, 12, 0)).as_deref(), end_of_day);
+        // From the next day the close is applied, in the book and the guard.
+        assert_eq!(refusal(&text, at(11, 9, 30)), None);
+
+        // A close instant on another date speaks for nothing: date-only.
+        let odd = text.replace(
+            "2.52,2026-12-18,SPXW261218P6500,,L 2026-12-08||2026-12-08 10:00:00",
+            "2.52,2026-12-18,SPXW261218P6500,,L 2026-12-08||2026-12-08 10:00:00||2026-12-09 10:00:00",
+        );
+        assert_ne!(odd, text);
+        assert_eq!(refusal(&odd, at(10, 15, 0)).as_deref(), end_of_day);
+    }
+
+    /// The reviewer's reproduction: a short closed date-only on 2026-08-26,
+    /// looked at on 08-26 10:00 where the book shows it open, and bought back.
+    /// Before the fix the plan appended a phantom long row instead.
+    #[test]
+    fn closing_a_leg_shown_open_by_a_date_only_close_is_refused_not_a_phantom() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,G,,SELL,1,2026-08-20,3.00,2026-08-26,1.50,,Closed,2.52,2026-09-18,SPXW260918P6300,,G 2026-08-20||2026-08-20 10:00:00\n\
+             1,G,,BUY,1,2026-08-20,2.00,,,,Open,1.26,2026-09-18,SPXW260918P6200,,G 2026-08-20||2026-08-20 10:00:00\n"
+        );
+        let mut i = input(&text, vec![leg("SPXW260918P6300", 1, dec!(2))]);
+        i.trade_ids = vec!["g-2026-08-20".into()];
+        i.today = date(2026, 8, 26);
+        i.instant = date(2026, 8, 26).and_hms_opt(9, 0, 0).unwrap();
+        i.refuse_later_activity = true;
+        assert!(matches!(
+            plan(&i),
+            Err(CommitError::LaterActivity { latest })
+                if latest == "the end of 2026-08-26, a close with no time of day"
+        ));
+    }
+
+    /// An expired close is dated its expiry with no clock time. On the expiry
+    /// day the leg is not expired yet and the book shows it open — so a
+    /// commit there is refused rather than adding a row against it (or, when
+    /// it is the trade's only row, answering "trade is closed").
+    #[test]
+    fn an_expired_close_on_the_commit_day_is_later_activity() {
+        for extra in [
+            "",
+            "1,F,,BUY,1,2026-08-20,2.00,,,,Open,1.26,2026-09-18,SPXW260918P6200,,F 2026-08-20||2026-08-20 10:00:00\n",
+        ] {
+            let text = format!(
+                "{CANONICAL_HEADER}\n\
+                 1,F,,BUY,1,2026-08-20,3.00,2026-08-28,0.00,,Closed,1.26,2026-08-28,SPXW260828P6400,,F 2026-08-20||2026-08-20 10:00:00\n{extra}"
+            );
+            let mut i = input(&text, vec![leg("SPXW260828P6400", -1, dec!(1))]);
+            i.trade_ids = vec!["f-2026-08-20".into()];
+            i.today = date(2026, 8, 28);
+            i.instant = date(2026, 8, 28).and_hms_opt(9, 0, 0).unwrap();
+            i.refuse_later_activity = true;
+            assert!(
+                matches!(&plan(&i), Err(CommitError::LaterActivity { latest })
+                    if latest == "the end of 2026-08-28, a close with no time of day"),
+                "{:?}",
+                plan(&i)
+            );
+        }
+    }
+
+    /// The guard's contract: whenever it lets a commit through, the whole file
+    /// (which the commit works from) and the as-of book at the commit's time
+    /// (which the trader is looking at) agree trade for trade.
+    #[test]
+    fn when_the_guard_passes_the_file_and_the_as_of_book_agree() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,L,,BUY,1,2026-12-08,5.00,2026-12-10,6.00,,Closed,2.52,2026-12-18,{IC},,L 2026-12-08||2026-12-08 10:00:00||2026-12-10 15:00:00\n\
+             1,L,,BUY,1,2026-12-08,5.00,2026-12-09,6.00,,Closed,2.52,2026-12-18,{IC2},,L 2026-12-08||2026-12-08 10:00:00\n\
+             1,M,,SELL,1,2026-12-09,5.00,,,,Open,1.26,2026-12-18,{IC},,M 2026-12-09\n\
+             1,N,,SELL,1,2026-12-10,5.00,,,,Open,1.26,2026-12-18,{IC2},,N 2026-12-10||2026-12-10 11:00:00\n"
+        );
+        let (rows, _, _) = sheet::parse_csv(&text, RowOrigin::Csv);
+        let mut passed = 0;
+        for day in 7..=12 {
+            for (h, m) in [(9, 30), (10, 45), (11, 0), (14, 59), (15, 0), (16, 0)] {
+                let (today, instant) = at(day, h, m);
+                if later_activity(&rows, today, instant).is_some() {
+                    continue;
+                }
+                passed += 1;
+                let cut = legs::AsOf {
+                    date: today,
+                    local: instant,
+                };
+                let info = info_for(today);
+                let (live, _) = legs::assemble(rows.clone(), &info, today);
+                let (as_of, _) = legs::assemble_as_of(rows.clone(), &info, today, Some(&cut));
+                assert_eq!(live, as_of, "at {instant}");
+            }
+        }
+        // 12-10 15:00 onwards (the timed close) and every later day pass.
+        assert!(passed >= 8, "{passed}");
     }
 
     #[test]

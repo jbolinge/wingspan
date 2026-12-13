@@ -281,8 +281,14 @@ is looking at: a close with no instant is applied only from the next day.
 travelling, a commit is dated at the selected instant — `Opened`, `Closed`
 and both `Key` instants come from it — and is **refused** (422
 `invalid-commit`) when the file already holds any event after it: a row
-`Opened` or `Closed` after that date, or an open instant (field 2) or close
-instant (field 4) on that date later than that time. Writing an earlier
+`Opened` or `Closed` after that date, an open instant (field 2) or close
+instant (field 4) on that date later than that time, or a `Closed` on that
+date with no close instant — every pre-0.7 close and every expired close.
+The guard reads the file exactly as the as-of book does, and the book
+applies a date-only close only from the next day (the leg is shown open
+all of its closing day), so such a close is "later" than any time that day
+(named as `the end of YYYY-MM-DD, a close with no time of day`); a commit
+that went ahead would work from a row the file has already closed. Writing an earlier
 event behind a later one would rewrite history the file already records;
 go to that time or later, or to Live, to commit. Live commits are never
 refused for this.

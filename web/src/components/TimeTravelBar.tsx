@@ -26,7 +26,14 @@ export function TimeTravelBar({ zone }: { zone?: string }) {
   const available = time?.available === true
   const pending = set.isPending
   const live = time?.live ?? true
-  const inert = !available || pending
+  // While a move is pending the controls refuse clicks via `aria-disabled`,
+  // never the `disabled` attribute: a disabled element drops keyboard focus,
+  // so a keyboard user would have to Tab back after every press (and the
+  // calendar's focus-return would be undone by the very next render).
+  // `disabled` is kept for what cannot be pressed at all: no history
+  // provider, or a step with nowhere to land.
+  const unavailable = !available
+  const busy = pending ? BUSY : ''
 
   const close = (): void => {
     setOpen(false)
@@ -51,21 +58,31 @@ export function TimeTravelBar({ zone }: { zone?: string }) {
         ) : null}
 
         {STEP_BUTTONS.slice(0, 3).map((b) => (
-          <StepButton key={b.step} def={b} target={time?.steps[b.key] ?? null} inert={inert} onStep={(step) => set.mutate({ step })} />
+          <StepButton
+            key={b.step}
+            def={b}
+            target={time?.steps[b.key] ?? null}
+            unavailable={unavailable}
+            pending={pending}
+            onStep={(step) => set.mutate({ step })}
+          />
         ))}
 
         <button
           ref={calendar}
           type="button"
-          className={`ws-btn num min-w-[14.5rem] justify-center ${
+          className={`ws-btn num min-w-[14.5rem] justify-center ${busy} ${
             live ? '' : 'border-warn bg-warn/10 font-semibold text-warn'
           }`}
           aria-haspopup="dialog"
           aria-expanded={open}
           aria-label={time ? `Choose the date and time. Now ${formatAppTime(time.at, zone)}` : 'Choose the date and time'}
           title={time ? `${formatNewYork(time.at)} (New York)` : undefined}
-          disabled={inert}
-          onClick={() => setOpen((v) => !v)}
+          disabled={unavailable}
+          aria-disabled={pending || undefined}
+          onClick={() => {
+            if (!pending) setOpen((v) => !v)
+          }}
         >
           <span aria-hidden="true">▦</span>
           {time ? formatAppTime(time.at, zone) : '…'}
@@ -81,17 +98,24 @@ export function TimeTravelBar({ zone }: { zone?: string }) {
         ) : null}
 
         {STEP_BUTTONS.slice(3).map((b) => (
-          <StepButton key={b.step} def={b} target={time?.steps[b.key] ?? null} inert={inert} onStep={(step) => set.mutate({ step })} />
+          <StepButton
+            key={b.step}
+            def={b}
+            target={time?.steps[b.key] ?? null}
+            unavailable={unavailable}
+            pending={pending}
+            onStep={(step) => set.mutate({ step })}
+          />
         ))}
 
         <button
           type="button"
-          className="ws-btn"
+          className={`ws-btn ${busy}`}
           aria-pressed={live}
-          disabled={pending}
+          aria-disabled={pending || undefined}
           title={live ? 'Showing the present' : 'Back to the present'}
           onClick={() => {
-            if (!live) set.mutate({ live: true })
+            if (!live && !pending) set.mutate({ live: true })
           }}
         >
           <span
@@ -119,25 +143,34 @@ export function TimeTravelBar({ zone }: { zone?: string }) {
   )
 }
 
+/** The dimmed look of a control refusing clicks while a move is pending. */
+const BUSY = 'aria-disabled:cursor-default aria-disabled:opacity-50'
+
 function StepButton({
   def,
   target,
-  inert,
+  unavailable,
+  pending,
   onStep,
 }: {
   def: (typeof STEP_BUTTONS)[number]
   target: string | null
-  inert: boolean
+  unavailable: boolean
+  /** A move is on its way: refuse the click but keep focus (see the bar). */
+  pending: boolean
   onStep: (step: (typeof STEP_BUTTONS)[number]['step']) => void
 }) {
   return (
     <button
       type="button"
-      className="ws-btn num"
+      className={`ws-btn num ${pending ? BUSY : ''}`}
       aria-label={def.label}
       title={target === null ? undefined : `${def.label}: ${formatNewYork(target)} (New York)`}
-      disabled={inert || target === null}
-      onClick={() => onStep(def.step)}
+      disabled={unavailable || target === null}
+      aria-disabled={pending || undefined}
+      onClick={() => {
+        if (!pending) onStep(def.step)
+      }}
     >
       {def.text}
     </button>

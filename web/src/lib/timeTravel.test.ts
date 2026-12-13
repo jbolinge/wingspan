@@ -9,6 +9,8 @@ import {
   newYorkTimeOf,
   sessionSlots,
   shiftMonth,
+  timeRefetchInterval,
+  TRAVELLING_REFETCH_MS,
   yearMonthOf,
 } from './timeTravel'
 
@@ -85,5 +87,28 @@ describe('sessionSlots', () => {
   })
   it('is empty without a session', () => {
     expect(sessionSlots(null)).toEqual([])
+  })
+})
+
+describe('timeRefetchInterval', () => {
+  const at = (iso: string) => Date.parse(iso)
+
+  it('live: re-reads just after the next minute boundary, so the label never lags a minute', () => {
+    // 11:00:01 -> 11:01:00.25; 11:00:59 -> 11:01:00.25.
+    expect(timeRefetchInterval({ live: true }, at('2026-08-31T16:00:01Z'))).toBe(59_250)
+    expect(timeRefetchInterval({ live: true }, at('2026-08-31T16:00:59Z'))).toBe(1_250)
+    expect(timeRefetchInterval({ live: true }, at('2026-08-31T16:00:00Z'))).toBe(60_250)
+    for (const ms of [0, 1, 17_345, 59_999]) {
+      const now = at('2026-08-31T16:00:00Z') + ms
+      expect((now + timeRefetchInterval({ live: true }, now)) % 60_000).toBe(250)
+    }
+  })
+
+  it('before the first answer it behaves as live', () => {
+    expect(timeRefetchInterval(undefined, at('2026-08-31T16:00:30Z'))).toBe(30_250)
+  })
+
+  it('travelling: every 30 s, nothing moves on its own', () => {
+    expect(timeRefetchInterval({ live: false }, at('2026-08-31T16:00:01Z'))).toBe(TRAVELLING_REFETCH_MS)
   })
 })
