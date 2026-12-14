@@ -42,10 +42,10 @@ code stops producing it.
 |---|---|---|
 | `wingspan-core` | domain model, a source-agnostic `LegRow` intermediate and the Legs CSV parser, trade assembly, P&L, reconciliation, warnings; shared market value types (`market.rs`); the TOS order *formatter* (`tos_format.rs`, the Model ticket's order lines); the commit planner/writer (`commit.rs`, pure: Legs text in, new Legs text out) (TOS order and statement parsers, now reached only from the core tests and `wingspan-cli export-legs`) | — |
 | `wingspan-pricing` | BSM, IV solver, forward calibration (put-call parity), bump-and-reprice greeks, weighted vega, risk-graph engine, what-if | core |
-| `wingspan-marketdata` | `SpotSource`/`OptionQuoteSource` traits; Schwab, tastytrade, yfinance bridge, cached snapshot, statement-IV, fixture providers; fallback chain + refresh loop | core, pricing |
+| `wingspan-marketdata` | `SpotSource`/`OptionQuoteSource`/`HistorySource` traits; Theta Data (`thetadata/`: live, history, the `thetadata-check` self-check), Schwab, tastytrade, yfinance bridge, cached snapshot, statement-IV, fixture providers; fallback chain + refresh loop; behind the `testing` feature, test doubles and the fake Theta Terminal (a `wiremock` server — the shipped binaries never enable the feature) | core, pricing |
 | `wingspan-app` | transport-free library: figment config, state, the service layer (`service.rs`), events, trade sources (sheet fetch, CSV, demo) + the on-disk source cache, the account registry (`accounts.rs`), diagnostics, demo book | all |
-| `wingspan-cli` | `wingspan-cli` binary: `validate`, `risk`, `doctor`, `dump-contract`, `export-legs` | wingspan-app |
-| `wingspan-devserver` | **dev-only** `wingspan-devserver` binary: axum API + SSE over `wingspan-app`'s service layer, embedded SPA (`embed-ui`) — for Playwright and the Vite dev loop, never shipped, always bound to `127.0.0.1` | wingspan-app |
+| `wingspan-cli` | `wingspan-cli` binary: `validate`, `risk`, `doctor`, `thetadata-check`, `dump-contract`, `export-legs` | wingspan-app |
+| `wingspan-devserver` | **dev-only** `wingspan-devserver` binary: axum API + SSE over `wingspan-app`'s service layer, embedded SPA (`embed-ui`) — for Playwright and the Vite dev loop, never shipped, always bound to `127.0.0.1`; `fake-thetadata` serves the fake Theta Terminal on a real socket | wingspan-app |
 | `web/src-tauri` (crate `wingspan-desktop`) | the shipped product: Tauri desktop app, shipped executable `wingspan` | wingspan-app |
 
 The shared market value types live in **core**, not marketdata, to keep the
@@ -129,7 +129,8 @@ the previous one landed.
   `wall()` is always the present. Valuation reads the travel clock (the
   fallback chain, `MarketService`, the cache/statement/fixture rungs,
   `AppState::now()`, valuation dates, the commit instant); the network
-  clients (Schwab, tastytrade, yfinance: tokens, budgets, cooldowns) get
+  clients (Theta Data, Schwab, tastytrade, yfinance: tokens, budgets,
+  cooldowns, the Theta Data caches) get
   the base clock, whose idea of now never moves. `AppState::wall_now()` is
   the present, and bounds every move: never the future.
 - **The history capability.** A provider that can serve the past implements
@@ -139,8 +140,13 @@ the previous one landed.
   an ordinary `FallbackChain` of `HistoryAt` adapters at T on a fixed clock,
   so every rule of the live ladder (dedup, calibration pairs, missing-quote
   counts) applies unchanged — minus the live "market is closed" sentence.
-  Today only the demo's `FixtureSource` is one; with none registered the
-  feature reports itself unavailable and the app is live-only.
+  Two implement it: the demo's `FixtureSource`, and `ThetaData`, which
+  `providers.rs` registers whenever `[thetadata] enabled` (independent of
+  the ladders). With none registered the feature reports itself unavailable
+  and the app is live-only. A `HistorySource` stamps every answer
+  `as_of = T`, and refuses an instant it cannot serve with
+  `MarketDataError::NoHistory` — a sentence naming the instant in New York
+  time, which the move relays as its 422.
 - **Fetch, then commit.** A move fetches everything first — the as-of book
   re-assembled from the source text kept in memory (never a network read,
   never the trade source), the expiry closes the as-of book needs
@@ -173,6 +179,39 @@ the previous one landed.
   book does not hold.
 - **Nothing persisted.** A rebuild (settings save, demo toggle) or a restart
   always comes back Live.
+
+## Displayed greeks (Theta Data's or Wingspan's)
+
+Every greek Wingspan shows is computed from its own solved IVs — unless
+`[thetadata] greeks = "thetadata"`, where the *displayed* now-greeks may be
+Theta Data's. The seam is explicit and opt-in, so the default path is
+bit-for-bit what it was:
+
+- `wingspan_pricing::displayed` takes an optional `ProviderGreeks` (per
+  quoted contract, already in Wingspan units). `Market::leg_analytics_with`,
+  `position_greeks_with`, `displayed_weighted_vega*` and
+  `chain_analytics_with` consult it **per greek**: a finite provider value
+  wins, anything else (gamma on Options Standard, no usable row, a settled
+  or expiring leg) is the computed value. XSP looks its SPXW proxy up and
+  scales by 0.1 (`pricing_proxy`), the same homogeneity the model uses; the
+  XSP chain's own-terms columns then go through the unchanged
+  `OptionChain::as_product`. With `None` — or an empty map — every function
+  returns exactly (`==`) what the old one does; the golden numbers do not
+  move.
+- `wingspan-app` decides whether to pass it: `provider_greeks_for(mode,
+  source, quotes)` is `Some` only when the mode is `thetadata` **and** the
+  snapshot's (or chain's) option source is `thetadata`. Any other rung —
+  Schwab, the cache, statement marks — is always computed.
+- The risk graph, T+n lines, the T+0 greek strip, what-ifs, the
+  compare/position overlays and model orders never take a `ProviderGreeks`:
+  they reprice hypotheticals no provider can quote. The risk-graph response
+  is byte-identical in both modes (a test proves it). `iv_hint` is never set
+  by Theta Data, so the IV solve cannot differ between modes either.
+- The wire says where each number came from, additively: `greeks_source`
+  (`delta`/`gamma`/`theta`/`vega`, each `"computed" | "thetadata" |
+  "mixed"`) on legs, trades, the portfolio, chain rows and the chain
+  response, plus `greeks_mode` on the snapshot (`docs/IPC.md`). The SPA's
+  `GreeksSourceBadge` is driven by those fields, never by the setting alone.
 
 ## The Model tab: chain reads and model legs
 
@@ -364,7 +403,8 @@ worst, never a registry entry that breaks boot.
 | vol dynamics (e.g. sticky-delta) | one impl of the `VolDynamics` trait in pricing |
 | an underlying | one row in the settlement-rules table (`contract.rs`); an index priced as a fraction of another (XSP = SPX ÷ 10) is one more row in `INDEX_PROXIES` there |
 | a graph line type | one `GraphDate` variant + SPA legend entry |
-| a history provider (past dates, e.g. ThetaData) | one impl of `HistorySource` in `wingspan-marketdata` + `ProviderRegistry::history` in `providers.rs`; the time bar enables itself |
+| a history provider (past dates, like `ThetaData`) | one impl of `HistorySource` in `wingspan-marketdata` + `ProviderRegistry::history` in `providers.rs`; the time bar enables itself |
+| a provider whose greeks can be displayed | fill `OptionQuote::greeks_hint` (Wingspan units) and widen `provider_greeks_for` in `state.rs` to that provider's name; `greeks_source` then reports it |
 | a trade source (e.g. a broker API) | one impl of `TradeSource` in `wingspan-app` + one `SourceRef`/`SourceKind` variant |
 
 Manual leg entry is the seam this leaves open — `Vec<LegRow>` →

@@ -78,8 +78,10 @@ same spelling in any `curl` you run. Wingspan never rewrites the host.
 
 **Your own ladder.** If your `wingspan.toml` already lists
 `spot_sources`/`option_sources` (an older install, or one you edited), it
-keeps them — Theta Data is then never asked. Settings and Diagnostics say so
-with the exact lines to paste:
+keeps them — Theta Data is then never asked. Diagnostics (its `ladder` row),
+`wingspan-cli doctor` and the resolved config's `provider_notes` (Data
+health) say so with the exact lines to paste — your own list with
+`"thetadata"` put first:
 
 ```
 [thetadata] is enabled, but [market] spot_sources and option_sources in wingspan.toml do not name it, so Theta Data is never asked. To use it first, set: spot_sources = ["thetadata", "schwab", "yfinance", "cache"]; option_sources = ["thetadata", "schwab", "yfinance", "cache", "statement"]
@@ -229,8 +231,9 @@ bar is live. Moving to a past instant T:
 - a date before your subscription's first date (table above), a weekend or
   a holiday says `thetadata: no historical data: …` with the New York time
   it asked for, and the bar stays where it was;
-- answers are cached (512 entries), so moving back and forth is cheap;
-  errors are never cached;
+- answers are cached (512 entries, least recently used out), so moving back
+  and forth is cheap; only a minute that has ended is cached, and errors and
+  empty answers never are (nor today's contract list);
 - "Data from the previous day isn't available from 00:00 ET to 01:45 ET"
   (vendor), so very early in the morning yesterday may say no data.
 
@@ -253,7 +256,7 @@ Wingspan turns each into one sentence (`thetadata returned HTTP {status}:
 | `more than one Theta Terminal is running with your login — close the others` (478) | two terminals | close one |
 | `the Theta Terminal is still starting up — try again in a minute` (571) | starting | wait |
 | `the Theta Terminal hit an internal error: …` (572), `general error` (470) | vendor side | retry later |
-| `thetadata was rate limited (…)` (429) | queue overflow | transient |
+| `thetadata rate-limited us; gave up after 4 attempt(s)` (429) | queue overflow | transient |
 | `expected JSON from …` | something else answered at that address | fix `base_url` |
 
 Diagnostics' **terminal** row (Run checks) reads the MDDS status:
@@ -271,16 +274,32 @@ the terminal is a valid setup.
 | unavailable | the terminal does not answer at all |
 
 On Options Standard the expected 471 from `greeks/all` is **not** a
-degradation; Settings just says `gamma computed by Wingspan (Options
-Standard)`.
+degradation; Settings just says `delta, theta and vega from Theta Data; gamma
+computed by Wingspan (Options Standard)`.
+
+The Settings card's status line is what the running client last learnt — it
+does no I/O of its own, so it is as fresh as the last refresh:
+
+| line | when |
+|---|---|
+| `not asked yet — the next refresh asks it` | nothing asked since the app started |
+| `answering — last answer at HH:MM:SS New York time` | the last request answered |
+| the error sentence (table above) | the last spot or option request failed; shown in the warning colour when the terminal could not be reached |
+
+In `thetadata` greeks mode a second line says where greeks come from:
+`delta, gamma, theta and vega from Theta Data (Options Pro)`, `delta, theta
+and vega from Theta Data; gamma computed by Wingspan (Options Standard)`,
+`not asked yet`, or the greeks error followed by `— every greek is computed
+by Wingspan`.
 
 ## `wingspan-cli thetadata-check`
 
 A self-test against your real terminal, for the first run and for bug
 reports. It asks every endpoint above once and prints, per request, the
-outcome, HTTP status, time, row count, the exact URL path and query, and a
-sample row; then the units cross-check table; then a result line. It prints
-no secrets (there are none to print), so the output is safe to paste.
+outcome (`PASS`/`FAIL`/`SKIP`), HTTP status, time, row count, the exact path
+and query sent, and one parsed sample row (cut at 300 characters); then the
+units cross-check table; then a result line. It prints no secrets (there are
+none to print), so the output is safe to paste.
 
 ```sh
 wingspan-cli thetadata-check                       # uses [thetadata] base_url
@@ -291,15 +310,88 @@ wingspan-cli thetadata-check --json > check.json
 | exit | meaning |
 |---|---|
 | 0 | every required check passed (optional ones — volume, open interest, `greeks/all` — may fail) |
-| 1 | a required check failed |
-| 2 | the base URL is not usable, or a usage error |
+| 1 | a required check failed or was skipped |
+| 2 | the base URL is not usable (nothing was asked), or a usage error |
 
-It runs even with `[thetadata] enabled = false`. The history checks use the
-previous trading day at 10:00, 12:00 and 16:00 New York time.
+It runs even with `[thetadata] enabled = false` (it says so under the
+header). It never changes what the running app knows — it is a separate
+process with its own client — and it asks for greeks whatever `greeks` is set
+to.
 
-`wingspan-cli doctor --probe` also has a **Theta Data** section (terminal,
-index data, greeks data, the ladders, time travel); without `--probe` it
-does not contact the terminal.
+**Which day it asks about.** The session is the date of the terminal's latest
+SPX print (the live index snapshot) — on a weekend or before the open that is
+the last session the terminal has — or today's New York date when the index
+cannot be read. From it: `P` = the trading day before; `E` = the first SPXW
+expiration at least 7 days after the session (from the live list); `E'` = the
+first SPXW expiration at least 7 days after `P` among the contracts listed on
+`P`. The header's time is when the check ran.
+
+The checks, in order (required unless marked optional):
+
+| # | name | endpoint |
+|---|---|---|
+| 1 | `terminal status` (passes only on `CONNECTED`) | `/terminal/mdds/status` |
+| 2 | `SPX live price` | `/index/snapshot/price` |
+| 3 | `SPX close on P` | `/index/history/eod` |
+| 4–5 | `SPX expirations`, `SPXW expirations` | `/option/list/expirations` |
+| 6 | `option quotes, SPXW E` | `/option/snapshot/quote` |
+| 7 | `option volume, SPXW E` *(optional)* | `/option/snapshot/ohlc` |
+| 8 | `open interest, SPXW E` *(optional)* | `/option/snapshot/open_interest` |
+| 9 | `greeks first order, SPXW E` | `/option/snapshot/greeks/first_order` |
+| 10 | `greeks all (Options Pro), SPXW E` *(optional)* | `/option/snapshot/greeks/all` |
+| 11–13 | `SPX at 10:00 / 12:00 / 16:00 on P` | `/index/at_time/price` |
+| 14 | `contracts listed on P` | `/option/list/contracts/quote` (`symbol=SPX,SPXW`; on a 473/475 it asks `SPXW` alone and says so) |
+| 15–17 | `option quotes at 10:00 / 12:00 / 16:00 on P, SPXW E'` | `/option/at_time/quote` |
+| 18 | `historical greeks at 12:00 on P, SPXW E'` | `/option/history/greeks/first_order` |
+
+A 2xx with at least one row passes; a 472 or an empty answer fails with `no
+data for this request`. A check whose input is missing (no SPXW expiration
+listed, no contract list for `P`) is `SKIP` with the reason; if the status
+endpoint gets no HTTP answer at all, every other check is skipped with `the
+terminal did not answer`.
+
+The cross-check takes the call and the put at the strike nearest SPX on `E`
+that both have a two-sided quote and a greeks row (from check 10 if it
+passed, else check 9), prices them with Wingspan's own model from those two
+quotes alone (spot = check 2, else the greeks rows' `underlying_price`), and
+prints both. What it printed against the fake terminal (Options Standard,
+abridged):
+
+```
+Theta Data self-check against http://127.0.0.1:39045/v3 at 2026-12-14 17:52 New York time
+No secrets below; safe to paste.
+
+PASS  200      6 ms       1 row   terminal status — CONNECTED
+      GET /terminal/mdds/status
+PASS  200      3 ms       1 row   SPX live price
+      GET /index/snapshot/price?symbol=SPX&format=json
+      sample: {"ext":0,"price":7750.01,"symbol":"SPX","timestamp":"2026-12-14T17:52:12.789"}
+…
+FAIL  471      1 ms       0 rows  greeks all (Options Pro), SPXW 2026-12-21
+      GET /option/snapshot/greeks/all?symbol=SPXW&expiration=20261221&format=json
+      thetadata returned HTTP 471: your Theta Data subscription does not include gamma and the other second-order greeks (Options Pro)
+…
+
+Greeks unit cross-check (Wingspan units: per index point, per calendar day, per vol point)
+  contract              greek   Theta Data raw   Theta Data   Wingspan    ratio
+  SPXW261221C7750       delta           0.5133       0.5133     0.5134    1.000
+  SPXW261221C7750       gamma                —            —     0.0020        —
+  SPXW261221C7750       theta          -5.9463      -5.9463    -6.1703    0.964
+  SPXW261221C7750       vega          425.4243       4.2542     4.2544    1.000
+  SPXW261221P7750       delta          -0.4864      -0.4864    -0.4864    1.000
+  …
+A ratio near 100 or 0.01 on vega, or near 365 on theta, means a unit is wrong.
+
+Result: PASS — 15 of 15 required checks passed; 1 of 3 optional checks failed
+```
+
+(Theta is a few percent apart even on the fake: Theta Data's is the
+instantaneous rate per day, Wingspan's is one calendar day's actual decay.)
+
+`wingspan-cli doctor` also has a **Theta Data** section (base URL, greeks,
+terminal, index data, greeks data, the ladders, time travel); only `doctor
+--probe` contacts the terminal, and a terminal that is not running is a
+`[warn]`, never a `[fail]`.
 
 ## Developing without a terminal
 
@@ -314,8 +406,11 @@ wingspan-devserver fake-thetadata --port 25599 [--options-tier value|standard|pr
     [--latency-ms 200]
 ```
 
-and set `base_url = "http://127.0.0.1:25599/v3"`. The fake is a dev tool;
-it is never in the shipped app or CLI.
+and set `base_url = "http://127.0.0.1:25599/v3"` (`--port 0` picks a free
+port and prints it). It prices from the fixture surface at the real clock, so
+the app, `thetadata-check` and time travel all work against it. The fake is a
+dev tool; it is never in the shipped app or CLI (`scripts/check_no_transport.sh`
+proves neither links `wiremock`).
 
 ## Known unknowns
 

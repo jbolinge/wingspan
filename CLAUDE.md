@@ -14,18 +14,23 @@ provider specs and the golden acceptance numbers.
   test-only). Pure + synchronous; no I/O beyond file reads.
 - `crates/wingspan-pricing` — BSM, IV solver, forwards, bumped greeks,
   weighted vega, risk-graph engine.
-- `crates/wingspan-marketdata` — provider traits + Schwab/tastytrade/
-  yfinance/cache/statement-IV/fixture sources and the fallback chain.
+- `crates/wingspan-marketdata` — provider traits (spot, option quotes,
+  history) + Theta Data (`thetadata/`: the local Theta Terminal — live,
+  history and the `thetadata-check` self-check)/Schwab/tastytrade/yfinance/
+  cache/statement-IV/fixture sources and the fallback chain. Feature
+  `testing` (tests and the devserver only, never the shipped binaries) adds
+  the test doubles and the fake Theta Terminal (a `wiremock` server).
 - `crates/wingspan-app` — transport-free library: config, state, the service
   layer, events, trade sources (the Google Sheet fetch, the CSV file, the
   cache), diagnostics, demo book.
 - `crates/wingspan-cli` — `wingspan-cli` binary: `validate`, `risk`, `doctor`,
-  `dump-contract`, `export-legs` (fixture tooling). Ships alongside the app
-  as a sidecar.
+  `thetadata-check`, `dump-contract`, `export-legs` (fixture tooling). Ships
+  alongside the app as a sidecar.
 - `crates/wingspan-devserver` — **dev-only** `wingspan-devserver` binary: clap
   CLI, axum API, SSE, embedded SPA (`--features embed-ui`); never shipped,
   always bound to `127.0.0.1`. It exists so Playwright and the Vite dev loop
-  can drive the same service layer over HTTP.
+  can drive the same service layer over HTTP; `fake-thetadata` serves the
+  fake Theta Terminal for driving the app against "Theta Data" by hand.
 - `web/src-tauri/` — crate `wingspan-desktop`: the shipped Tauri desktop app,
   executable `wingspan`. **This is the product.**
 - `web/` — React 19 + TS + Vite + Tailwind v4 + ECharts + TanStack Query +
@@ -91,4 +96,13 @@ provider specs and the golden acceptance numbers.
   from, takes a path from JS. The four path-shaped settings (`[yfinance]
   python`, `[schwab] token_path`/`env_file`, `[tastytrade] env_file`) are
   written only by Rust-side pickers, each behind its own confirmation dialog
-  naming the file and what it will be used for.
+  naming the file and what it will be used for. `[thetadata] base_url` is
+  not one of them: it is validated text, not a path (http/https, a host, no
+  userinfo/query/fragment, no path but `/v3` — `normalize_base_url`, on
+  config load and on the settings patch), and it is not a secret.
+- Nothing may depend on a real Theta Terminal or the network: Theta Data is
+  on by default, so every test that builds real providers sets
+  `[thetadata] enabled = false` (or `WINGSPAN_THETADATA__ENABLED=false`) or
+  points `base_url` at the fake terminal. The Theta Data client only ever
+  requests the closed `Endpoint` set — never add a function that takes a
+  path (`/v3/terminal/shutdown` stops the user's terminal).

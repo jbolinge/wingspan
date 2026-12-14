@@ -2,7 +2,7 @@
 
 **SPX options position dashboard & risk analyzer.** Wingspan imports the
 legs of your trades from a Google Sheet or a CSV, prices them with live
-(Schwab or tastytrade) or delayed (yfinance) market data, and draws an
+(Theta Data, Schwab or tastytrade) or delayed (yfinance) market data, and draws an
 OptionNetExplorer-style risk graph. It is a Tauri desktop app for Linux:
 a Rust core with a React front end in a WebKitGTK window. Nothing leaves
 your machine except the market-data and sheet requests you configure.
@@ -57,13 +57,19 @@ your machine except the market-data and sheet requests you configure.
   app — positions, P&L, greeks, the risk graph, the chain, Commit — treats
   it as "now", as OptionNet Explorer's date picker does: a trade opened
   later is not there yet, and a position whose contracts have all expired
-  is under Closed. **Live** comes back to the present. It needs a market-data
-  provider with historical option prices; none of the live providers has
-  them yet, so on a real book the control is shown disabled with a sentence
-  saying why (the demo book's synthetic prices have a history to try it on).
-- **Market data** — Schwab or tastytrade live quotes, falling back to a
-  yfinance bridge, a cached snapshot or statement marks, each labelled
-  honestly with a status pill and per-cell staleness.
+  is under Closed. **Live** comes back to the present. The past comes from
+  **Theta Data** (whatever history your subscription covers); without it the
+  control is shown disabled with a sentence saying why (the demo book's
+  synthetic prices have a history to try it on).
+- **Market data** — Theta Data (through the Theta Terminal on your machine),
+  Schwab or tastytrade live quotes, falling back to a yfinance bridge, a
+  cached snapshot or statement marks, each labelled honestly with a status
+  pill and per-cell staleness. The default order is Theta Data → Schwab →
+  tastytrade → Yahoo Finance → cache.
+- **Greeks** — Wingspan solves its own IVs and greeks; with Theta Data you
+  may instead show Theta Data's delta, theta and vega (and gamma on Options
+  Pro) in the positions, totals, chain and Model ticket, each marked with
+  where it came from. The risk graph is always Wingspan's model.
 - **Data health** and **Closed trades** — every warning with its fix, and
   the history with realized P&L, fees, win rate and average days held.
 
@@ -84,7 +90,8 @@ it (both live behind the status bar's **account** button, which also offers
 found before loading anything, caches the last fetch so an offline launch
 still shows the book (marked stale),
 and **Clear trades** deletes nothing of yours. Market data is configured in
-**Settings**; see [`docs/SCHWAB.md`](docs/SCHWAB.md),
+**Settings**; see [`docs/THETADATA.md`](docs/THETADATA.md),
+[`docs/SCHWAB.md`](docs/SCHWAB.md),
 [`docs/TASTYTRADE.md`](docs/TASTYTRADE.md) and
 [`docs/CONFIG.md`](docs/CONFIG.md).
 
@@ -111,10 +118,10 @@ HTTP on `127.0.0.1` for Vite and Playwright; it is never shipped.
 | --- | --- |
 | `crates/wingspan-core` | Domain model, Legs table parser, leg assembly, P&L, reconciliation |
 | `crates/wingspan-pricing` | Black-Scholes, IV solver, forwards, greeks, weighted vega, risk-graph engine |
-| `crates/wingspan-marketdata` | Schwab, tastytrade, yfinance, cache and statement sources, and the fallback chain |
+| `crates/wingspan-marketdata` | Theta Data, Schwab, tastytrade, yfinance, cache and statement sources, the history source, and the fallback chain |
 | `crates/wingspan-app` | Transport-free application layer: config, state, services, trade sources, diagnostics |
-| `crates/wingspan-cli` | `wingspan-cli` — `validate`, `risk`, `doctor`, fixture tooling; ships as a sidecar |
-| `crates/wingspan-devserver` | Dev-only HTTP/SSE server with the embedded SPA |
+| `crates/wingspan-cli` | `wingspan-cli` — `validate`, `risk`, `doctor`, `thetadata-check`, fixture tooling; ships as a sidecar |
+| `crates/wingspan-devserver` | Dev-only HTTP/SSE server with the embedded SPA, and a fake Theta Terminal |
 | `web/src-tauri` | `wingspan-desktop` — the shipped Tauri app |
 | `web/` | React 19 + TypeScript + Vite + Tailwind + ECharts SPA |
 | `fixtures/` | Anonymised test fixtures and the synthetic demo book |
@@ -123,7 +130,7 @@ HTTP on `127.0.0.1` for Vite and Playwright; it is never shipped.
 
 - [`docs/DESKTOP.md`](docs/DESKTOP.md) — install, configure, run, build
 - [`docs/CONFIG.md`](docs/CONFIG.md) — every config key
-- [`docs/SCHWAB.md`](docs/SCHWAB.md) / [`docs/TASTYTRADE.md`](docs/TASTYTRADE.md) — the market-data providers
+- [`docs/THETADATA.md`](docs/THETADATA.md) / [`docs/SCHWAB.md`](docs/SCHWAB.md) / [`docs/TASTYTRADE.md`](docs/TASTYTRADE.md) — the market-data providers
 - [`docs/DATA-FORMATS.md`](docs/DATA-FORMATS.md) — the Legs table spec
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — crate map and extension points
 - [`docs/IPC.md`](docs/IPC.md) — the frozen IPC contract

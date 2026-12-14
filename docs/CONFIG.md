@@ -138,9 +138,14 @@ A second live source, alongside Schwab — SPX spot and SPX/SPXW option quotes
 over an OAuth2 personal grant. See `docs/TASTYTRADE.md` for how to mint the
 grant and what each health sentence means.
 
-**Off by default, and not in the `[market]` ladders.** Turning it on is two
-deliberate acts: `enabled = true` here, *and* naming `"tastytrade"` in
-`spot_sources`/`option_sources`. An upgrade changes nothing until you do both.
+**Off by default, but already a rung of the default ladders** (since 0.8.0:
+`thetadata → schwab → tastytrade → yfinance → cache`). Turning it on is one
+deliberate act: `enabled = true` here. Until then its rung answers "disabled
+by [tastytrade] enabled = false" and the chain moves on — it only ever speaks
+when Theta Data and Schwab above it both fail, and Diagnostics grades that
+row a note, not a warning. A `wingspan.toml` that spells out its own
+`spot_sources`/`option_sources` keeps them, so there you still have to name
+`"tastytrade"` yourself.
 
 | key | default | meaning |
 |---|---|---|
@@ -188,6 +193,45 @@ point a bearer token at someone else's server.
 off-hours staleness is indistinguishable from a delayed feed, so an automatic
 detector would cry wolf every evening.
 
+## [thetadata]
+Theta Data, through the Theta Terminal running on this machine — SPX spot,
+SPX/SPXW quotes, the chain's volume and open interest, optionally Theta Data's
+own greeks, and the history behind time travel. See `docs/THETADATA.md`.
+
+**On by default and first in both default ladders.** There are no
+credentials: the terminal holds the Theta Data login, so these three keys are
+everything, and all three are on the settings card (Settings → Market data →
+Theta Data, above Schwab).
+
+| key | default | meaning |
+|---|---|---|
+| `enabled` | `true` | `false`: its ladder rung answers "disabled by [thetadata] enabled = false", and there is no history source (the date/time bar stays off) |
+| `base_url` | `"http://127.0.0.1:25503/v3"` | the terminal's address; `/v3` optional |
+| `greeks` | `"computed"` | `"computed"` (Wingspan's own, as before) or `"thetadata"` (displayed greeks from Theta Data where it provides them; the risk graph stays modeled). Anything else does not load |
+
+`base_url` is **validated text, not a path** — the one provider setting the
+settings card sends as free text. On load *and* on Save it must be `http://`
+or `https://`, have a host, carry no user name/password, query or fragment,
+and have no path other than `/v3` (a trailing `/` is trimmed; a missing `/v3`
+is added). Anything else is refused with one sentence — `[thetadata] base_url
+= "ftp://x" is not usable: it must start with http:// or https://` — and the
+file is left untouched (a hand-edited file with a bad URL does not load; the
+app boots on the defaults with that sentence in the dialog). The stored form is
+canonical (`http://localhost:25503` is saved as `http://localhost:25503/v3`);
+the host spelling is kept verbatim, because the terminal refuses a switch
+between `127.0.0.1` and `localhost` (its error 476). A non-loopback host is
+allowed. The URL is not a secret: it appears in `app_config`, Diagnostics and
+the log. Because no path but `/v3` is accepted, nothing in config can steer a
+request at `/v3/terminal/shutdown`.
+
+There are deliberately no keys for timeouts, concurrency or retries (10 s
+snapshots / 60 s history / 2 s connect, 4 requests in flight, 429 and 571
+retried three times); `docs/THETADATA.md` explains each.
+
+Environment overrides: `WINGSPAN_THETADATA__ENABLED=false`,
+`WINGSPAN_THETADATA__BASE_URL=http://127.0.0.1:25510/v3`,
+`WINGSPAN_THETADATA__GREEKS=thetadata`.
+
 ## .env
 
 Read by `wingspan-cli` and `wingspan-devserver` only, never by the desktop
@@ -213,33 +257,42 @@ the middle rung") and keeps going on the cache and the statement marks.
 ## [market]
 | key | default |
 |---|---|
-| `spot_sources` | `["schwab", "yfinance", "cache"]` |
-| `option_sources` | `["schwab", "yfinance", "cache", "statement"]` |
+| `spot_sources` | `["thetadata", "schwab", "tastytrade", "yfinance", "cache"]` |
+| `option_sources` | `["thetadata", "schwab", "tastytrade", "yfinance", "cache", "statement"]` |
 | `refresh_secs_open` / `refresh_secs_closed` | `15` / `300` (at least `1`) |
 | `pause_when_hidden` | `false` (stop fetching while the desktop window is hidden or minimised — losing keyboard focus is *not* that: a dashboard behind another window, or on a second monitor, keeps refreshing; regaining focus asks for a fresh snapshot, debounced to one request per 5 s) |
 | `state_dir` | `~/.local/share/com.jbolinge.wingspan/state` |
 
-The legal source names are `schwab`, `tastytrade`, `yfinance` and `cache`,
-best first; `option_sources` also takes `statement`. Statement marks are
+The legal source names are `thetadata`, `schwab`, `tastytrade`, `yfinance`
+and `cache`, best first; `option_sources` also takes `statement`. Statement marks are
 option-only — they are the marks off your own statements, and a statement
 carries no index quote — so naming `statement` in `spot_sources` is refused.
 `fixture` is not a legal name in either list: the synthetic surface exists
 only for `--demo`, which writes its own ladders and never reads `[market]`, so
 naming it here could only ever produce "no spot source named `fixture` is
 configured".
-`tastytrade` is deliberately absent from both defaults — adding it is one edit (`spot_sources = ["tastytrade",
-"schwab", "yfinance", "cache"]`), and it does nothing until `[tastytrade]
-enabled = true` as well.
+The defaults changed in 0.8.0 (they were `["schwab", "yfinance", "cache"]`
+and `["schwab", "yfinance", "cache", "statement"]`): Theta Data first, then
+tastytrade between Schwab and yfinance — the hierarchy is **Theta Data →
+Schwab → tastytrade → Yahoo Finance**. A provider that is switched off or not
+configured is still a rung; it answers with its reason and the chain asks the
+next one. **An existing `wingspan.toml` that spells out either list keeps its
+order** — it is never rewritten. While `[thetadata] enabled = true` and a
+configured list does not name `thetadata`, the app files a note under
+`thetadata` (boot notes, Diagnostics' `ladder` row, `wingspan-cli doctor`)
+with the exact lines to paste, e.g.
+`spot_sources = ["thetadata", "schwab", "yfinance", "cache"]`.
 
 The two ladders are **config-file only**: like `[market] state_dir`, they have
 no settings-card field, so today you change them by hand in `wingspan.toml`.
-That is the asymmetry to watch when turning tastytrade on — `[tastytrade]
-enabled` *is* a card toggle, but naming `"tastytrade"` in the ladders is not.
+That is the asymmetry to watch with a hand-written ladder — `[tastytrade]
+enabled` and `[thetadata] enabled` *are* card toggles, but naming a provider in
+the ladders is not.
 
 A source list **carried by a `settings_update` patch** that is **empty**, or
 that names something which is not a provider, is refused with one sentence and
 `wingspan.toml` is left untouched — `[market] spot_sources names "tastytrde",
-which is not a provider — pick from schwab, tastytrade, yfinance, cache`, or
+which is not a provider — pick from thetadata, schwab, tastytrade, yfinance, cache`, or
 `[market] option_sources is empty — an empty ladder has nothing to fall back
 to`. The list of names in that sentence is the one legal for the key it names,
 so `statement` appears in it only for `option_sources`. Nothing in the window
