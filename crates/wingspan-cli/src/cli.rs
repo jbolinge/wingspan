@@ -2,8 +2,9 @@
 //!
 //! The product is the desktop app; these are what `docs/DOMAIN.md` calls the user's
 //! sanity checks — `validate` (does the app read my book the way I do?),
-//! `risk` (the curve as numbers) and `doctor` (why is the data not live?, and
-//! what the Schwab token looks like) — plus `dump-contract`, the drift
+//! `risk` (the curve as numbers), `doctor` (why is the data not live?, and
+//! what the Schwab token looks like) and `thetadata-check` (what does my
+//! Theta Terminal actually answer?) — plus `dump-contract`, the drift
 //! detector CI runs. All of them are deliberately usable with no network, no
 //! window and no UI build.
 
@@ -17,7 +18,7 @@ use wingspan_app::config::Config;
 use wingspan_app::source::SourceRequest;
 use wingspan_app::state::AppOptions;
 
-use crate::{doctor, dump_contract, export_legs, risk, validate};
+use crate::{doctor, dump_contract, export_legs, risk, thetadata_check, validate};
 
 // `demo_legs_csv` and `pin_to` live beside the fixtures they describe, in
 // `wingspan_app::demo`. Re-exported so every `crate::cli::` call site here
@@ -28,7 +29,7 @@ pub use wingspan_app::demo::{demo_legs_csv, pin_to};
 #[command(
     name = "wingspan-cli",
     version,
-    about = "Wingspan's headless checks: validate, risk, doctor, dump-contract, export-legs",
+    about = "Wingspan's headless checks: validate, risk, doctor, thetadata-check, dump-contract, export-legs",
     long_about = None,
 )]
 pub struct Cli {
@@ -53,6 +54,13 @@ pub enum Command {
     Risk(RiskArgs),
     /// Check config, the trade source, python, the token file and the providers.
     Doctor(DoctorArgs),
+    /// Ask a running Theta Terminal for every endpoint Wingspan uses and print
+    /// what came back, with Theta Data's greeks beside Wingspan's own.
+    ///
+    /// Run it once, on the machine with the terminal: it settles the unit
+    /// questions `docs/THETADATA.md` cannot answer without one. Exits 0 when
+    /// every required endpoint passed, 1 when one failed, 2 for a bad URL.
+    ThetadataCheck(ThetadataCheckArgs),
     /// Dump every API response for the demo book as JSON (the frozen contract
     /// web/e2e/fixtures/contract holds; CI re-dumps and diffs it).
     DumpContract(DumpContractArgs),
@@ -109,6 +117,16 @@ pub struct DoctorArgs {
     pub probe: bool,
 }
 
+#[derive(Debug, Default, Args)]
+pub struct ThetadataCheckArgs {
+    /// Use this terminal address instead of `[thetadata] base_url`.
+    #[arg(long, value_name = "URL")]
+    pub base_url: Option<String>,
+    /// Print the report as JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Debug, Args)]
 pub struct ExportLegsArgs {
     /// Folder holding `Open Trades` / `Closed Trades` / `Daily Trade Statement`.
@@ -153,6 +171,7 @@ async fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Validate(args) => validate::run(&loaded.config, &args).await,
         Command::Risk(args) => risk::run(&loaded.config, &args).await,
         Command::Doctor(args) => doctor::run(&loaded, &args).await,
+        Command::ThetadataCheck(args) => thetadata_check::run(&loaded.config, &args).await,
         Command::DumpContract(args) => dump_contract::run(&args).await,
         Command::ExportLegs(args) => export_legs::run(&loaded.config, &args),
     }

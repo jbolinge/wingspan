@@ -1,7 +1,9 @@
 {
   "market": {
     "option_sources": [
+      "thetadata",
       "schwab",
+      "tastytrade",
       "yfinance",
       "cache",
       "statement"
@@ -10,7 +12,9 @@
     "refresh_secs_closed": 300,
     "refresh_secs_open": 15,
     "spot_sources": [
+      "thetadata",
       "schwab",
+      "tastytrade",
       "yfinance",
       "cache"
     ],
@@ -63,6 +67,11 @@
     "env_file": null,
     "refresh_token_env": "TASTYTRADE_REFRESH_TOKEN",
     "sandbox": false
+  },
+  "thetadata": {
+    "base_url": "http://127.0.0.1:25503/v3",
+    "enabled": true,
+    "greeks": "computed"
   },
   "trades": {
     "cache": true,

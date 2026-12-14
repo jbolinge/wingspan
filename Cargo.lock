@@ -6226,6 +6226,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "chrono-tz",
  "clap",
  "csv",
  "rust_decimal",
@@ -6264,6 +6265,7 @@ version = "0.7.0"
 dependencies = [
  "arboard",
  "chrono",
+ "chrono-tz",
  "dirs 7.0.0",
  "futures",
  "rfd",
@@ -6282,6 +6284,7 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "wingspan-app",
+ "wingspan-marketdata",
 ]
 
 [[package]]
@@ -6303,6 +6306,7 @@ dependencies = [
  "tracing-subscriber",
  "wingspan-app",
  "wingspan-core",
+ "wingspan-marketdata",
 ]
 
 [[package]]

@@ -26,7 +26,11 @@ fn wingspan_env(config: Option<&Path>, args: &[&str], env: &[(&str, &Path)]) -> 
     }
     command
         .env("XDG_CONFIG_HOME", scratch.join("config"))
-        .env("XDG_STATE_HOME", scratch.join("state"));
+        .env("XDG_STATE_HOME", scratch.join("state"))
+        // Default-on, and 127.0.0.1:25503 is where a real terminal would
+        // listen: nothing here may depend on whether one does. The Theta Data
+        // tests (`thetadata_check.rs`) point at a fake instead.
+        .env("WINGSPAN_THETADATA__ENABLED", "false");
     for (key, value) in env {
         command.env(key, value);
     }

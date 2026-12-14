@@ -44,13 +44,14 @@ No request body.
 {
   "as_of": "2026-08-31T14:30:02Z",    // when the ladder ran — a refresh time, not a data age
   "data_as_of": "2026-08-31T14:29:58Z", // oldest timestamp behind it (spot + every quote)
-  "spot_source": "schwab",            // "schwab" | "tastytrade" | "yfinance" | "cache" | "statement" | "fixture"
+  "spot_source": "schwab",            // "thetadata" | "schwab" | "tastytrade" | "yfinance" | "cache" | "statement" | "fixture" ("thetadata" since 0.8.0)
   "option_source": "yfinance",
   "degraded": ["Schwab: token file missing", "yfinance quotes are ~15 min delayed"],
   "spot": { "symbol": "SPX", "last": 6501.25, "change": -12.5, "as_of": "..." },
   "quote_count": 14,
   "market_open": true,
-  "historical": false                 // additive since 0.7.0
+  "historical": false,                // additive since 0.7.0
+  "greeks_mode": "computed"           // additive since 0.8.0: "computed" | "thetadata"
 }
 ```
 `quote_count` counts every quote in the snapshot: the book's contracts and
@@ -62,6 +63,14 @@ market at that instant, `as_of` **is** that instant, and its age against the
 wall clock means nothing — the SPA's provider pill reads `HISTORY · <source>`
 and never STALE/DELAYED/OFFLINE on that account. An older server sends no
 field; read it as `false`.
+
+`greeks_mode` (additive since 0.8.0) echoes `[thetadata] greeks` as the app is
+running it: `"thetadata"` only when `[thetadata]` is enabled **and** the
+setting says so, else `"computed"` — always `"computed"` in the demo, which
+has no Theta Data client. It is what the SPA's greeks indicator reads for its
+"Greeks: Theta Data" wording; whether a *particular* number is Theta Data's
+is `greeks_source` on the object that carries it (below), never this field.
+An older server sends none; read it as `"computed"`.
 
 ### `trades`
 No request body. Open trades + portfolio stats.
@@ -93,7 +102,8 @@ No request body. Open trades + portfolio stats.
   "realized": -433.0,                  // pre-fee: closed lots + expired legs' (settlement − cost)
   "fees": 3.78,
   "greeks": Greeks,                    // position greeks from OUR solved IVs
-  "weighted_vega": -812.4,             // against portfolio_all.weighted_vega_reference; rows sum to portfolio_all
+  "weighted_vega": -812.4,             // against portfolio_all.weighted_vega_reference; rows sum to portfolio_all (its origin is greeks_source.vega)
+  "greeks_source": GreeksSource,       // additive since 0.8.0; "mixed" where the legs disagree
   "staleness_secs": 12,                // age of the worst quote backing pnl
   "staleness_partial": false,          // additive since 0.5.1: some unexpired leg has no quote at all
   "warnings": [ Warning, ... ],
@@ -116,8 +126,9 @@ No request body. Open trades + portfolio stats.
   "mark": 18.55, "bid": 18.4, "ask": 18.7,
   "iv": 0.1712,                        // OUR solved IV
   "greeks": Greeks,                    // per-contract, NOT x qty; SPX-point exposure (an XSP leg's are 0.1 x its SPXW proxy's)
+  "greeks_source": GreeksSource,       // additive since 0.8.0: where each of those four came from
   "dte": 21,
-  "quote_as_of": "...", "quote_source": "yfinance"
+  "quote_as_of": "...", "quote_source": "yfinance"   // the QuoteSource roster: "thetadata" (since 0.8.0) | "schwab" | "tastytrade" | "yfinance" | "cache" | "statement" | "fixture"
 }
 ```
 An **XSP** (Mini-SPX) leg carries its own contract (`"underlying": "XSP",
@@ -220,8 +231,37 @@ their settlement.
 `{ "delta": -1.2, "gamma": 0.003, "theta": 55.0, "vega": -320.0 }`
 delta/gamma per 1 index pt; vega per 1.00 vol pt; theta = reprice at T-1 day.
 
+#### GreeksSource
+Additive since 0.8.0.
+`{ "delta": "computed", "gamma": "computed", "theta": "thetadata", "vega": "thetadata" }`
+— where each of the four numbers in the `Greeks` beside it came from, one
+word per greek:
+
+| value | meaning |
+|---|---|
+| `"computed"` | Wingspan's own greeks, from its solved IV (the default; always the case in the demo and for every quote that did not come from Theta Data) |
+| `"thetadata"` | Theta Data's own greek for that contract, converted into the units above (vega ÷ 100) |
+| `"mixed"` | **aggregates only** (`Trade`, `PortfolioStats`, the chain's top level): some of the summed legs carry Theta Data's number and some Wingspan's, so the total is neither |
+
+It is per greek, never per contract: on Options Standard Theta Data supplies
+delta, theta and vega and **not gamma**, so a leg reads `{ delta: "thetadata",
+gamma: "computed", … }`. A greek is Theta Data's only when
+`[thetadata] greeks = "thetadata"`, **and** the quote behind the number came
+from the `thetadata` provider, **and** that quote carries the greek; the
+cache, the statement and every other provider's quotes are always computed.
+The units, the field names and the shape of `Greeks` do not change — only the
+origin of the value. Everything hypothetical (`risk_graph`, `what_if`, the
+T+n lines, the T+0 greek strip, the compare and position overlays) is
+modeled by Wingspan in either setting and carries no `greeks_source`.
+Absent on an older server: read it as all `"computed"`.
+
 #### PortfolioStats
-`{ "count": 6, "pnl_open": ..., "pnl_total": ..., "greeks": Greeks, "weighted_vega": ..., "weighted_vega_reference": "30d" }`
+`{ "count": 6, "pnl_open": ..., "pnl_total": ..., "greeks": Greeks, "weighted_vega": ..., "weighted_vega_reference": "30d", "greeks_source": GreeksSource }`
+
+`greeks_source` (additive since 0.8.0) is [GreeksSource](#greekssource) for
+`greeks` and `weighted_vega` (weighted vega uses the displayed vega, so its
+origin is `greeks_source.vega`). A banked trade (closed, no open legs) is
+all `"computed"`.
 
 `weighted_vega_reference` is `"<n>d"` (the `"30d"` default) or
 `"front_expiry (YYYY-MM-DD)"`. It is resolved for the set the stats cover; in
@@ -532,7 +572,13 @@ file and the credentials only in the files `[schwab] env_file` and
 `[tastytrade] env_file` name, none of which is part of the config body. The
 config gained a `tastytrade` block (additively, between `schwab` and
 `yfinance`); it holds variable *names*, a path, three booleans and a version
-string. Plus a `resolved` object:
+string. Since 0.8.0 it also carries a `thetadata` block,
+`{ "enabled": true, "base_url": "http://127.0.0.1:25503/v3", "greeks": "computed" }`
+— the terminal's address in its canonical form (always ending in `/v3`) and
+`"computed" | "thetadata"`; no credential exists for Theta Data (the terminal
+holds the login). The default `market.spot_sources` / `option_sources` became
+`thetadata, schwab, tastytrade, yfinance, cache[, statement]` in 0.8.0;
+a `wingspan.toml` that spells its own ladders keeps them. Plus a `resolved` object:
 `source: { kind, label, tab, fetched_at, stale }`, `state_dir`,
 `valuation_date`, `demo`, `version`, `provider_notes`. The full sheet id is
 never present in `resolved.source` — only the masked `label`, exactly as it
@@ -620,7 +666,8 @@ Every strike of one listed expiration, with **our** IVs and greeks.
       "call": ChainQuote | null,
       "put":  ChainQuote | null }
   ],
-  "warnings": [ Warning, ... ]          // model-side only: iv_solve_failed / iv_clamped, keyed to a contract
+  "warnings": [ Warning, ... ],         // model-side only: iv_solve_failed / iv_clamped, keyed to a contract
+  "greeks_source": GreeksSource         // additive since 0.8.0: each greek's origin merged over every side with greeks — "mixed" when rows differ; all "computed" with none
 }
 ```
 #### ChainQuote
@@ -628,8 +675,9 @@ Every strike of one listed expiration, with **our** IVs and greeks.
 { "contract": Contract,                 // exactly Leg.contract's shape (underlying, root, expiry, settlement, strike, right, multiplier, osi, tos_code)
   "bid": 42.1, "ask": 42.9, "mark": 42.5, "last": 42.3,   // nullable; mark null => unpriceable, show "—" and do not let it be modeled
   "iv": 0.1712,                         // OUR solved IV; null when the solve failed
-  "iv_hint": 0.1705,                    // the provider's own IV — diagnostics only, nullable, never used for pricing
-  "greeks": Greeks | null,              // OUR per-contract greeks in the chain underlying's own points (see below); null exactly when iv is null
+  "iv_hint": 0.1705,                    // the provider's own IV — diagnostics only, nullable, never used for pricing (Theta Data never sets it)
+  "greeks": Greeks | null,              // per-contract greeks in the chain underlying's own points (see below); null exactly when iv is null. Ours, except where greeks_source says Theta Data's (since 0.8.0)
+  "greeks_source": GreeksSource | null, // additive since 0.8.0: null exactly when greeks is null
   "volume": 1203, "open_interest": 8812, // nullable; the fixture provider answers null, an XSP chain always does
   "quote_as_of": "..." }
 ```
@@ -646,7 +694,12 @@ chain on screen while its **All** strikes button is pressed, so a far tail
 put shows its row; the `16 · 32 · 64` bands, and the chains fetched only for
 the ticket's marks, send `"near"`.
 
-**The numbers are ours, not the provider's.** The chain's quotes are solved
+**The IVs and prices are ours; the greeks are ours unless `greeks_source` says
+otherwise.** (Since 0.8.0, with `[thetadata] greeks = "thetadata"` and a chain
+that came from Theta Data, a row's delta, theta and vega — and gamma on
+Options Pro — are Theta Data's, converted into these units, exactly where the
+IV solve succeeded; a row whose IV did not solve stays blank. On an XSP chain
+they are scaled to XSP's own terms the way the model's are.) The chain's quotes are solved
 against the **book's** priced market — the current snapshot's `spot` (the
 chain never has a spot of its own), the book's calibrated forward curve
 (`forward` is its value for this expiration), the book's pricing
@@ -1567,8 +1620,10 @@ none exists yet — the app is on built-in defaults and Save will create
 one), the resolved settings as a fully-populated patch (every field
 `Some`, so the form always shows what the app is actually using), the
 read-only paths the settings card displays (`source_label`, `token_path`,
-`env_file`, `python`, `tastytrade_env_file`), and three provider status
-blocks.
+`env_file`, `python`, `tastytrade_env_file`), and four provider status
+blocks. `settings.thetadata` (since 0.8.0) is `{ enabled, base_url, greeks }`
+with `base_url` in its canonical `/v3` form — validated free text, **not** a
+path: there is no picker for it and no Theta Data file anywhere.
 
 `token_status` **is Schwab's, and stays Schwab's** — the name is frozen. It is
 `null` when no Schwab provider is configured; otherwise
@@ -1581,6 +1636,23 @@ a credential**, not even a masked one. `detail` is one sentence: the cooldown
 deadline while the failed-login guard is holding, else the last error, else
 whether an access token is in hand. Reading it costs no I/O and never runs a
 token exchange.
+
+`thetadata_status` (since 0.8.0) is `null` when `[thetadata]` is disabled (or
+in the demo, which has no Theta Data client); otherwise
+```jsonc
+{ "enabled": true,                       // always true when present
+  "base_url": "http://127.0.0.1:25503/v3",
+  "reachable": true,                     // false: the last request could not connect; null: nothing asked yet
+  "greeks_tier": "first_order",          // "all" (Options Pro) | "first_order" (Standard) | "unavailable" | null (not asked yet)
+  "detail": "answering — last answer at 10:31:07 New York time",
+  "greeks_detail": "delta, theta and vega from Theta Data; gamma computed by Wingspan (Options Standard)" } // null in computed mode
+```
+`detail` is one sentence: the last options (else spot) failure, e.g. "thetadata
+is unreachable: Theta Terminal is not running at http://127.0.0.1:25503/v3",
+else when it last answered, else "not asked yet — the next refresh asks it".
+Like `tastytrade_status` it is read-only, costs **no I/O** and never contacts
+the terminal, so it is as fresh as the last refresh; **Run checks** in
+Diagnostics is what probes it.
 
 `source_status` is the trade source's sibling status block: `{ kind,
 configured, host, tab } | null` — `host` is `"docs.google.com"` or `null`,
@@ -1600,7 +1672,8 @@ whole application is rebuilt on the file that was just written. →
 
 `SettingsPatch` carries **only non-path keys** — `trades`, `schwab` (minus
 `token_path`/`env_file`/`token_config`), `tastytrade` (minus `env_file`),
-`yfinance` (minus `python`/`script`), `market` (minus `state_dir`),
+`thetadata` (`{ enabled, base_url, greeks }`, since 0.8.0), `yfinance`
+(minus `python`/`script`), `market` (minus `state_dir`),
 `pricing`, `risk_graph` — and is `deny_unknown_fields`, so a payload naming
 a path key is rejected by serde before any code runs. `SettingsPatch.trades`
 is **exactly** `{ tab, poll_secs, timezone, cache }` — nothing else;
@@ -1612,10 +1685,23 @@ fields are written only by the five pickers below, each behind its own
 confirmation dialog. The fifth is `pick_csv_file` (documented with the book
 above), the only writer of `[trades] csv_path`.
 
+`thetadata.base_url` is the one provider setting that arrives from JS as free
+text, so it is validated before the file is touched and written in its
+canonical form: `http`/`https` only, a host, no user name or password, no
+query, no fragment, and no path other than `/v3` (a trailing `/` is trimmed and
+`/v3` is appended when absent — `http://localhost:25503` is written as
+`http://localhost:25503/v3`; the host spelling is kept as typed, because the
+terminal refuses a switch between `127.0.0.1` and `localhost`). A bad URL is a
+422 `settings` problem whose `detail` is `[thetadata] base_url = "…" is not
+usable: <reason>` and `wingspan.toml` is not written. Wingspan builds every
+request URL from a closed set of read paths, so no value here can reach the
+terminal's `/terminal/shutdown`; `thetadata.greeks` is `"computed"` or
+`"thetadata"` and anything else is refused by serde.
+
 A `[market]` source list **carried by the patch** that is **empty**, or that
 names something which is not a provider in this build, is also refused — the
 patch is rejected with a sentence naming the key and listing the legal names
-and `wingspan.toml` is not written. The legal names are `schwab`,
+and `wingspan.toml` is not written. The legal names are `thetadata`, `schwab`,
 `tastytrade`, `yfinance` and `cache` for `spot_sources`, and those plus
 `statement` for `option_sources` (statement marks are registered option-only;
 `fixture` is registered only by `--demo`, which writes its own ladders, so it
@@ -1657,6 +1743,17 @@ back as `"note"` rows saying they were not checked. →
 }
 ```
 `grade` is one of `"ok" | "warn" | "fail" | "note"`.
+
+Since 0.8.0 there is a **"Theta Data"** section between "State" and "yfinance
+bridge": base URL, the greeks setting, the terminal (`reachable; MDDS
+CONNECTED to Theta Data`), index data, greeks data, where `thetadata` sits in
+the spot and option ladders, a warning row when it is missing from a ladder
+the file spells out, and a note that Theta Data is the history source. The
+terminal is contacted **only** with `probe` (without it those rows say "not
+checked; press Run checks"), and a terminal that is not running or not logged
+in grades `warn`, never `fail`. A provider row in "Providers" whose reason
+starts with `disabled by [` (tastytrade, now a default rung but off by
+default) is graded `note`. `wingspan-cli doctor` prints the same rows.
 
 ## Shell
 
@@ -1717,9 +1814,9 @@ understand the error. The slugs, beyond the per-command notes above:
 | 422 | `invalid-trade-source` | a URL or path Wingspan will not use (bad shape, a host that is not `docs.google.com`, a CSV path that did not come from the picker), a spreadsheet id `docs.google.com` answers `404` for, a CSV it cannot parse, or a required column the header does not carry |
 | 422 | `out-of-range` | `risk_graph` with `points` > 2001 or more than 32 `dates`; `what_if` with a `date` before the valuation date; `risk_graph`/`what_if` with a date more than 20000 days from today (a graph nothing could draw, and an offset chrono would overflow on) — a past `expiry:<date>` is not refused but dropped, with `stale_graph_date`; more than 64 `model_legs` or model contracts, a modeled `qty` of 0 or past ±999, a modeled strike ≤ 0 or > 100000, a modeled expiry before the valuation date or more than 20000 days out; a `commit_model` `price` below 0, above 100000 or with more than 4 decimals, more than 64 `trade_ids`, or a result past the 8 MiB Legs-file limit; an account fee below 0, above 100 or with more than 2 decimals; a 65th model account; a `set_time_travel` target after the present or on a day the market was closed |
 | 422 | `history-unavailable` | `set_time_travel` with no history provider configured (since 0.7.0) |
-| 422 | `no-history` | `set_time_travel` to an instant the history provider cannot serve: before its `earliest`, or its fetch failed (since 0.7.0) |
+| 422 | `no-history` | `set_time_travel` to an instant the history provider cannot serve: before its `earliest`, or its fetch failed (since 0.7.0). With Theta Data (since 0.8.0) `earliest` is unknown, so the provider's own sentence says what was asked in New York time — "no SPX index level at 2021-06-01 10:00 New York time", or that the subscription does not include that history |
 | 422 | `unprocessable` | a file the native chooser returned that this computer has no path for, or more than one file; a `reveal_folder` path outside its allow-list |
-| 422 | `settings` | a settings patch that fails validation; a picked file outside what a picker allows, with no path on this computer, or more than one file |
+| 422 | `settings` | a settings patch that fails validation (since 0.8.0 including `[thetadata] base_url`: not http/https, no host, a user name, a query, a fragment, or a path other than `/v3`); a picked file outside what a picker allows, with no path on this computer, or more than one file |
 | 500 | `internal` | a command's own task panicked, or a filesystem operation Wingspan cannot recover from; an `accounts.json` that cannot be read (or, for `delete_account`, an account file that cannot be removed); a `commit_model` whose new content would not read back as intended (nothing is written) |
 | 503 | `no-market-data` | no snapshot to value against — see `trades_closed` for the exception |
 | 503 | `chain-unavailable` | no option source could list or quote the chain (statement marks and the cache cannot; a live provider failed). `detail` is every provider's sentence, joined with "; " |
@@ -1806,6 +1903,12 @@ pickers, shell) have none.
 
 `wingspan-devserver serve --demo [--legs <csv>]` is the new invocation; the
 flag that used to point at a directory of TOS exports is gone.
+
+`wingspan-devserver fake-thetadata [--port 25599] [--options-tier value|standard|pro]
+[--indices-tier none|value|standard|pro] [--mdds connected|unverified|disconnected|error]
+[--latency-ms N]` (since 0.8.0, dev only) is not a route: it serves a fake Theta
+Terminal on a real 127.0.0.1 socket and prints its `/v3` URL, so the whole app
+can be driven against it by hand (`[thetadata] base_url` = that URL).
 
 Events map the same way: `GET /api/v1/events` (SSE) carries `snapshot`,
 `trades_changed` and `provider` with identical payloads; `heartbeat`,

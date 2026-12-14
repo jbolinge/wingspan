@@ -21,6 +21,12 @@
         "theta": 0.0,
         "vega": 0.0
       },
+      "greeks_source": {
+        "delta": "computed",
+        "gamma": "computed",
+        "theta": "computed",
+        "vega": "computed"
+      },
       "id": "sep-put-spread-2026-08-10",
       "legs": [],
       "name": "Sep Put Spread",

@@ -1077,6 +1077,9 @@ fn offline_config(state_dir: &Path) -> Config {
     let mut config = wingspan_app::demo::demo_config(state_dir.to_path_buf());
     config.trades.root = None;
     config.yfinance.enabled = false;
+    // Default-on, and 127.0.0.1:25503 is where a real terminal would listen:
+    // nothing here may depend on whether one does.
+    config.thetadata.enabled = false;
     config.market.spot_sources = vec!["cache".to_string()];
     config.market.option_sources = vec!["cache".to_string(), "statement".to_string()];
     config
@@ -1327,6 +1330,9 @@ fn a_settings_write_preserves_comments_and_is_private() {
              state_dir = {:?}\n\
              \n\
              [yfinance]\n\
+             enabled = false\n\
+             \n\
+             [thetadata]\n\
              enabled = false\n",
             scratch.display().to_string()
         ),
@@ -1430,6 +1436,262 @@ fn settings_read_reports_the_tastytrade_paths_and_status() {
     assert!(body["tastytrade_status"].is_null(), "{body}");
     // `token_status` is still Schwab's, under its frozen name.
     assert!(body.get("token_status").is_some(), "{body}");
+}
+
+// ------------------------------------------------------------ Theta Data
+
+/// The fake Theta Terminal and a non-demo app wired to it (since 0.8.0).
+mod theta {
+    use super::*;
+    use wingspan_app::source::SourceRef;
+    use wingspan_app::state::{AppOptions, SavedSourcePolicy};
+    use wingspan_marketdata::testing::thetadata::FakeThetaTerminal;
+    use wingspan_marketdata::GreeksMode;
+
+    pub fn options() -> AppOptions {
+        AppOptions {
+            demo: false,
+            valuation_date: Some(wingspan_app::demo::valuation_date()),
+            clock: wingspan_app::demo::clock(),
+            source_override: Some(SourceRef::Csv {
+                path: wingspan_app::demo::fixtures_root().join("legs.csv"),
+            }),
+            saved_source: SavedSourcePolicy::Ignore,
+            ..AppOptions::default()
+        }
+    }
+
+    pub fn config(base_url: &str, mode: GreeksMode) -> Config {
+        let mut config = wingspan_app::demo::demo_config(wingspan_app::demo::scratch_dir());
+        config.trades.root = None;
+        config.yfinance.enabled = false;
+        config.thetadata.enabled = true;
+        config.thetadata.base_url = base_url.to_string();
+        config.thetadata.greeks = mode;
+        config
+    }
+
+    /// A fake terminal that also lists the book's contracts (they are far
+    /// from the money, outside its synthetic strike grid otherwise).
+    pub fn fake() -> FakeThetaTerminal {
+        tauri::async_runtime::handle().block_on(async {
+            let mut demo = wingspan_app::demo::demo_options();
+            demo.source_override = options().source_override;
+            let state = wingspan_app::state::AppState::build(
+                wingspan_app::demo::demo_config(wingspan_app::demo::scratch_dir()),
+                demo,
+            )
+            .await
+            .expect("the demo book");
+            let fake = FakeThetaTerminal::start().await;
+            fake.list_contracts(&state.book().contracts);
+            fake
+        })
+    }
+}
+
+/// The demo has no Theta Data client, so there is no status — but the
+/// settings block is the resolved config, canonical URL included.
+#[test]
+fn settings_read_carries_the_thetadata_block_and_no_status_in_the_demo() {
+    let (_app, window, _slot) = booted();
+    let body = invoke(&window, "settings_read", json("{}")).expect("the settings answer");
+
+    assert_eq!(body["settings"]["thetadata"]["enabled"], true, "{body}");
+    assert_eq!(
+        body["settings"]["thetadata"]["base_url"], "http://127.0.0.1:25503/v3",
+        "{body}"
+    );
+    assert_eq!(
+        body["settings"]["thetadata"]["greeks"], "computed",
+        "{body}"
+    );
+    // Free text, never a path: no picker key, no file field.
+    assert!(
+        body["settings"]["thetadata"]["env_file"].is_null(),
+        "{body}"
+    );
+    assert!(body["thetadata_status"].is_null(), "{body}");
+}
+
+/// The status line is what the client's last attempt left behind: nothing
+/// before the first request is asked, then reachable and the tier.
+#[test]
+fn thetadata_status_reports_the_terminal_and_the_greeks_tier() {
+    let fake = theta::fake();
+    let config = theta::config(&fake.base_url(), wingspan_marketdata::GreeksMode::ThetaData);
+    let (_app, window, _slot) = boot(config, theta::options());
+    let body = invoke(&window, "settings_read", json("{}")).expect("the settings answer");
+
+    assert_eq!(
+        body["settings"]["thetadata"]["greeks"], "thetadata",
+        "{body}"
+    );
+    let status = &body["thetadata_status"];
+    assert_eq!(status["enabled"], true, "{body}");
+    assert_eq!(status["base_url"], fake.base_url(), "{body}");
+    assert_eq!(status["reachable"], true, "{body}");
+    // Options Standard: /greeks/all was refused, first_order answered.
+    assert_eq!(status["greeks_tier"], "first_order", "{body}");
+    assert!(
+        status["detail"].as_str().is_some_and(
+            |d| d.starts_with("answering — last answer at ") && d.ends_with(" New York time")
+        ),
+        "{body}"
+    );
+    assert_eq!(
+        status["greeks_detail"],
+        "delta, theta and vega from Theta Data; gamma computed by Wingspan (Options Standard)",
+        "{body}"
+    );
+}
+
+/// In computed mode the greeks line is absent: nothing is asked of Theta
+/// Data's greeks, so there is nothing to say about them.
+#[test]
+fn thetadata_status_has_no_greeks_line_in_computed_mode() {
+    let fake = theta::fake();
+    let config = theta::config(&fake.base_url(), wingspan_marketdata::GreeksMode::Computed);
+    let (_app, window, _slot) = boot(config, theta::options());
+    let body = invoke(&window, "settings_read", json("{}")).expect("the settings answer");
+
+    let status = &body["thetadata_status"];
+    assert_eq!(status["reachable"], true, "{body}");
+    assert!(status["greeks_tier"].is_null(), "{body}");
+    assert!(status["greeks_detail"].is_null(), "{body}");
+}
+
+/// A terminal that is not running is a sentence, not a failure of the card.
+#[test]
+fn thetadata_status_names_a_terminal_that_is_not_running() {
+    // Bind and drop: the port is free and nothing listens on it.
+    let port = {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        socket.local_addr().expect("its address").port()
+    };
+    let url = format!("http://127.0.0.1:{port}/v3");
+    let config = theta::config(&url, wingspan_marketdata::GreeksMode::Computed);
+    let (_app, window, _slot) = boot(config, theta::options());
+    let body = invoke(&window, "settings_read", json("{}")).expect("the settings answer");
+
+    let status = &body["thetadata_status"];
+    assert_eq!(status["reachable"], false, "{body}");
+    assert!(
+        status["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains(&format!("Theta Terminal is not running at {url}"))),
+        "{body}"
+    );
+}
+
+/// `[thetadata] enabled = false` builds no client, so the status is `null`.
+#[test]
+fn a_disabled_thetadata_has_no_status() {
+    let mut config = theta::config(
+        "http://127.0.0.1:1/v3",
+        wingspan_marketdata::GreeksMode::Computed,
+    );
+    config.thetadata.enabled = false;
+    let (_app, window, _slot) = boot(config, theta::options());
+    let body = invoke(&window, "settings_read", json("{}")).expect("the settings answer");
+    assert_eq!(body["settings"]["thetadata"]["enabled"], false, "{body}");
+    assert!(body["thetadata_status"].is_null(), "{body}");
+}
+
+/// The URL is validated text: a good one is written canonically (`/v3`
+/// appended) and read back, a bad one is a 422 sentence with the file
+/// untouched. A path-shaped key is still refused by serde.
+#[test]
+fn settings_update_validates_and_canonicalises_the_thetadata_url() {
+    let _turn = SETTINGS_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let home = private_config_home();
+    let file = wingspan_app::settings::settings_path_in(&home);
+    std::fs::create_dir_all(file.parent().expect("a parent")).expect("the config dir");
+    let scratch = wingspan_app::demo::scratch_dir();
+    std::fs::write(
+        &file,
+        format!(
+            "[market]\nstate_dir = {:?}\n\n[yfinance]\nenabled = false\n",
+            scratch.display().to_string()
+        ),
+    )
+    .expect("a settings file");
+
+    let fake = theta::fake();
+    let (_app, window, _slot) = booted();
+
+    // A bad URL: a sentence, and the file is byte-for-byte what it was.
+    let before = std::fs::read(&file).expect("the settings file");
+    let refusal = invoke(
+        &window,
+        "settings_update",
+        json(r#"{"request": {"thetadata": {"base_url": "ftp://127.0.0.1:25503"}}}"#),
+    )
+    .expect_err("a non-http URL is refused");
+    assert!(
+        refusal.to_string().contains("[thetadata] base_url"),
+        "the refusal names the key: {refusal}"
+    );
+    assert!(
+        refusal
+            .to_string()
+            .contains("it must start with http:// or https://"),
+        "{refusal}"
+    );
+    assert_eq!(std::fs::read(&file).expect("the file"), before);
+
+    // A path other than /v3 could steer a request at /v3/terminal/shutdown.
+    let refusal = invoke(
+        &window,
+        "settings_update",
+        json(r#"{"request": {"thetadata": {"base_url": "http://127.0.0.1:25503/v3/terminal/shutdown"}}}"#),
+    )
+    .expect_err("a path under /v3 is refused");
+    assert!(
+        refusal.to_string().contains("no path other than /v3"),
+        "{refusal}"
+    );
+    assert_eq!(std::fs::read(&file).expect("the file"), before);
+
+    // A good one, spelled without /v3: written with it.
+    let request = serde_json::json!({
+        "request": { "thetadata": { "base_url": fake.uri(), "greeks": "thetadata", "enabled": true } }
+    });
+    invoke(&window, "settings_update", request).expect("the patch is accepted");
+    let body = std::fs::read_to_string(&file).expect("the settings file");
+    assert!(
+        body.contains(&format!("base_url = \"{}\"", fake.base_url())),
+        "{body}"
+    );
+    assert!(body.contains("greeks = \"thetadata\""), "{body}");
+
+    // And the rebuilt session reports it.
+    let read = invoke(&window, "settings_read", json("{}")).expect("the settings answer");
+    assert_eq!(
+        read["settings"]["thetadata"]["base_url"],
+        fake.base_url(),
+        "{read}"
+    );
+    assert_eq!(
+        read["settings"]["thetadata"]["greeks"], "thetadata",
+        "{read}"
+    );
+
+    // The two path-shaped keys the other providers have do not exist here.
+    let rejection = invoke(
+        &window,
+        "settings_update",
+        json(r#"{"request": {"thetadata": {"env_file": "/tmp/evil"}}}"#),
+    )
+    .expect_err("an unknown key is refused");
+    assert!(
+        rejection
+            .as_str()
+            .is_some_and(|s| s.contains("invalid args `request` for command `settings_update`")),
+        "{rejection}"
+    );
 }
 
 // ---------------------------------------------------------- diagnostics

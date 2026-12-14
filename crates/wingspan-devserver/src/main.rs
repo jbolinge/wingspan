@@ -4,8 +4,10 @@
 //! `web/src-tauri`. This exists so the SPA can be developed in a browser and
 //! so `web/e2e` has a process to drive. It binds 127.0.0.1 and nothing else.
 
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
@@ -15,6 +17,11 @@ use wingspan_app::demo::{demo_legs_csv, pin_to};
 use wingspan_app::source::SourceRef;
 use wingspan_app::state::{AppOptions, AppState};
 use wingspan_devserver::serve;
+use wingspan_marketdata::clock::system_clock;
+use wingspan_marketdata::testing::thetadata::{
+    FakeTerminalConfig, FakeThetaTerminal, IndicesTier, OptionsTier,
+};
+use wingspan_marketdata::MddsStatus;
 
 /// The port `serve` listens on when `--port` is not given.
 pub const DEFAULT_PORT: u16 = 8787;
@@ -39,6 +46,43 @@ struct Cli {
 enum Command {
     /// Serve the API (and, with `embed-ui`, the SPA) on 127.0.0.1.
     Serve(ServeArgs),
+    /// Dev only: serve a fake Theta Terminal on 127.0.0.1, so the app can be
+    /// driven against it by hand (`[thetadata] base_url` = the URL it prints).
+    FakeThetadata(FakeThetadataArgs),
+}
+
+/// The port the fake terminal listens on when `--port` is not given: next to
+/// the real terminal's 25503 without ever being it.
+pub const DEFAULT_FAKE_PORT: u16 = 25599;
+
+#[derive(Debug, Args)]
+struct FakeThetadataArgs {
+    /// Port on 127.0.0.1 to serve on (0 picks a free one and prints it).
+    #[arg(long, value_name = "PORT", default_value_t = DEFAULT_FAKE_PORT)]
+    port: u16,
+    /// Which Options subscription the fake terminal has.
+    #[arg(long, value_name = "TIER", default_value = "standard")]
+    options_tier: OptionsTier,
+    /// Which Indices subscription the fake terminal has (`none` makes every
+    /// index request a 471).
+    #[arg(long, value_name = "TIER", default_value = "standard")]
+    indices_tier: IndicesTier,
+    /// What `/v3/terminal/mdds/status` says. Anything but `connected` makes
+    /// every data request a 474.
+    #[arg(long, value_name = "STATUS", default_value = "connected", value_parser = parse_mdds)]
+    mdds: MddsStatus,
+    /// Delay every answer by this many milliseconds.
+    #[arg(long, value_name = "MS", default_value_t = 0)]
+    latency_ms: u64,
+}
+
+fn parse_mdds(raw: &str) -> Result<MddsStatus, String> {
+    match MddsStatus::parse(raw) {
+        MddsStatus::Other(_) => {
+            Err("expected connected, unverified, disconnected or error".to_string())
+        }
+        status => Ok(status),
+    }
 }
 
 #[derive(Debug, Args)]
@@ -84,6 +128,20 @@ impl Default for ServeArgs {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     init_tracing();
+    // The fake terminal needs no config, and a broken `wingspan.toml` is no
+    // reason to refuse to start the tool you would use to debug it.
+    let args = match cli.command {
+        Command::FakeThetadata(args) => {
+            return match fake_thetadata(args).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    eprintln!("wingspan-devserver: {err:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::Serve(args) => args,
+    };
     let loaded = match config::load(cli.config.as_deref(), Layers::all()) {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -91,7 +149,6 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let Command::Serve(args) = cli.command;
     match serve(loaded, args).await {
         Ok(code) => code,
         Err(err) => {
@@ -100,6 +157,43 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Bind the port, start the fake terminal on it, print the one line a person
+/// needs, and wait for Ctrl-C. A port in use is an error (exit 1), never a
+/// silent move to another one — the URL the line prints is what the app is
+/// told to use.
+async fn fake_thetadata(args: FakeThetadataArgs) -> anyhow::Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port))
+        .map_err(|err| anyhow::anyhow!("cannot listen on 127.0.0.1:{}: {err}", args.port))?;
+    let config = FakeTerminalConfig {
+        // The real clock: unlike the tests', this fake is for looking at.
+        clock: system_clock(),
+        history_anchor: None,
+        options_tier: args.options_tier,
+        indices_tier: args.indices_tier,
+        mdds: args.mdds,
+        latency: Duration::from_millis(args.latency_ms),
+        ..FakeTerminalConfig::default()
+    };
+    let terminal = FakeThetaTerminal::start_on(listener, config).await;
+    println!(
+        "{}",
+        fake_banner(&terminal.base_url(), args.options_tier, args.indices_tier)
+    );
+    tokio::signal::ctrl_c().await?;
+    drop(terminal);
+    Ok(())
+}
+
+/// The one line the subcommand prints.
+fn fake_banner(base_url: &str, options: OptionsTier, indices: IndicesTier) -> String {
+    format!(
+        "fake Theta Terminal on {base_url} (options {}, indices {}) — set [thetadata] base_url \
+         to it; Ctrl-C stops it",
+        options.as_str(),
+        indices.as_str()
+    )
 }
 
 async fn serve(loaded: Loaded, args: ServeArgs) -> anyhow::Result<ExitCode> {
@@ -220,6 +314,90 @@ fn init_tracing() {
 
 #[cfg(test)]
 mod tests {
+    fn fake_args(argv: &[&str]) -> FakeThetadataArgs {
+        let mut all = vec!["wingspan-devserver", "fake-thetadata"];
+        all.extend_from_slice(argv);
+        let Command::FakeThetadata(args) = Cli::try_parse_from(all).unwrap().command else {
+            panic!("a fake-thetadata command")
+        };
+        args
+    }
+
+    #[test]
+    fn fake_thetadata_defaults_to_a_standard_terminal_beside_the_real_port() {
+        let args = fake_args(&[]);
+        assert_eq!(args.port, 25599);
+        assert_eq!(args.options_tier, OptionsTier::Standard);
+        assert_eq!(args.indices_tier, IndicesTier::Standard);
+        assert_eq!(args.mdds, MddsStatus::Connected);
+        assert_eq!(args.latency_ms, 0);
+    }
+
+    #[test]
+    fn fake_thetadata_takes_its_knobs() {
+        let args = fake_args(&[
+            "--port",
+            "25600",
+            "--options-tier",
+            "pro",
+            "--indices-tier",
+            "none",
+            "--mdds",
+            "unverified",
+            "--latency-ms",
+            "250",
+        ]);
+        assert_eq!(args.port, 25600);
+        assert_eq!(args.options_tier, OptionsTier::Pro);
+        assert_eq!(args.indices_tier, IndicesTier::None);
+        assert_eq!(args.mdds, MddsStatus::Unverified);
+        assert_eq!(args.latency_ms, 250);
+    }
+
+    #[test]
+    fn fake_thetadata_refuses_a_tier_it_does_not_know() {
+        for bad in [
+            ["--options-tier", "platinum"],
+            ["--indices-tier", "gold"],
+            ["--mdds", "fine"],
+        ] {
+            let mut all = vec!["wingspan-devserver", "fake-thetadata"];
+            all.extend_from_slice(&bad);
+            assert!(Cli::try_parse_from(all).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_banner_is_the_one_line_documented() {
+        assert_eq!(
+            fake_banner(
+                "http://127.0.0.1:25599/v3",
+                OptionsTier::Standard,
+                IndicesTier::Pro
+            ),
+            "fake Theta Terminal on http://127.0.0.1:25599/v3 (options standard, indices pro) — \
+             set [thetadata] base_url to it; Ctrl-C stops it"
+        );
+    }
+
+    /// A port somebody else holds is an error, not a silent move: the URL
+    /// the banner prints is what the app is told to use.
+    #[tokio::test]
+    async fn fake_thetadata_on_a_taken_port_is_an_error() {
+        let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let err = fake_thetadata(FakeThetadataArgs {
+            port,
+            ..fake_args(&[])
+        })
+        .await
+        .expect_err("the port is in use");
+        assert!(
+            err.to_string().contains(&format!("127.0.0.1:{port}")),
+            "{err}"
+        );
+    }
+
     use super::*;
     use clap::CommandFactory;
     use wingspan_app::demo;
@@ -305,7 +483,9 @@ mod tests {
             csv.to_str().unwrap(),
         ])
         .unwrap();
-        let Command::Serve(args) = cli.command;
+        let Command::Serve(args) = cli.command else {
+            panic!("a serve command")
+        };
         assert_eq!(args.legs.as_deref(), Some(csv.as_path()));
 
         let (options, banner) = serve_options(&args).unwrap();
@@ -344,11 +524,15 @@ mod tests {
     #[test]
     fn serve_takes_a_port_and_defaults_to_8787() {
         let cli = Cli::try_parse_from(["wingspan-devserver", "serve", "--port", "9001"]).unwrap();
-        let Command::Serve(args) = cli.command;
+        let Command::Serve(args) = cli.command else {
+            panic!("a serve command")
+        };
         assert_eq!(args.port, 9001);
 
         let plain = Cli::try_parse_from(["wingspan-devserver", "serve"]).unwrap();
-        let Command::Serve(args) = plain.command;
+        let Command::Serve(args) = plain.command else {
+            panic!("a serve command")
+        };
         assert_eq!(args.port, DEFAULT_PORT);
         // The struct default is the flag default: every test that builds
         // `ServeArgs::default()` must be talking about the real port.
@@ -381,12 +565,16 @@ mod tests {
             "2026-08-20",
         ])
         .unwrap();
-        let Command::Serve(args) = cli.command;
+        let Command::Serve(args) = cli.command else {
+            panic!("a serve command")
+        };
         assert!(args.demo);
         assert_eq!(args.as_of, NaiveDate::from_ymd_opt(2026, 8, 20));
 
         let plain = Cli::try_parse_from(["wingspan-devserver", "serve"]).unwrap();
-        let Command::Serve(args) = plain.command;
+        let Command::Serve(args) = plain.command else {
+            panic!("a serve command")
+        };
         assert_eq!(args.as_of, None);
 
         // Well past the fixture pin, and in the other daylight-saving half of

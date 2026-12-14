@@ -8,6 +8,12 @@
       "theta": 275.123328,
       "vega": -1245.219168
     },
+    "greeks_source": {
+      "delta": "computed",
+      "gamma": "computed",
+      "theta": "computed",
+      "vega": "computed"
+    },
     "pnl_open": 1705.0,
     "pnl_total": 1679.8,
     "weighted_vega": -1087.698872,
@@ -26,6 +32,12 @@
         "gamma": -0.098804,
         "theta": 293.351427,
         "vega": -1397.929733
+      },
+      "greeks_source": {
+        "delta": "computed",
+        "gamma": "computed",
+        "theta": "computed",
+        "vega": "computed"
       },
       "id": "oct-strangle-2026-08-24",
       "legs": [
@@ -50,6 +62,12 @@
             "gamma": 0.000388,
             "theta": -1.504003,
             "vega": 6.562949
+          },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
           },
           "iv": 0.223814,
           "mark": 51.9,
@@ -78,6 +96,12 @@
             "gamma": 0.0006,
             "theta": -1.429511,
             "vega": 7.416348
+          },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
           },
           "iv": 0.163727,
           "mark": 45.35,
@@ -114,6 +138,12 @@
         "theta": 43.701211,
         "vega": -443.09851
       },
+      "greeks_source": {
+        "delta": "computed",
+        "gamma": "computed",
+        "theta": "computed",
+        "vega": "computed"
+      },
       "id": "nov-condor-2026-08-26",
       "legs": [
         {
@@ -137,6 +167,12 @@
             "gamma": 0.000235,
             "theta": -0.937716,
             "vega": 7.160779
+          },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
           },
           "iv": 0.22893,
           "mark": 50.1,
@@ -166,6 +202,12 @@
             "theta": -1.004608,
             "vega": 8.008633
           },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
+          },
           "iv": 0.220723,
           "mark": 58.8,
           "qty": -2,
@@ -194,6 +236,12 @@
             "theta": -0.980315,
             "vega": 9.117765
           },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
+          },
           "iv": 0.157572,
           "mark": 49.4,
           "qty": -2,
@@ -221,6 +269,12 @@
             "gamma": 0.000368,
             "theta": -0.828702,
             "vega": 7.750126
+          },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
           },
           "iv": 0.15805,
           "mark": 36.7,
@@ -257,6 +311,12 @@
         "theta": -61.92931,
         "vega": 595.809075
       },
+      "greeks_source": {
+        "delta": "computed",
+        "gamma": "computed",
+        "theta": "computed",
+        "vega": "computed"
+      },
       "id": "xsp-hedge-2026-08-26",
       "legs": [
         {
@@ -280,6 +340,12 @@
             "gamma": 0.000014,
             "theta": -0.061929,
             "vega": 0.595809
+          },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
           },
           "iv": 0.244998,
           "mark": 3.65,

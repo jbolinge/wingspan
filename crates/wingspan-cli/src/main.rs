@@ -10,6 +10,7 @@ mod doctor;
 mod dump_contract;
 mod export_legs;
 mod risk;
+mod thetadata_check;
 mod validate;
 
 #[tokio::main]

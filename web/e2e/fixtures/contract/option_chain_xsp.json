@@ -4,6 +4,12 @@
   "dte": 109,
   "expiry": "2026-12-18",
   "forward": 781.517537,
+  "greeks_source": {
+    "delta": "computed",
+    "gamma": "computed",
+    "theta": "computed",
+    "vega": "computed"
+  },
   "root": "XSP",
   "rows": [
     {
@@ -26,6 +32,12 @@
           "gamma": 0.000522,
           "theta": -0.071751,
           "vega": 0.270589
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.288768,
         "iv_hint": 0.29297,
@@ -54,6 +66,12 @@
           "gamma": 0.000539,
           "theta": -0.03596,
           "vega": 0.283626
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.292904,
         "iv_hint": 0.29297,
@@ -86,6 +104,12 @@
           "theta": -0.074105,
           "vega": 0.2887
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.285463,
         "iv_hint": 0.289289,
         "last": 190.73,
@@ -113,6 +137,12 @@
           "gamma": 0.00058,
           "theta": -0.037703,
           "vega": 0.301371
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.28933,
         "iv_hint": 0.289289,
@@ -145,6 +175,12 @@
           "theta": -0.076556,
           "vega": 0.308019
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.28221,
         "iv_hint": 0.285605,
         "last": 185.91,
@@ -172,6 +208,12 @@
           "gamma": 0.000622,
           "theta": -0.039368,
           "vega": 0.319252
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.285513,
         "iv_hint": 0.285605,
@@ -204,6 +246,12 @@
           "theta": -0.078917,
           "vega": 0.327433
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.278675,
         "iv_hint": 0.281919,
         "last": 181.09,
@@ -231,6 +279,12 @@
           "gamma": 0.000669,
           "theta": -0.041212,
           "vega": 0.338869
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.281919,
         "iv_hint": 0.281919,
@@ -263,6 +317,12 @@
           "theta": -0.081442,
           "vega": 0.348566
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.275319,
         "iv_hint": 0.278231,
         "last": 176.285,
@@ -290,6 +350,12 @@
           "gamma": 0.000718,
           "theta": -0.04305,
           "vega": 0.359141
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.278217,
         "iv_hint": 0.278231,
@@ -322,6 +388,12 @@
           "theta": -0.083948,
           "vega": 0.370323
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.271821,
         "iv_hint": 0.274541,
         "last": 171.485,
@@ -349,6 +421,12 @@
           "gamma": 0.000771,
           "theta": -0.044956,
           "vega": 0.380572
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.274539,
         "iv_hint": 0.274541,
@@ -381,6 +459,12 @@
           "theta": -0.086589,
           "vega": 0.39371
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.268442,
         "iv_hint": 0.270849,
         "last": 166.7,
@@ -408,6 +492,12 @@
           "gamma": 0.000828,
           "theta": -0.046917,
           "vega": 0.403137
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.270865,
         "iv_hint": 0.270849,
@@ -440,6 +530,12 @@
           "theta": -0.08919,
           "vega": 0.417696
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.264902,
         "iv_hint": 0.267156,
         "last": 161.92,
@@ -467,6 +563,12 @@
           "gamma": 0.000889,
           "theta": -0.048923,
           "vega": 0.426812
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.267176,
         "iv_hint": 0.267156,
@@ -499,6 +601,12 @@
           "theta": -0.091896,
           "vega": 0.443235
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.261433,
         "iv_hint": 0.263462,
         "last": 157.155,
@@ -526,6 +634,12 @@
           "gamma": 0.000954,
           "theta": -0.050959,
           "vega": 0.451574
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.263456,
         "iv_hint": 0.263462,
@@ -558,6 +672,12 @@
           "theta": -0.094615,
           "vega": 0.469813
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.257898,
         "iv_hint": 0.259767,
         "last": 152.4,
@@ -585,6 +705,12 @@
           "gamma": 0.001023,
           "theta": -0.053015,
           "vega": 0.477407
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.259692,
         "iv_hint": 0.259767,
@@ -617,6 +743,12 @@
           "theta": -0.097404,
           "vega": 0.497849
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.254387,
         "iv_hint": 0.256074,
         "last": 147.66,
@@ -644,6 +776,12 @@
           "gamma": 0.001098,
           "theta": -0.055215,
           "vega": 0.505151
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.256071,
         "iv_hint": 0.256074,
@@ -676,6 +814,12 @@
           "theta": -0.100177,
           "vega": 0.526865
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.250781,
         "iv_hint": 0.252382,
         "last": 142.93,
@@ -703,6 +847,12 @@
           "gamma": 0.001177,
           "theta": -0.057401,
           "vega": 0.533881
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.252364,
         "iv_hint": 0.252382,
@@ -735,6 +885,12 @@
           "theta": -0.103052,
           "vega": 0.557665
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.247253,
         "iv_hint": 0.248693,
         "last": 138.22,
@@ -762,6 +918,12 @@
           "gamma": 0.001262,
           "theta": -0.059624,
           "vega": 0.563989
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.248651,
         "iv_hint": 0.248693,
@@ -794,6 +956,12 @@
           "theta": -0.105941,
           "vega": 0.589762
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.243684,
         "iv_hint": 0.245008,
         "last": 133.525,
@@ -821,6 +989,12 @@
           "gamma": 0.001353,
           "theta": -0.061929,
           "vega": 0.595809
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.244998,
         "iv_hint": 0.245008,
@@ -853,6 +1027,12 @@
           "theta": -0.108885,
           "vega": 0.623485
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.240138,
         "iv_hint": 0.24133,
         "last": 128.85,
@@ -880,6 +1060,12 @@
           "gamma": 0.00145,
           "theta": -0.06423,
           "vega": 0.628882
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.241294,
         "iv_hint": 0.24133,
@@ -912,6 +1098,12 @@
           "theta": -0.111859,
           "vega": 0.658743
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.236589,
         "iv_hint": 0.237659,
         "last": 124.195,
@@ -939,6 +1131,12 @@
           "gamma": 0.001554,
           "theta": -0.066566,
           "vega": 0.663521
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.2376,
         "iv_hint": 0.237659,
@@ -971,6 +1169,12 @@
           "theta": -0.114837,
           "vega": 0.695448
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.233012,
         "iv_hint": 0.233998,
         "last": 119.56,
@@ -998,6 +1202,12 @@
           "gamma": 0.001665,
           "theta": -0.068967,
           "vega": 0.699979
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.233964,
         "iv_hint": 0.233998,
@@ -1030,6 +1240,12 @@
           "theta": -0.117847,
           "vega": 0.733845
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.229457,
         "iv_hint": 0.230349,
         "last": 114.95,
@@ -1057,6 +1273,12 @@
           "gamma": 0.001783,
           "theta": -0.071349,
           "vega": 0.737804
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.230284,
         "iv_hint": 0.230349,
@@ -1089,6 +1311,12 @@
           "theta": -0.12086,
           "vega": 0.773804
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.225894,
         "iv_hint": 0.226716,
         "last": 110.365,
@@ -1116,6 +1344,12 @@
           "gamma": 0.001909,
           "theta": -0.073788,
           "vega": 0.77753
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.226672,
         "iv_hint": 0.226716,
@@ -1148,6 +1382,12 @@
           "theta": -0.123891,
           "vega": 0.815493
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.222359,
         "iv_hint": 0.223102,
         "last": 105.81,
@@ -1175,6 +1415,12 @@
           "gamma": 0.002043,
           "theta": -0.076198,
           "vega": 0.818695
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.22303,
         "iv_hint": 0.223102,
@@ -1207,6 +1453,12 @@
           "theta": -0.126903,
           "vega": 0.858736
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.218821,
         "iv_hint": 0.21951,
         "last": 101.285,
@@ -1234,6 +1486,12 @@
           "gamma": 0.002185,
           "theta": -0.078641,
           "vega": 0.861724
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.219452,
         "iv_hint": 0.21951,
@@ -1266,6 +1524,12 @@
           "theta": -0.129904,
           "vega": 0.903622
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.215307,
         "iv_hint": 0.215944,
         "last": 96.795,
@@ -1293,6 +1557,12 @@
           "gamma": 0.002336,
           "theta": -0.081074,
           "vega": 0.906395
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.215901,
         "iv_hint": 0.215944,
@@ -1325,6 +1595,12 @@
           "theta": -0.132893,
           "vega": 0.950171
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.211837,
         "iv_hint": 0.21241,
         "last": 92.345,
@@ -1352,6 +1628,12 @@
           "gamma": 0.002496,
           "theta": -0.083452,
           "vega": 0.95249
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.212344,
         "iv_hint": 0.21241,
@@ -1384,6 +1666,12 @@
           "theta": -0.135862,
           "vega": 0.998332
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.208424,
         "iv_hint": 0.208913,
         "last": 87.94,
@@ -1411,6 +1699,12 @@
           "gamma": 0.002665,
           "theta": -0.085815,
           "vega": 1.000234
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.208852,
         "iv_hint": 0.208913,
@@ -1443,6 +1737,12 @@
           "theta": -0.138717,
           "vega": 1.047575
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.204981,
         "iv_hint": 0.205458,
         "last": 83.575,
@@ -1470,6 +1770,12 @@
           "gamma": 0.002843,
           "theta": -0.088147,
           "vega": 1.049507
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.205431,
         "iv_hint": 0.205458,
@@ -1502,6 +1808,12 @@
           "theta": -0.141557,
           "vega": 1.098378
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.201659,
         "iv_hint": 0.202051,
         "last": 79.27,
@@ -1529,6 +1841,12 @@
           "gamma": 0.00303,
           "theta": -0.090351,
           "vega": 1.099747
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.201994,
         "iv_hint": 0.202051,
@@ -1561,6 +1879,12 @@
           "theta": -0.144244,
           "vega": 1.149917
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.198323,
         "iv_hint": 0.1987,
         "last": 75.015,
@@ -1588,6 +1912,12 @@
           "gamma": 0.003225,
           "theta": -0.092479,
           "vega": 1.151136
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.198638,
         "iv_hint": 0.1987,
@@ -1620,6 +1950,12 @@
           "theta": -0.146817,
           "vega": 1.202266
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.195063,
         "iv_hint": 0.195412,
         "last": 70.825,
@@ -1647,6 +1983,12 @@
           "gamma": 0.003428,
           "theta": -0.094495,
           "vega": 1.203338
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.19536,
         "iv_hint": 0.195412,
@@ -1679,6 +2021,12 @@
           "theta": -0.149236,
           "vega": 1.255018
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.191872,
         "iv_hint": 0.192195,
         "last": 66.705,
@@ -1706,6 +2054,12 @@
           "gamma": 0.003637,
           "theta": -0.096358,
           "vega": 1.255948
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.192152,
         "iv_hint": 0.192195,
@@ -1738,6 +2092,12 @@
           "theta": -0.151485,
           "vega": 1.307809
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.188781,
         "iv_hint": 0.189057,
         "last": 62.665,
@@ -1765,6 +2125,12 @@
           "gamma": 0.003853,
           "theta": -0.098021,
           "vega": 1.308489
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.189007,
         "iv_hint": 0.189057,
@@ -1797,6 +2163,12 @@
           "theta": -0.15351,
           "vega": 1.360045
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.185775,
         "iv_hint": 0.186007,
         "last": 58.71,
@@ -1824,6 +2196,12 @@
           "gamma": 0.004071,
           "theta": -0.099464,
           "vega": 1.360515
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.185953,
         "iv_hint": 0.186007,
@@ -1856,6 +2234,12 @@
           "theta": -0.155252,
           "vega": 1.411067
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.182842,
         "iv_hint": 0.183054,
         "last": 54.845,
@@ -1883,6 +2267,12 @@
           "gamma": 0.004292,
           "theta": -0.100628,
           "vega": 1.411368
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.182974,
         "iv_hint": 0.183054,
@@ -1915,6 +2305,12 @@
           "theta": -0.156678,
           "vega": 1.46023
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.180001,
         "iv_hint": 0.180207,
         "last": 51.08,
@@ -1942,6 +2338,12 @@
           "gamma": 0.004512,
           "theta": -0.101506,
           "vega": 1.460465
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.180125,
         "iv_hint": 0.180207,
@@ -1974,6 +2376,12 @@
           "theta": -0.157776,
           "vega": 1.506827
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.177304,
         "iv_hint": 0.177475,
         "last": 47.43,
@@ -2001,6 +2409,12 @@
           "gamma": 0.004726,
           "theta": -0.102055,
           "vega": 1.507003
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.177421,
         "iv_hint": 0.177475,
@@ -2033,6 +2447,12 @@
           "theta": -0.158452,
           "vega": 1.549901
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.174698,
         "iv_hint": 0.174867,
         "last": 43.895,
@@ -2060,6 +2480,12 @@
           "gamma": 0.004934,
           "theta": -0.102185,
           "vega": 1.550026
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.174808,
         "iv_hint": 0.174867,
@@ -2092,6 +2518,12 @@
           "theta": -0.158716,
           "vega": 1.588634
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.172262,
         "iv_hint": 0.172391,
         "last": 40.495,
@@ -2119,6 +2551,12 @@
           "gamma": 0.005131,
           "theta": -0.101856,
           "vega": 1.588667
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.172303,
         "iv_hint": 0.172391,
@@ -2151,6 +2589,12 @@
           "theta": -0.15846,
           "vega": 1.622012
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.169917,
         "iv_hint": 0.170055,
         "last": 37.225,
@@ -2178,6 +2622,12 @@
           "gamma": 0.00531,
           "theta": -0.101078,
           "vega": 1.622045
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.169985,
         "iv_hint": 0.170055,
@@ -2210,6 +2660,12 @@
           "theta": -0.157701,
           "vega": 1.649172
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.167742,
         "iv_hint": 0.167865,
         "last": 34.105,
@@ -2237,6 +2693,12 @@
           "gamma": 0.00547,
           "theta": -0.099751,
           "vega": 1.649179
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.167776,
         "iv_hint": 0.167865,
@@ -2269,6 +2731,12 @@
           "theta": -0.156396,
           "vega": 1.669225
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.165729,
         "iv_hint": 0.165826,
         "last": 31.14,
@@ -2296,6 +2764,12 @@
           "gamma": 0.005605,
           "theta": -0.097881,
           "vega": 1.669225
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.165729,
         "iv_hint": 0.165826,
@@ -2328,6 +2802,12 @@
           "theta": -0.154497,
           "vega": 1.681405
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.163844,
         "iv_hint": 0.163944,
         "last": 28.33,
@@ -2355,6 +2835,12 @@
           "gamma": 0.00571,
           "theta": -0.095438,
           "vega": 1.681405
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.163841,
         "iv_hint": 0.163944,
@@ -2387,6 +2873,12 @@
           "theta": -0.152039,
           "vega": 1.685099
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.162149,
         "iv_hint": 0.162221,
         "last": 25.69,
@@ -2414,6 +2906,12 @@
           "gamma": 0.005784,
           "theta": -0.092413,
           "vega": 1.685098
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.162114,
         "iv_hint": 0.162221,
@@ -2446,6 +2944,12 @@
           "theta": -0.148986,
           "vega": 1.679881
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.160597,
         "iv_hint": 0.160659,
         "last": 23.215,
@@ -2473,6 +2977,12 @@
           "gamma": 0.005823,
           "theta": -0.088792,
           "vega": 1.679871
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.160528,
         "iv_hint": 0.160659,
@@ -2505,6 +3015,12 @@
           "theta": -0.145348,
           "vega": 1.66554
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.159177,
         "iv_hint": 0.159257,
         "last": 20.905,
@@ -2532,6 +3048,12 @@
           "gamma": 0.005824,
           "theta": -0.084632,
           "vega": 1.665524
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.159135,
         "iv_hint": 0.159257,
@@ -2564,6 +3086,12 @@
           "theta": -0.141202,
           "vega": 1.642136
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.157948,
         "iv_hint": 0.158015,
         "last": 18.77,
@@ -2591,6 +3119,12 @@
           "gamma": 0.005788,
           "theta": -0.079916,
           "vega": 1.642079
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.157872,
         "iv_hint": 0.158015,
@@ -2623,6 +3157,12 @@
           "theta": -0.136556,
           "vega": 1.60994
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.15686,
         "iv_hint": 0.156929,
         "last": 16.8,
@@ -2650,6 +3190,12 @@
           "gamma": 0.005714,
           "theta": -0.074721,
           "vega": 1.609842
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.156778,
         "iv_hint": 0.156929,
@@ -2682,6 +3228,12 @@
           "theta": -0.131482,
           "vega": 1.569503
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.15593,
         "iv_hint": 0.155996,
         "last": 14.995,
@@ -2709,6 +3261,12 @@
           "gamma": 0.005604,
           "theta": -0.06907,
           "vega": 1.569294
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.155811,
         "iv_hint": 0.155996,
@@ -2741,6 +3299,12 @@
           "theta": -0.12605,
           "vega": 1.521584
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.155156,
         "iv_hint": 0.15521,
         "last": 13.35,
@@ -2768,6 +3332,12 @@
           "gamma": 0.005461,
           "theta": -0.063087,
           "vega": 1.521284
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.155031,
         "iv_hint": 0.15521,
@@ -2800,6 +3370,12 @@
           "theta": -0.120312,
           "vega": 1.467054
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.154511,
         "iv_hint": 0.154567,
         "last": 11.855,
@@ -2827,6 +3403,12 @@
           "gamma": 0.005287,
           "theta": -0.056763,
           "vega": 1.46654
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.154343,
         "iv_hint": 0.154567,
@@ -2859,6 +3441,12 @@
           "theta": -0.11436,
           "vega": 1.407001
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.154006,
         "iv_hint": 0.154059,
         "last": 10.505,
@@ -2886,6 +3474,12 @@
           "gamma": 0.005087,
           "theta": -0.050253,
           "vega": 1.406328
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.153828,
         "iv_hint": 0.154059,
@@ -2918,6 +3512,12 @@
           "theta": -0.108261,
           "vega": 1.342514
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.153626,
         "iv_hint": 0.153679,
         "last": 9.29,
@@ -2945,6 +3545,12 @@
           "gamma": 0.004867,
           "theta": -0.043558,
           "vega": 1.341491
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.153397,
         "iv_hint": 0.153679,
@@ -2977,6 +3583,12 @@
           "theta": -0.102123,
           "vega": 1.274897
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.153394,
         "iv_hint": 0.15342,
         "last": 8.205,
@@ -3004,6 +3616,12 @@
           "gamma": 0.004628,
           "theta": -0.036817,
           "vega": 1.273429
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.15311,
         "iv_hint": 0.15342,
@@ -3036,6 +3654,12 @@
           "theta": -0.095976,
           "vega": 1.205096
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.153264,
         "iv_hint": 0.153276,
         "last": 7.235,
@@ -3063,6 +3687,12 @@
           "gamma": 0.004378,
           "theta": -0.030058,
           "vega": 1.203077
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.152918,
         "iv_hint": 0.153276,
@@ -3095,6 +3725,12 @@
           "theta": -0.089876,
           "vega": 1.134113
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.153223,
         "iv_hint": 0.153237,
         "last": 6.37,
@@ -3122,6 +3758,12 @@
           "gamma": 0.00412,
           "theta": -0.023384,
           "vega": 1.131716
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.15285,
         "iv_hint": 0.153237,
@@ -3154,6 +3796,12 @@
           "theta": -0.083869,
           "vega": 1.062833
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.153255,
         "iv_hint": 0.153296,
         "last": 5.6,
@@ -3181,6 +3829,12 @@
           "gamma": 0.003859,
           "theta": -0.016802,
           "vega": 1.060026
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.152852,
         "iv_hint": 0.153296,
@@ -3213,6 +3867,12 @@
           "theta": -0.078097,
           "vega": 0.992731
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.153441,
         "iv_hint": 0.153447,
         "last": 4.925,
@@ -3240,6 +3900,12 @@
           "gamma": 0.003598,
           "theta": -0.010399,
           "vega": 0.989113
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.152954,
         "iv_hint": 0.153447,
@@ -3272,6 +3938,12 @@
           "theta": -0.072485,
           "vega": 0.923784
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.153666,
         "iv_hint": 0.153682,
         "last": 4.325,
@@ -3299,6 +3971,12 @@
           "gamma": 0.003342,
           "theta": -0.004203,
           "vega": 0.919654
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.153137,
         "iv_hint": 0.153682,
@@ -3331,6 +4009,12 @@
           "theta": -0.067092,
           "vega": 0.856776
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.153951,
         "iv_hint": 0.153993,
         "last": 3.795,
@@ -3358,6 +4042,12 @@
           "gamma": 0.003092,
           "theta": 0.001776,
           "vega": 0.852105
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.153374,
         "iv_hint": 0.153993,
@@ -3390,6 +4080,12 @@
           "theta": -0.062037,
           "vega": 0.792952
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.154384,
         "iv_hint": 0.154376,
         "last": 3.335,
@@ -3417,6 +4113,12 @@
           "gamma": 0.00285,
           "theta": 0.007484,
           "vega": 0.787192
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.15369,
         "iv_hint": 0.154376,
@@ -3449,6 +4151,12 @@
           "theta": -0.057173,
           "vega": 0.731391
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.154801,
         "iv_hint": 0.154823,
         "last": 2.925,
@@ -3476,6 +4184,12 @@
           "gamma": 0.002619,
           "theta": 0.012941,
           "vega": 0.724986
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.154041,
         "iv_hint": 0.154823,
@@ -3508,6 +4222,12 @@
           "theta": -0.052661,
           "vega": 0.673582
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.155346,
         "iv_hint": 0.15533,
         "last": 2.57,
@@ -3535,6 +4255,12 @@
           "gamma": 0.002399,
           "theta": 0.018123,
           "vega": 0.665881
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.154437,
         "iv_hint": 0.15533,
@@ -3567,6 +4293,12 @@
           "theta": -0.048374,
           "vega": 0.618601
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.155884,
         "iv_hint": 0.155889,
         "last": 2.255,
@@ -3594,6 +4326,12 @@
           "gamma": 0.002191,
           "theta": 0.023091,
           "vega": 0.60946
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.154803,
         "iv_hint": 0.155889,
@@ -3626,6 +4364,12 @@
           "theta": -0.044385,
           "vega": 0.567166
         },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
         "iv": 0.156486,
         "iv_hint": 0.156497,
         "last": 1.98,
@@ -3653,6 +4397,12 @@
           "gamma": 0.001997,
           "theta": 0.027687,
           "vega": 0.557206
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
         },
         "iv": 0.155296,
         "iv_hint": 0.156497,
