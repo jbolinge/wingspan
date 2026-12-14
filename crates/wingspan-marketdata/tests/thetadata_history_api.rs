@@ -1,0 +1,889 @@
+//! Time travel through the Theta Terminal: the real `ThetaData` client as a
+//! `HistorySource`, against the fake terminal (which answers from the same
+//! `FixtureSource` the expectations are computed from) and, where the exact
+//! wire matters, against hand-written `wiremock` answers.
+//!
+//! What is pinned: the exact query of every history request (`YYYYMMDD`,
+//! `HH:MM:SS.SSS`, no strike/right), New York time in winter and summer, an
+//! instant off the minute, the 09:30 rule, `as_of = at` on every answer, the
+//! listing's filtering and caching, the cache (hit on repeat, never an error,
+//! bounded), the `NoHistory` sentences, the close, history greeks, and the
+//! `HistoryAt` adapter end to end.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use approx::assert_relative_eq;
+use chrono::{DateTime, NaiveDate, TimeZone, Utc};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use serde_json::json;
+use wingspan_core::calendar::close_instant;
+use wingspan_core::contract::{OptionContract, Right, Settlement};
+use wingspan_core::market::{Health, OptionQuote};
+use wingspan_marketdata::source::mark_of;
+use wingspan_marketdata::testing::thetadata::{
+    fake_now, Failure, FakeThetaTerminal, IndicesTier, OptionsTier,
+};
+use wingspan_marketdata::{
+    provider, ChainExpiry, Endpoint, ExpiryKind, FixedClock, GreeksMode, HistorySource,
+    MarketDataError, ProviderRegistry, SnapshotRequest, ThetaData, ThetaDataConfig,
+};
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn day(y: i32, m: u32, d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, d).unwrap()
+}
+
+/// A UTC instant.
+fn utc(y: i32, mo: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(y, mo, d, h, mi, s).unwrap()
+}
+
+/// Thursday 2026-01-15 10:00 New York (EST, UTC-5).
+fn winter() -> DateTime<Utc> {
+    utc(2026, 1, 15, 15, 0, 0)
+}
+
+/// Wednesday 2026-07-15 10:00 New York (EDT, UTC-4).
+fn summer() -> DateTime<Utc> {
+    utc(2026, 7, 15, 14, 0, 0)
+}
+
+fn spxw(expiry: NaiveDate, strike: Decimal, right: Right) -> OptionContract {
+    OptionContract {
+        underlying: "SPX".into(),
+        root: "SPXW".into(),
+        expiry,
+        settlement: Settlement::Pm,
+        strike,
+        right,
+        multiplier: 100,
+    }
+}
+
+fn feb20() -> NaiveDate {
+    day(2026, 2, 20)
+}
+
+fn config(fake: &FakeThetaTerminal) -> ThetaDataConfig {
+    ThetaDataConfig::new(&fake.base_url())
+        .unwrap()
+        .with_retries(1, Duration::from_millis(1), Duration::from_millis(2))
+}
+
+fn client(fake: &FakeThetaTerminal, mode: GreeksMode) -> ThetaData {
+    ThetaData::with_clock(
+        config(fake).with_greeks(mode),
+        Arc::new(FixedClock(fake_now())),
+    )
+}
+
+fn raw_queries(fake: &FakeThetaTerminal, endpoint: Endpoint) -> Vec<String> {
+    fake.requests_to(endpoint)
+        .into_iter()
+        .map(|r| r.raw_query)
+        .collect()
+}
+
+fn count(fake: &FakeThetaTerminal, endpoint: Endpoint) -> usize {
+    fake.requests_to(endpoint).len()
+}
+
+/// The fixture's index level at `at`, as the wire prints it (cents).
+fn level(fake: &FakeThetaTerminal, at: DateTime<Utc>) -> Decimal {
+    format!("{:.2}", fake.fixture().history_spot(at))
+        .parse()
+        .unwrap()
+}
+
+/// What `quotes_at` must return for the fixture quote `q` taken at `at`.
+fn expected(q: &OptionQuote, at: DateTime<Utc>) -> OptionQuote {
+    let (bid, ask) = match (q.bid, q.ask) {
+        (Some(b), Some(a)) if b.is_zero() && a.is_zero() => (None, None),
+        other => other,
+    };
+    OptionQuote {
+        contract: q.contract.clone(),
+        bid,
+        ask,
+        last: None,
+        mark: mark_of(bid, ask, None),
+        iv_hint: None,
+        greeks_hint: None,
+        as_of: at,
+        volume: None,
+        open_interest: None,
+    }
+}
+
+/// The fixture's quote of `c` at the minute `minute` (the instant the fake
+/// prices it at).
+fn fixture_quote(
+    fake: &FakeThetaTerminal,
+    c: &OptionContract,
+    minute: DateTime<Utc>,
+) -> OptionQuote {
+    fake.fixture()
+        .quote_at_spot(c, fake.fixture().history_spot(minute), minute)
+}
+
+// ------------------------------------------------------------- queries
+
+#[tokio::test]
+async fn an_option_request_is_one_whole_expiry_with_new_york_time_in_winter() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let quotes = td
+        .quotes_at(std::slice::from_ref(&c), winter())
+        .await
+        .unwrap();
+
+    // 15:00 UTC is 10:00 in New York in January; no strike, no right.
+    assert_eq!(
+        raw_queries(&fake, Endpoint::OptionAtTimeQuote),
+        vec![
+            "symbol=SPXW&expiration=20260220&start_date=20260115&end_date=20260115\
+             &time_of_day=10:00:00.000&format=json"
+                .to_string()
+        ]
+    );
+    assert_eq!(quotes.len(), 1);
+    assert_eq!(
+        quotes[0],
+        expected(&fixture_quote(&fake, &c, winter()), winter())
+    );
+}
+
+#[tokio::test]
+async fn the_same_clock_time_is_an_hour_earlier_in_utc_in_summer() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(day(2026, 8, 21), dec!(7750), Right::Call);
+    let quotes = td
+        .quotes_at(std::slice::from_ref(&c), summer())
+        .await
+        .unwrap();
+    assert_eq!(
+        raw_queries(&fake, Endpoint::OptionAtTimeQuote),
+        vec![
+            "symbol=SPXW&expiration=20260821&start_date=20260715&end_date=20260715\
+             &time_of_day=10:00:00.000&format=json"
+                .to_string()
+        ]
+    );
+    assert_eq!(quotes[0].as_of, summer());
+}
+
+#[tokio::test]
+async fn an_instant_off_the_minute_is_floored_but_stamped_exactly() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(feb20(), dec!(7800), Right::Call);
+    let at = utc(2026, 1, 15, 15, 7, 41) + chrono::Duration::milliseconds(250);
+    let quotes = td.quotes_at(std::slice::from_ref(&c), at).await.unwrap();
+    assert_eq!(
+        raw_queries(&fake, Endpoint::OptionAtTimeQuote),
+        vec![
+            "symbol=SPXW&expiration=20260220&start_date=20260115&end_date=20260115\
+             &time_of_day=10:07:00.000&format=json"
+                .to_string()
+        ]
+    );
+    // Priced at the minute, stamped at the instant asked for.
+    let minute = utc(2026, 1, 15, 15, 7, 0);
+    assert_eq!(quotes[0], expected(&fixture_quote(&fake, &c, minute), at));
+    assert_eq!(quotes[0].as_of, at);
+}
+
+#[tokio::test]
+async fn the_spot_query_and_the_day_change_come_from_the_index_endpoints() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let spot = td.spot_at("SPX", winter()).await.unwrap();
+
+    assert_eq!(
+        raw_queries(&fake, Endpoint::IndexAtTimePrice),
+        vec![
+            "symbol=SPX&start_date=20260115&end_date=20260115&time_of_day=10:00:00.000\
+             &format=json"
+                .to_string()
+        ]
+    );
+    // The change is against the previous trading day's close.
+    assert_eq!(
+        raw_queries(&fake, Endpoint::IndexHistoryEod),
+        vec!["symbol=SPX&start_date=20260114&end_date=20260114&format=json".to_string()]
+    );
+    let prev_close = level(&fake, close_instant(day(2026, 1, 14)).with_timezone(&Utc));
+    assert_eq!(spot.symbol, "SPX");
+    assert_eq!(spot.last, level(&fake, winter()));
+    assert_eq!(spot.change, Some(spot.last - prev_close));
+    assert_eq!(spot.as_of, winter());
+}
+
+// ---------------------------------------------------------- the 09:30 rule
+
+#[tokio::test]
+async fn a_spot_at_the_open_is_asked_again_a_minute_later() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    // 09:30:00 New York in January.
+    let at = utc(2026, 1, 15, 14, 30, 0);
+    let spot = td.spot_at("SPX", at).await.unwrap();
+
+    let queries = raw_queries(&fake, Endpoint::IndexAtTimePrice);
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    assert!(queries[0].contains("time_of_day=09:30:00.000"));
+    assert!(queries[1].contains("time_of_day=09:31:00.000"));
+    // The fake's 09:30 print is 0.0; the answer is the 09:31 level, stamped at.
+    assert_eq!(spot.last, level(&fake, utc(2026, 1, 15, 14, 31, 0)));
+    assert_eq!(spot.as_of, at);
+}
+
+#[tokio::test]
+async fn option_quotes_at_the_open_are_asked_again_a_minute_later() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let at = utc(2026, 1, 15, 14, 30, 0);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let quotes = td.quotes_at(std::slice::from_ref(&c), at).await.unwrap();
+
+    let queries = raw_queries(&fake, Endpoint::OptionAtTimeQuote);
+    assert_eq!(queries.len(), 2, "{queries:?}");
+    assert!(queries[0].contains("time_of_day=09:30:00.000"));
+    assert!(queries[1].contains("time_of_day=09:31:00.000"));
+    let later = utc(2026, 1, 15, 14, 31, 0);
+    assert_eq!(quotes[0], expected(&fixture_quote(&fake, &c, later), at));
+    assert!(quotes[0].bid.is_some() || quotes[0].ask.is_some());
+}
+
+#[tokio::test]
+async fn only_the_open_minute_is_retried() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    td.spot_at("SPX", utc(2026, 1, 15, 14, 45, 0))
+        .await
+        .unwrap();
+    assert_eq!(count(&fake, Endpoint::IndexAtTimePrice), 1);
+}
+
+// ---------------------------------------------------------- stamping, mix
+
+#[tokio::test]
+async fn every_quote_of_a_mixed_book_is_stamped_at_and_unreachable_ones_are_skipped() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let mut xsp = spxw(feb20(), dec!(775), Right::Put);
+    xsp.underlying = "XSP".into();
+    xsp.root = "XSP".into();
+    let book = vec![
+        spxw(feb20(), dec!(7750), Right::Put),
+        spxw(feb20(), dec!(7800), Right::Call),
+        spxw(day(2026, 3, 20), dec!(7500), Right::Put),
+        // Expired before `at`: not asked about. XSP: never asked of the terminal.
+        spxw(day(2026, 1, 9), dec!(7750), Right::Put),
+        xsp,
+    ];
+    let quotes = td.quotes_at(&book, winter()).await.unwrap();
+    assert_eq!(quotes.len(), 3);
+    assert!(quotes.iter().all(|q| q.as_of == winter()));
+    // Two expiries → two requests, however many legs.
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 2);
+}
+
+#[tokio::test]
+async fn a_book_with_nothing_to_ask_is_empty_without_a_request() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let mut xsp = spxw(feb20(), dec!(775), Right::Put);
+    xsp.underlying = "XSP".into();
+    xsp.root = "XSP".into();
+    assert!(td.quotes_at(&[xsp], winter()).await.unwrap().is_empty());
+    assert!(td.quotes_at(&[], winter()).await.unwrap().is_empty());
+    assert!(fake.requests().is_empty());
+    let err = td.expirations_at("XSP", winter()).await.unwrap_err();
+    assert!(matches!(err, MarketDataError::Unsupported { .. }), "{err}");
+}
+
+// ------------------------------------------------------------- listing
+
+#[tokio::test]
+async fn the_listing_is_one_request_for_both_roots_and_matches_the_fixture() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let listed = td.expirations_at("SPX", winter()).await.unwrap();
+
+    assert_eq!(
+        raw_queries(&fake, Endpoint::OptionListContractsQuote),
+        vec!["symbol=SPX,SPXW&date=20260115&format=json".to_string()]
+    );
+    let want: Vec<(NaiveDate, String, Settlement)> = fake
+        .fixture()
+        .listed_expirations(day(2026, 1, 15))
+        .into_iter()
+        .map(|e| (e.expiry, e.root, e.settlement))
+        .collect();
+    let mut got: Vec<(NaiveDate, String, Settlement)> = listed
+        .iter()
+        .map(|e| (e.expiry, e.root.clone(), e.settlement))
+        .collect();
+    got.sort();
+    let mut want = want;
+    want.sort();
+    assert_eq!(got, want);
+    assert!(listed.iter().all(|e| e.expiry >= day(2026, 1, 15)));
+}
+
+#[tokio::test]
+async fn a_past_listing_is_cached_but_todays_is_not() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let a = td.expirations_at("SPX", winter()).await.unwrap();
+    let b = td
+        .expirations_at("SPX", winter() + chrono::Duration::hours(2))
+        .await
+        .unwrap();
+    assert_eq!(a, b);
+    assert_eq!(count(&fake, Endpoint::OptionListContractsQuote), 1);
+
+    // Another day is another request.
+    td.expirations_at("SPX", utc(2026, 1, 16, 15, 0, 0))
+        .await
+        .unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionListContractsQuote), 2);
+
+    // Today's listing is still being built: never kept.
+    td.expirations_at("SPX", fake_now()).await.unwrap();
+    td.expirations_at("SPX", fake_now()).await.unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionListContractsQuote), 4);
+}
+
+#[tokio::test]
+async fn a_refused_comma_form_falls_back_to_one_request_per_root() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let want = td.expirations_at("SPX", winter()).await.unwrap();
+
+    let fake = FakeThetaTerminal::start().await;
+    fake.fail_times(Endpoint::OptionListContractsQuote, Failure::Status(473), 1);
+    let td = client(&fake, GreeksMode::Computed);
+    let got = td.expirations_at("SPX", winter()).await.unwrap();
+    assert_eq!(got, want);
+    assert_eq!(
+        raw_queries(&fake, Endpoint::OptionListContractsQuote),
+        vec![
+            "symbol=SPX,SPXW&date=20260115&format=json".to_string(),
+            "symbol=SPX&date=20260115&format=json".to_string(),
+            "symbol=SPXW&date=20260115&format=json".to_string(),
+        ]
+    );
+}
+
+/// A terminal that answers the dated contract list with `rows` verbatim.
+async fn list_server(rows: serde_json::Value) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/v3/option/list/contracts/quote"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            json!({ "response": rows }).to_string().into_bytes(),
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn wire_client(server: &MockServer) -> ThetaData {
+    ThetaData::with_clock(
+        ThetaDataConfig::new(&format!("{}/v3", server.uri()))
+            .unwrap()
+            .with_retries(1, Duration::from_millis(1), Duration::from_millis(2)),
+        Arc::new(FixedClock(fake_now())),
+    )
+}
+
+#[tokio::test]
+async fn the_listing_drops_the_expired_takes_settlement_from_the_root_and_dedups() {
+    let rows = json!([
+        {"symbol": "SPXW", "strike": 7000.000, "expiration": "2026-01-02", "right": "CALL"},
+        {"symbol": "SPXW", "strike": 7000.000, "expiration": "2026-01-15", "right": "CALL"},
+        {"symbol": "SPXW", "strike": 7025.000, "expiration": "2026-01-15", "right": "PUT"},
+        {"symbol": "SPXW", "strike": 7000.000, "expiration": "2026-01-16", "right": "CALL"},
+        {"symbol": "SPXW", "strike": 7000.000, "expiration": "2026-01-19", "right": "CALL"},
+        {"symbol": "SPX", "strike": 7000.000, "expiration": "2026-01-16", "right": "PUT"},
+        {"symbol": "SPXQ", "strike": 7000.000, "expiration": "2026-01-23", "right": "PUT"},
+    ]);
+    let server = list_server(rows).await;
+    let listed = wire_client(&server)
+        .expirations_at("SPX", winter())
+        .await
+        .unwrap();
+    let got: Vec<(NaiveDate, &str, Settlement, ExpiryKind)> = listed
+        .iter()
+        .map(|e| (e.expiry, e.root.as_str(), e.settlement, e.kind))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            (day(2026, 1, 15), "SPXW", Settlement::Pm, ExpiryKind::Daily),
+            // A monthly AM root and the weekly of the same date are two.
+            (day(2026, 1, 16), "SPX", Settlement::Am, ExpiryKind::Monthly),
+            (day(2026, 1, 16), "SPXW", Settlement::Pm, ExpiryKind::Weekly),
+            // Monday 19 Jan: the MLK holiday is not special to a root list.
+            (day(2026, 1, 19), "SPXW", Settlement::Pm, ExpiryKind::Daily),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_empty_listing_is_no_history_naming_the_day() {
+    let server = list_server(json!([])).await;
+    let err = wire_client(&server)
+        .expirations_at("SPX", winter())
+        .await
+        .unwrap_err();
+    assert!(err.is_no_history(), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "thetadata: no historical data: no listed SPX options on 2026-01-15"
+    );
+}
+
+// --------------------------------------------------------------- chain
+
+#[tokio::test]
+async fn the_chain_is_the_same_whole_expiry_request_and_shares_its_cache() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    td.quotes_at(std::slice::from_ref(&c), winter())
+        .await
+        .unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 1);
+
+    let expiry = ChainExpiry {
+        expiry: feb20(),
+        root: "SPXW".into(),
+        settlement: Settlement::Pm,
+        kind: ExpiryKind::Weekly,
+    };
+    let chain = td.chain_at("SPX", &expiry, None, winter()).await.unwrap();
+    // No second request: the quotes call already fetched this group.
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 1);
+    assert!(chain.len() > 50);
+    assert!(chain.iter().all(|q| q.as_of == winter()));
+    assert!(chain.windows(2).all(|w| w[0].contract <= w[1].contract));
+    let ours = chain.iter().find(|q| q.contract == c).unwrap();
+    assert_eq!(
+        *ours,
+        expected(&fixture_quote(&fake, &c, winter()), winter())
+    );
+    assert!(chain.iter().all(|q| q.contract.settlement == Settlement::Pm
+        && q.volume.is_none()
+        && q.open_interest.is_none()));
+}
+
+#[tokio::test]
+async fn a_chain_of_an_expired_expiry_is_no_history_without_a_request() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let expiry = ChainExpiry {
+        expiry: day(2026, 1, 9),
+        root: "SPXW".into(),
+        settlement: Settlement::Pm,
+        kind: ExpiryKind::Weekly,
+    };
+    let err = td
+        .chain_at("SPX", &expiry, None, winter())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "thetadata: no historical data: no SPXW 2026-01-09 quotes at 2026-01-15 10:00 New York time"
+    );
+    assert!(fake.requests().is_empty());
+}
+
+// --------------------------------------------------------------- cache
+
+#[tokio::test]
+async fn stepping_back_to_a_minute_does_not_ask_again() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let book = std::slice::from_ref(&c);
+    let first = td.quotes_at(book, winter()).await.unwrap();
+    let again = td.quotes_at(book, winter()).await.unwrap();
+    assert_eq!(first, again);
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 1);
+
+    // An instant inside the same minute is the same minute.
+    let same_minute = td
+        .quotes_at(book, winter() + chrono::Duration::seconds(30))
+        .await
+        .unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 1);
+    assert_eq!(
+        same_minute[0].as_of,
+        winter() + chrono::Duration::seconds(30)
+    );
+
+    td.quotes_at(book, winter() + chrono::Duration::minutes(15))
+        .await
+        .unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 2);
+    td.quotes_at(book, winter()).await.unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 2);
+
+    // The spot is kept the same way.
+    td.spot_at("SPX", winter()).await.unwrap();
+    td.spot_at("SPX", winter()).await.unwrap();
+    assert_eq!(count(&fake, Endpoint::IndexAtTimePrice), 1);
+}
+
+#[tokio::test]
+async fn the_cache_is_bounded() {
+    let fake = FakeThetaTerminal::start().await;
+    let mut cfg = config(&fake);
+    cfg.history_cache_entries = 1;
+    let td = ThetaData::with_clock(cfg, Arc::new(FixedClock(fake_now())));
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let book = std::slice::from_ref(&c);
+    let later = winter() + chrono::Duration::minutes(15);
+    td.quotes_at(book, winter()).await.unwrap();
+    td.quotes_at(book, later).await.unwrap();
+    td.quotes_at(book, winter()).await.unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 3);
+}
+
+#[tokio::test]
+async fn an_error_is_never_cached() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.fail_times(Endpoint::OptionAtTimeQuote, Failure::Status(500), 1);
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let book = std::slice::from_ref(&c);
+    let err = td.quotes_at(book, winter()).await.unwrap_err();
+    assert!(
+        matches!(err, MarketDataError::Http { status: 500, .. }),
+        "{err}"
+    );
+    assert!(td.quotes_at(book, winter()).await.is_ok());
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 2);
+    td.quotes_at(book, winter()).await.unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 2);
+}
+
+#[tokio::test]
+async fn an_empty_answer_is_not_cached_either() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.fail_times(Endpoint::IndexAtTimePrice, Failure::EmptyResponse, 1);
+    let td = client(&fake, GreeksMode::Computed);
+    assert!(td
+        .spot_at("SPX", winter())
+        .await
+        .unwrap_err()
+        .is_no_history());
+    assert!(td.spot_at("SPX", winter()).await.is_ok());
+    assert_eq!(count(&fake, Endpoint::IndexAtTimePrice), 2);
+}
+
+// ------------------------------------------------------------- NoHistory
+
+#[tokio::test]
+async fn a_472_is_no_history_naming_the_instant_in_new_york_time() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    // Before Options Standard's first date (2016-01-01): the fake says 472.
+    let at = utc(2015, 6, 1, 14, 0, 0);
+    let c = spxw(day(2015, 6, 19), dec!(2100), Right::Put);
+    let err = td.quotes_at(&[c], at).await.unwrap_err();
+    assert!(err.is_no_history(), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "thetadata: no historical data: no option quotes at 2015-06-01 10:00 New York time"
+    );
+
+    // Before Indices Standard's first date (2022-01-01).
+    let err = td
+        .spot_at("SPX", utc(2021, 6, 1, 14, 0, 0))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "thetadata: no historical data: no SPX index level at 2021-06-01 10:00 New York time"
+    );
+}
+
+#[tokio::test]
+async fn a_200_with_no_rows_reads_the_same_as_a_472() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.fail(Endpoint::OptionAtTimeQuote, Failure::EmptyResponse);
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let err = td.quotes_at(&[c], winter()).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "thetadata: no historical data: no option quotes at 2026-01-15 10:00 New York time"
+    );
+}
+
+#[tokio::test]
+async fn a_471_on_the_index_names_the_subscription() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.set_indices_tier(IndicesTier::None);
+    let td = client(&fake, GreeksMode::Computed);
+    let err = td.spot_at("SPX", winter()).await.unwrap_err();
+    assert!(err.is_no_history(), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "thetadata: no historical data: historical SPX index data (Indices Value or better) \
+         at 2026-01-15 10:00 New York time is not in your Theta Data subscription"
+    );
+}
+
+#[tokio::test]
+async fn a_471_on_option_quotes_is_no_history_too() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.fail(Endpoint::OptionAtTimeQuote, Failure::Status(471));
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let err = td.quotes_at(&[c], winter()).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "thetadata: no historical data: historical option quotes (Options Value or better) \
+         at 2026-01-15 10:00 New York time is not in your Theta Data subscription"
+    );
+}
+
+#[tokio::test]
+async fn other_failures_pass_through_and_a_dead_terminal_marks_the_health() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    fake.fail(Endpoint::IndexAtTimePrice, Failure::Status(474));
+    let err = td.spot_at("SPX", winter()).await.unwrap_err();
+    assert!(
+        matches!(err, MarketDataError::Http { status: 474, .. }),
+        "{err}"
+    );
+    assert!(matches!(HistorySource::health(&td), Health::Degraded(_)));
+    fake.clear_failures();
+    td.spot_at("SPX", winter()).await.unwrap();
+    assert_eq!(HistorySource::health(&td), Health::Ready);
+}
+
+#[tokio::test]
+async fn a_day_with_no_data_does_not_degrade_the_provider() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    td.spot_at("SPX", utc(2021, 6, 1, 14, 0, 0))
+        .await
+        .unwrap_err();
+    assert_eq!(HistorySource::health(&td), Health::Ready);
+    assert_eq!(td.earliest(), None);
+}
+
+// ------------------------------------------------------------ close_on
+
+#[tokio::test]
+async fn the_close_is_the_eod_close_and_a_closed_day_is_none() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+
+    let close = td.close_on("SPX", day(2026, 1, 14)).await.unwrap().unwrap();
+    let want = level(&fake, close_instant(day(2026, 1, 14)).with_timezone(&Utc));
+    assert_relative_eq!(close, f64::try_from(want).unwrap(), epsilon = 1e-9);
+    assert_eq!(
+        raw_queries(&fake, Endpoint::IndexHistoryEod),
+        vec!["symbol=SPX&start_date=20260114&end_date=20260114&format=json".to_string()]
+    );
+    // Kept: the second ask is free.
+    td.close_on("SPX", day(2026, 1, 14)).await.unwrap();
+    assert_eq!(count(&fake, Endpoint::IndexHistoryEod), 1);
+
+    // Saturday and the MLK holiday: no row, and no request.
+    assert_eq!(td.close_on("SPX", day(2026, 1, 17)).await.unwrap(), None);
+    assert_eq!(td.close_on("SPX", day(2026, 1, 19)).await.unwrap(), None);
+    assert_eq!(count(&fake, Endpoint::IndexHistoryEod), 1);
+
+    // A trading day the terminal has no report for (not yet): 472 → None.
+    assert_eq!(td.close_on("SPX", day(2026, 9, 1)).await.unwrap(), None);
+    assert_eq!(count(&fake, Endpoint::IndexHistoryEod), 2);
+
+    // XSP settles off its SPX proxy, not off this.
+    assert_eq!(td.close_on("XSP", day(2026, 1, 14)).await.unwrap(), None);
+}
+
+// -------------------------------------------------------------- greeks
+
+#[tokio::test]
+async fn computed_mode_asks_for_no_history_greeks() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::Computed);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let quotes = td.quotes_at(&[c], winter()).await.unwrap();
+    assert!(quotes[0].greeks_hint.is_none());
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksAll), 0);
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksFirstOrder), 0);
+}
+
+#[tokio::test]
+async fn thetadata_mode_on_standard_reads_first_order_after_one_wasted_all() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = client(&fake, GreeksMode::ThetaData);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let quotes = td
+        .quotes_at(std::slice::from_ref(&c), winter())
+        .await
+        .unwrap();
+
+    let want_query = "symbol=SPXW&expiration=20260220&date=20260115&interval=1m\
+                      &start_time=10:00:00.000&end_time=10:00:00.000&format=json";
+    assert_eq!(
+        raw_queries(&fake, Endpoint::OptionHistoryGreeksFirstOrder),
+        vec![want_query.to_string()]
+    );
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksAll), 1);
+
+    let h = fixture_quote(&fake, &c, winter()).greeks_hint.unwrap();
+    let got = quotes[0].greeks_hint.expect("a hint");
+    assert_relative_eq!(got.delta.unwrap(), h.delta.unwrap(), max_relative = 1e-12);
+    assert_relative_eq!(
+        got.theta.unwrap(),
+        h.theta.unwrap() / 365.0,
+        max_relative = 1e-12
+    );
+    assert_relative_eq!(
+        got.vega.unwrap(),
+        h.vega.unwrap() / 100.0,
+        max_relative = 1e-12
+    );
+    assert_eq!(got.gamma, None, "gamma is Options Pro's");
+    // Prices are untouched by the greeks.
+    assert_eq!(
+        (quotes[0].bid, quotes[0].ask),
+        (
+            expected(&fixture_quote(&fake, &c, winter()), winter()).bid,
+            expected(&fixture_quote(&fake, &c, winter()), winter()).ask
+        )
+    );
+
+    // The tier is sticky: the next minute does not ask `all` again.
+    td.quotes_at(&[c], winter() + chrono::Duration::minutes(15))
+        .await
+        .unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksAll), 1);
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksFirstOrder), 2);
+}
+
+#[tokio::test]
+async fn pro_gets_gamma_and_the_greeks_are_kept_with_the_quotes() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.set_options_tier(OptionsTier::Pro);
+    let td = client(&fake, GreeksMode::ThetaData);
+    let c = spxw(feb20(), dec!(7750), Right::Call);
+    let quotes = td
+        .quotes_at(std::slice::from_ref(&c), winter())
+        .await
+        .unwrap();
+    let h = fixture_quote(&fake, &c, winter()).greeks_hint.unwrap();
+    let got = quotes[0].greeks_hint.unwrap();
+    assert_relative_eq!(got.gamma.unwrap(), h.gamma.unwrap(), max_relative = 1e-12);
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksAll), 1);
+
+    td.quotes_at(&[c], winter()).await.unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksAll), 1);
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 1);
+}
+
+#[tokio::test]
+async fn failing_history_greeks_leave_the_quotes_and_one_sentence() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.fail(
+        Endpoint::OptionHistoryGreeksFirstOrder,
+        Failure::Status(500),
+    );
+    let td = client(&fake, GreeksMode::ThetaData);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let quotes = td
+        .quotes_at(std::slice::from_ref(&c), winter())
+        .await
+        .unwrap();
+    assert_eq!(quotes.len(), 1);
+    assert!(quotes[0].greeks_hint.is_none());
+    assert!(quotes[0].bid.is_some() || quotes[0].ask.is_some());
+    match HistorySource::health(&td) {
+        Health::Degraded(why) => assert!(
+            why.starts_with("greeks are computed by Wingspan: "),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_history_greeks_471_does_not_give_up_the_live_greeks() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.set_options_tier(OptionsTier::Value);
+    let td = client(&fake, GreeksMode::ThetaData);
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let quotes = td.quotes_at(&[c], winter()).await.unwrap();
+    assert!(quotes[0].greeks_hint.is_none());
+    let status = td.status();
+    assert!(
+        status
+            .greeks_error
+            .as_deref()
+            .is_some_and(|e| e.contains("subscription")),
+        "{:?}",
+        status.greeks_error
+    );
+    // Only a live 471 makes the tier `unavailable` (the date may merely be
+    // before the subscription's first one).
+    assert_ne!(
+        status.greeks_tier,
+        Some(wingspan_marketdata::GreeksTier::Unavailable)
+    );
+}
+
+// ------------------------------------------------------ the adapter
+
+#[tokio::test]
+async fn a_snapshot_resolved_from_the_terminal_at_a_past_instant_equals_the_fixtures() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = Arc::new(client(&fake, GreeksMode::Computed));
+    let mut registry = ProviderRegistry::new();
+    registry.history(td.clone());
+    assert_eq!(registry.history_names(), vec![provider::THETADATA]);
+    assert_eq!(registry.history_earliest(), None);
+
+    let book = vec![
+        spxw(feb20(), dec!(7750), Right::Put),
+        spxw(feb20(), dec!(7800), Right::Call),
+        spxw(day(2026, 3, 20), dec!(7500), Right::Put),
+    ];
+    let chain = registry.history_chain_at(winter()).unwrap();
+    let mut request = SnapshotRequest::new("SPX", book.clone());
+    request.strike_increment = None;
+    let snapshot = chain.snapshot(&request).await.unwrap();
+
+    assert_eq!(snapshot.spot_source, provider::THETADATA);
+    assert_eq!(snapshot.option_source, provider::THETADATA);
+    assert_eq!(snapshot.as_of, winter());
+    assert_eq!(snapshot.spot.as_of, winter());
+    assert_eq!(snapshot.spot.last, level(&fake, winter()));
+    assert_eq!(snapshot.quotes.len(), book.len());
+    for c in &book {
+        let got = snapshot.quotes.iter().find(|q| q.contract == *c).unwrap();
+        assert_eq!(*got, expected(&fixture_quote(&fake, c, winter()), winter()));
+    }
+    assert!(snapshot.quotes.iter().all(|q| q.as_of == winter()));
+
+    // The chain listing and an expiry's chain come through the adapter too.
+    let (listed, _) = chain.resolve_expirations("SPX").await;
+    let (source, list) = listed.unwrap();
+    assert_eq!(source, provider::THETADATA);
+    assert!(list.iter().all(|e| e.expiry >= day(2026, 1, 15)));
+}
