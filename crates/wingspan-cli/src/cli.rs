@@ -364,7 +364,10 @@ mod tests {
 
         // And the fixture pin is the day the fixtures are actually read
         // against: six open trades, none of them expired out.
-        let config = demo::demo_config(demo::scratch_dir());
+        let mut config = demo::demo_config(demo::scratch_dir());
+        // Real providers (this is not `--demo`): Theta Data is on by default,
+        // and nothing here may depend on a terminal listening on :25503.
+        config.thetadata.enabled = false;
         pin_to(&mut options, as_of);
         options.source_override = Some(SourceRef::Csv {
             path: demo::fixtures_root().join("legs.csv"),

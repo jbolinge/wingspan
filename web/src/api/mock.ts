@@ -1342,10 +1342,16 @@ const MOCK_CONFIG: ConfigResponse = {
     delayed: false,
     api_version: '20250904',
   },
+  thetadata: {
+    enabled: true,
+    base_url: 'http://127.0.0.1:25503/v3',
+    greeks: 'computed',
+  },
   yfinance: { python: '.venv/bin/python', script: null, enabled: true },
   market: {
-    spot_sources: ['schwab', 'yfinance', 'cache'],
-    option_sources: ['schwab', 'yfinance', 'cache', 'statement'],
+    // The built-in default ladders (0.8.0): Theta Data first.
+    spot_sources: ['thetadata', 'schwab', 'tastytrade', 'yfinance', 'cache'],
+    option_sources: ['thetadata', 'schwab', 'tastytrade', 'yfinance', 'cache', 'statement'],
     refresh_secs_open: 15,
     refresh_secs_closed: 300,
     pause_when_hidden: false,
