@@ -177,6 +177,9 @@ async fn without_a_history_provider_the_control_is_disabled_and_says_why() {
     config.market.spot_sources = Vec::new();
     config.market.option_sources = Vec::new();
     config.yfinance.enabled = false;
+    // Theta Data is the history provider of a real configuration; with it
+    // off there is none (`tests/thetadata.rs` covers it on).
+    config.thetadata.enabled = false;
     let options = AppOptions {
         demo: false,
         dev: false,

@@ -1,7 +1,8 @@
-//! Turning `[schwab]`, `[tastytrade]`, `[yfinance]` and `[market]` into a live
-//! fallback chain.
+//! Turning `[thetadata]`, `[schwab]`, `[tastytrade]`, `[yfinance]` and
+//! `[market]` into a live fallback chain — and, when `[thetadata]` is
+//! enabled, a history ladder for time travel.
 //!
-//! Two rules shape this module:
+//! Three rules shape this module:
 //!
 //! * **A provider that cannot run is still a rung.** If Schwab has no token
 //!   path configured we register a source that fails with exactly that
@@ -11,6 +12,11 @@
 //! * **The statement source is reloadable.** Its vols come from the newest
 //!   account statement, which changes whenever the trades folder does — so the
 //!   chain holds a stable handle whose contents the reload swaps.
+//! * **A configured ladder is never rewritten.** Theta Data leads the default
+//!   ladders, but an existing `wingspan.toml` that spells out `[market]
+//!   spot_sources`/`option_sources` keeps its order; when it leaves
+//!   `thetadata` out while `[thetadata]` is enabled, a note says so and names
+//!   the lines to add ([`thetadata_ladder_note`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,12 +32,16 @@ use wingspan_marketdata::error::{MarketDataError, Result as MarketResult};
 use wingspan_marketdata::source::{ChainExpiry, OptionQuoteSource, SpotSource};
 use wingspan_marketdata::{
     provider, CachedSnapshot, Clock, FixtureConfig, FixtureSource, HistorySource, ProviderRegistry,
-    Schwab, SchwabConfig, StatementIv, Tastytrade, TastytradeConfig, YFinance, YFinanceConfig,
+    Schwab, SchwabConfig, StatementIv, Tastytrade, TastytradeConfig, ThetaData, ThetaDataConfig,
+    YFinance, YFinanceConfig,
 };
 use wingspan_pricing::PricingParams;
 
 use crate::closes::{self, DailyCloses};
 use crate::config::Config;
+
+/// The reason the `thetadata` rung gives when `[thetadata] enabled = false`.
+pub const THETADATA_DISABLED: &str = "disabled by [thetadata] enabled = false";
 
 /// A provider that is configured but cannot run, and says why.
 ///
@@ -228,6 +238,10 @@ pub struct Providers {
     /// resolved — the Diagnostics card and `settings_read` read its status
     /// directly. There is deliberately no probe: see [`Tastytrade::status`].
     pub tastytrade: Option<Arc<Tastytrade>>,
+    /// Present iff `[thetadata] enabled` (and its `base_url` normalizes) —
+    /// Diagnostics, `settings_read` and the CLI read its status (no I/O) or
+    /// probe it (explicitly).
+    pub thetadata: Option<Arc<ThetaData>>,
     pub statement: Arc<ReloadableStatementIv>,
     pub cache: Arc<CachedSnapshot>,
     /// Index closes we have seen, keyed by session — the statement rung's
@@ -237,8 +251,8 @@ pub struct Providers {
     /// registered on `registry` (its history ladder). Kept here as well
     /// because time travel asks them directly for what the ladder cannot:
     /// an expired leg's settlement close ([`HistorySource::close_on`]).
-    /// Empty — the date selection is disabled — everywhere but the demo
-    /// wiring until a real history provider exists.
+    /// The fixture in the demo wiring; Theta Data when `[thetadata]` is
+    /// enabled; otherwise empty — the date selection is disabled.
     pub history: Vec<Arc<dyn HistorySource>>,
     /// Configuration problems worth printing at start-up, each tagged with
     /// the provider that filed it.
@@ -273,6 +287,7 @@ impl std::fmt::Debug for Providers {
             .field("option_order", &self.option_order)
             .field("schwab", &self.schwab.is_some())
             .field("tastytrade", &self.tastytrade.is_some())
+            .field("thetadata", &self.thetadata.is_some())
             .field("notes", &self.notes)
             .finish_non_exhaustive()
     }
@@ -315,6 +330,9 @@ pub fn demo_with(base: &Arc<dyn Clock>, valuation: &Arc<dyn Clock>, state_dir: &
         option_order: vec![provider::FIXTURE.to_string()],
         schwab: None,
         tastytrade: None,
+        // Demo prices are the fixture's alone: nothing here reaches a
+        // terminal, whatever `[thetadata]` says.
+        thetadata: None,
         statement: Arc::new(ReloadableStatementIv::default()),
         cache: Arc::new(CachedSnapshot::open(state_dir).with_clock(clock.clone())),
         closes: Arc::new(DailyCloses::open(state_dir)),
@@ -354,12 +372,15 @@ pub fn build_with(
 
 /// [`build_with`] with its two clocks told apart, as [`demo_with`] does.
 ///
-/// The network clients (Schwab, tastytrade, yfinance) get `base`, the
-/// present: their token expiries, request budgets and cooldowns are facts
-/// about real time and must never move because the trader is looking at a
-/// past date. The cache rung gets `valuation`, like everything else that
-/// values. No history source is registered: no real provider can serve the
-/// past yet, so time travel is disabled on a real configuration.
+/// The network clients (Theta Data, Schwab, tastytrade, yfinance) get
+/// `base`, the present: their token expiries, request budgets, cooldowns and
+/// "which market date is today" are facts about real time and must never
+/// move because the trader is looking at a past date — a history request is
+/// always told its instant. The cache rung gets `valuation`, like everything
+/// else that values. Theta Data, when enabled, is also the history source
+/// (registered on the registry's history ladder and pushed on
+/// [`Providers::history`]), which is what enables time travel on a real
+/// configuration; with it disabled there is none and the date bar says so.
 #[must_use]
 pub fn build_with_clocks(
     config: &Config,
@@ -371,6 +392,45 @@ pub fn build_with_clocks(
     let state_dir = config.market.resolved_state_dir();
     let mut registry = ProviderRegistry::new();
     let mut notes = Vec::new();
+    let mut history: Vec<Arc<dyn HistorySource>> = Vec::new();
+
+    // ---- Theta Data: first in the default hierarchy. Constructing the client
+    // does no I/O; the first refresh is its first request.
+    let thetadata = if config.thetadata.enabled {
+        match ThetaDataConfig::new(&config.thetadata.base_url) {
+            Ok(cfg) => {
+                let client = Arc::new(ThetaData::with_clock(
+                    cfg.with_greeks(config.thetadata.greeks),
+                    clock.clone(),
+                ));
+                registry.both(client.clone());
+                let source: Arc<dyn HistorySource> = client.clone();
+                registry.history(source.clone());
+                history.push(source);
+                Some(client)
+            }
+            Err(reason) => {
+                // Only reachable for a `Config` built in code: `config::load`
+                // and the settings patch both refuse this URL first.
+                let reason = format!("[thetadata] base_url is not usable: {reason}");
+                notes.push((provider::THETADATA, reason.clone()));
+                registry.both(Arc::new(UnavailableSource::new(
+                    provider::THETADATA,
+                    reason,
+                )));
+                None
+            }
+        }
+    } else {
+        registry.both(Arc::new(UnavailableSource::new(
+            provider::THETADATA,
+            THETADATA_DISABLED,
+        )));
+        None
+    };
+    if let Some(note) = thetadata_ladder_note(config) {
+        notes.push((provider::THETADATA, note));
+    }
 
     // ---- Schwab
     let schwab = match config.schwab.resolve_token_path() {
@@ -539,12 +599,59 @@ pub fn build_with_clocks(
         option_order: config.market.option_sources.clone(),
         schwab,
         tastytrade,
+        thetadata,
         statement,
         cache,
         closes,
-        history: Vec::new(),
+        history,
         notes,
     }
+}
+
+/// The boot / Diagnostics note for an enabled Theta Data that a configured
+/// `[market]` ladder leaves out, or `None`.
+///
+/// The default ladders lead with `thetadata`, so this only ever fires for a
+/// `wingspan.toml` that spells its own order out — which is never rewritten
+/// silently. The sentence names the line(s) to add, built from the
+/// configured list with `thetadata` put first.
+#[must_use]
+pub fn thetadata_ladder_note(config: &Config) -> Option<String> {
+    if !config.thetadata.enabled {
+        return None;
+    }
+    let missing: Vec<(&str, &[String])> = [
+        ("spot_sources", config.market.spot_sources.as_slice()),
+        ("option_sources", config.market.option_sources.as_slice()),
+    ]
+    .into_iter()
+    .filter(|(_, list)| !list.iter().any(|name| name == provider::THETADATA))
+    .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let which = missing
+        .iter()
+        .map(|(key, _)| *key)
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let verb = if missing.len() > 1 { "do" } else { "does" };
+    let lines = missing
+        .iter()
+        .map(|(key, list)| {
+            let names = std::iter::once(provider::THETADATA)
+                .chain(list.iter().map(String::as_str))
+                .map(|name| format!("{name:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{key} = [{names}]")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(format!(
+        "[thetadata] is enabled, but [market] {which} in wingspan.toml {verb} not name it, so \
+         Theta Data is never asked. To use it first, set: {lines}"
+    ))
 }
 
 #[cfg(test)]
@@ -906,6 +1013,138 @@ mod tests {
             .registry
             .chain(&providers.spot_order, &providers.option_order);
         assert!(chain.unknown().is_empty(), "{:?}", chain.unknown());
+    }
+
+    fn health_of(providers: &Providers, name: &str) -> Health {
+        let order = vec![name.to_string()];
+        providers
+            .registry
+            .chain(&order, &order)
+            .provider_health()
+            .into_iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("no {name} row"))
+            .health
+    }
+
+    /// Enabled by default: a client on both ladders and the only history
+    /// source. Building it reaches nothing (the first refresh does).
+    #[test]
+    fn thetadata_is_built_first_and_registered_for_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.market.state_dir = Some(dir.path().to_path_buf());
+        let providers = build(&config, &clock());
+        assert!(providers.thetadata.is_some());
+        assert_eq!(providers.spot_order[0], provider::THETADATA);
+        assert_eq!(providers.option_order[0], provider::THETADATA);
+        assert!(providers
+            .registry
+            .spot_names()
+            .contains(&provider::THETADATA));
+        assert!(providers
+            .registry
+            .option_names()
+            .contains(&provider::THETADATA));
+        assert_eq!(providers.registry.history_names(), [provider::THETADATA]);
+        assert_eq!(providers.history.len(), 1);
+        assert!(
+            providers.note_for(provider::THETADATA).is_none(),
+            "{:?}",
+            providers.notes
+        );
+    }
+
+    /// Disabled: still a rung that says why, no history, no note.
+    #[test]
+    fn a_disabled_thetadata_is_a_rung_that_says_why_and_no_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.market.state_dir = Some(dir.path().to_path_buf());
+        config.thetadata.enabled = false;
+        let providers = build(&config, &clock());
+        assert!(providers.thetadata.is_none());
+        assert!(providers.registry.history_names().is_empty());
+        assert!(providers.history.is_empty());
+        assert_eq!(
+            health_of(&providers, provider::THETADATA),
+            Health::Unavailable(THETADATA_DISABLED.to_string())
+        );
+        assert!(providers.note_for(provider::THETADATA).is_none());
+    }
+
+    /// A `Config` built in code can carry a URL `config::load` would refuse:
+    /// the rung is unavailable with the reason, and the reason is a note.
+    #[test]
+    fn an_unusable_base_url_is_an_unavailable_rung_and_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.market.state_dir = Some(dir.path().to_path_buf());
+        config.thetadata.base_url = "ftp://127.0.0.1:25503/v3".to_string();
+        let providers = build(&config, &clock());
+        assert!(providers.thetadata.is_none());
+        assert!(providers.registry.history_names().is_empty());
+        let note = providers.note_for(provider::THETADATA).expect("a note");
+        assert!(
+            note.starts_with("[thetadata] base_url is not usable: "),
+            "{note}"
+        );
+        assert_eq!(
+            health_of(&providers, provider::THETADATA),
+            Health::Unavailable(note.to_string())
+        );
+    }
+
+    /// The note names exactly the lists that leave Theta Data out, with the
+    /// line to paste; a list that names it is fine, and a disabled provider
+    /// has nothing to say.
+    #[test]
+    fn the_ladder_note_names_the_lists_that_leave_thetadata_out() {
+        let mut config = Config::default();
+        assert_eq!(thetadata_ladder_note(&config), None);
+
+        config.market.option_sources = vec!["schwab".into(), "cache".into()];
+        assert_eq!(
+            thetadata_ladder_note(&config).as_deref(),
+            Some(
+                "[thetadata] is enabled, but [market] option_sources in wingspan.toml does \
+                 not name it, so Theta Data is never asked. To use it first, set: \
+                 option_sources = [\"thetadata\", \"schwab\", \"cache\"]"
+            )
+        );
+
+        config.market.spot_sources = vec![];
+        assert_eq!(
+            thetadata_ladder_note(&config).as_deref(),
+            Some(
+                "[thetadata] is enabled, but [market] spot_sources and option_sources in \
+                 wingspan.toml do not name it, so Theta Data is never asked. To use it first, \
+                 set: spot_sources = [\"thetadata\"]; option_sources = [\"thetadata\", \
+                 \"schwab\", \"cache\"]"
+            )
+        );
+
+        // The order is never rewritten: the configured ladder is the ladder.
+        let dir = tempfile::tempdir().unwrap();
+        config.market.state_dir = Some(dir.path().to_path_buf());
+        let providers = build(&config, &clock());
+        assert!(providers.spot_order.is_empty());
+        assert_eq!(providers.option_order, ["schwab", "cache"]);
+        assert_eq!(
+            providers.note_for(provider::THETADATA),
+            thetadata_ladder_note(&config).as_deref()
+        );
+
+        config.thetadata.enabled = false;
+        assert_eq!(thetadata_ladder_note(&config), None);
+    }
+
+    #[test]
+    fn demo_mode_has_no_thetadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let providers = demo(&clock(), dir.path());
+        assert!(providers.thetadata.is_none());
+        assert!(providers.note_for(provider::THETADATA).is_none());
     }
 
     #[test]

@@ -62,13 +62,14 @@ use wingspan_core::sheet::RowOrigin;
 use wingspan_core::statement::Statement;
 use wingspan_core::warning::Warning;
 use wingspan_marketdata::clock::system_clock;
+use wingspan_marketdata::{provider, GreeksMode};
 use wingspan_marketdata::{
     ChainExpiry, ChainListing, ChainQuotes, ChainScope, Clock, HistorySource, MarketDataError,
-    MarketService, ProviderRegistry, RefreshConfig, Schwab, Tastytrade, TravelClock,
+    MarketService, ProviderRegistry, RefreshConfig, Schwab, Tastytrade, ThetaData, TravelClock,
 };
 use wingspan_pricing::position::{Position, PositionLeg};
 use wingspan_pricing::{
-    ContractAnalytics, Greeks, Market, PricingParams, PricingWarning, Valuation,
+    ContractAnalytics, Greeks, Market, PricingParams, PricingWarning, ProviderGreeks, Valuation,
 };
 
 use crate::closes::{ClosePrint, DailyCloses};
@@ -371,7 +372,10 @@ impl QuoteIndex {
     /// returns a copy re-filed under `contract`, with `bid`/`ask`/`last`/`mark`
     /// scaled by the proxy ratio (÷ 10, exact in `Decimal`), the vol hint
     /// kept, and the proxy's `greeks_hint`, `volume` and `open_interest`
-    /// dropped — they describe the SPX contract, not this one.
+    /// dropped — they describe the SPX contract, not this one. Provider
+    /// greeks still reach an XSP leg: `wingspan_pricing::displayed` looks
+    /// them up through the pricing proxy and scales them there
+    /// ([`PricedMarket::provider_greeks`]), so nothing here carries them.
     #[must_use]
     pub fn quote_for(
         &self,
@@ -405,6 +409,30 @@ pub struct PricedMarket {
     pub snapshot: Arc<MarketSnapshot>,
     pub market: Market,
     pub quotes: QuoteIndex,
+    /// The provider greeks the *displayed* (now) greeks take over from the
+    /// model — `Some` iff the effective greeks mode is `thetadata` AND the
+    /// snapshot's options came from Theta Data ([`provider_greeks_for`]).
+    /// Never read by the risk graph, what-ifs or T+n: those stay modeled.
+    pub provider_greeks: Option<ProviderGreeks>,
+}
+
+/// The displayed-greeks rule's gate: provider greeks are authoritative only
+/// when the user asked for Theta Data's (`mode`) **and** the quotes behind
+/// the numbers came from Theta Data (`source`, the snapshot's
+/// `option_source` or a chain's `source`, live or history). The cache, the
+/// statement and every other rung are always computed — their quotes carry
+/// no Theta Data greeks, and a cached hint would be a stale one. Within a
+/// Theta Data answer the rule is per greek and per contract
+/// (`wingspan_pricing::displayed`): a greek the quote does not carry (gamma
+/// on Options Standard) stays computed.
+#[must_use]
+pub fn provider_greeks_for(
+    mode: GreeksMode,
+    source: &str,
+    quotes: &[OptionQuote],
+) -> Option<ProviderGreeks> {
+    (mode == GreeksMode::ThetaData && source == provider::THETADATA)
+        .then(|| ProviderGreeks::from_quotes(quotes))
 }
 
 impl PricedMarket {
@@ -755,6 +783,10 @@ pub struct AppState {
     /// the desktop's `settings_read` and the Diagnostics card read its
     /// status, which costs no I/O.
     pub tastytrade: Option<Arc<Tastytrade>>,
+    /// The Theta Data client, when `[thetadata]` is enabled (never in demo
+    /// mode) — `settings_read` reads its status (no I/O) and Diagnostics may
+    /// probe it.
+    pub thetadata: Option<Arc<ThetaData>>,
     pub provider_notes: Vec<String>,
     pub started_at: DateTime<Utc>,
     /// The clock everything that values reads: [`AppOptions::clock`] (the
@@ -932,6 +964,7 @@ impl AppState {
             option_order,
             schwab,
             tastytrade,
+            thetadata,
             statement,
             cache,
             closes,
@@ -999,6 +1032,7 @@ impl AppState {
             events,
             schwab,
             tastytrade,
+            thetadata,
             provider_notes: notes,
             started_at: Utc::now(),
             travel,
@@ -1079,6 +1113,19 @@ impl AppState {
     #[must_use]
     pub fn travelling_at(&self) -> Option<DateTime<Utc>> {
         self.travel.pinned()
+    }
+
+    /// Where the displayed greeks come from: `[thetadata] greeks` when
+    /// `[thetadata]` is enabled (and this is not the demo, which has no
+    /// Theta Data), else [`GreeksMode::Computed`]. Read per call from the
+    /// config the state was built with — a Settings change rebuilds it.
+    #[must_use]
+    pub fn greeks_mode(&self) -> GreeksMode {
+        if self.config.thetadata.enabled && !self.options.demo {
+            self.config.thetadata.greeks
+        } else {
+            GreeksMode::Computed
+        }
     }
 
     /// The history sources' names, in ladder order. Empty means time travel
@@ -1199,12 +1246,18 @@ impl AppState {
         }
         let market = Market::from_snapshot(&snapshot, self.params.clone())
             .map_err(|e| ApiError::no_market(e.to_string()))?;
+        let provider_greeks = provider_greeks_for(
+            self.greeks_mode(),
+            &snapshot.option_source,
+            &snapshot.quotes,
+        );
         let priced = Arc::new(PricedMarket {
             quotes: QuoteIndex::of(&snapshot)
                 .with_closes(Arc::clone(&self.closes))
                 .until(cutoff),
             snapshot,
             market,
+            provider_greeks,
         });
         self.priced.store(Some(priced.clone()));
         Ok(priced)
@@ -1722,12 +1775,18 @@ impl AppState {
             .map_err(|err| chain_problem(&err))?;
 
         let market = &priced.market;
-        let (analytics, warnings) = wingspan_pricing::chain_analytics(
+        // The chain's own source decides, not the snapshot's: a chain served
+        // by a fallback rung is computed even when the book's quotes are
+        // Theta Data's.
+        let provider_greeks =
+            provider_greeks_for(self.greeks_mode(), &quotes.source, &quotes.quotes);
+        let (analytics, warnings) = wingspan_pricing::chain_analytics_with(
             market.as_of,
             market.spot,
             &market.forwards,
             &market.params,
             &quotes.quotes,
+            provider_greeks.as_ref(),
         );
         // The forward for the expiry as a whole: any contract on it has the
         // same settlement instant, so a call struck at the money stands in
@@ -2661,7 +2720,11 @@ impl OptionChain {
     ///   exposure, 0.1 × the proxy's — against these own-terms greeks that
     ///   is delta × 0.1, gamma × 0.01, theta and vega × 1);
     /// * `volume`, `open_interest` and `greeks_hint` dropped — they are the
-    ///   SPX contract's, not this one's;
+    ///   SPX contract's, not this one's. Provider greeks are not lost with
+    ///   the hint: [`AppState::option_chain`] applied them to the SPX
+    ///   analytics before this view, so the own-terms scaling above applies
+    ///   to them exactly as to model greeks, and each row's `greeks_source`
+    ///   flags ride through unchanged;
     /// * warnings re-keyed to the product's codes, each remembered in
     ///   [`OptionChain::proxied_codes`] so its message can carry the
     ///   `(via SPXW…)` marker — the prices in a reason are the proxy's.

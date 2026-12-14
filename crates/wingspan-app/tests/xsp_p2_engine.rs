@@ -153,6 +153,7 @@ async fn an_estimated_settlement_today_is_warned_about_and_the_mark_agrees() {
         market: wingspan_pricing::Market::from_snapshot(&snapshot, state.params.clone()).unwrap(),
         quotes: QuoteIndex::of(&snapshot),
         snapshot,
+        provider_greeks: None,
     };
     let book = state.book();
     let am = book

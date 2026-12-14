@@ -675,6 +675,8 @@ async fn a_banked_history_is_served_with_no_market_snapshot_at_all() {
     config.market.spot_sources = Vec::new();
     config.market.option_sources = Vec::new();
     config.yfinance.enabled = false;
+    // Hermetic: never a real Theta Terminal on 127.0.0.1:25503.
+    config.thetadata.enabled = false;
 
     let options = AppOptions {
         demo: false,

@@ -796,6 +796,8 @@ async fn bad_proxy_state(rows: &[&str]) -> Arc<AppState> {
     config.market.spot_sources = vec!["cache".into()];
     config.market.option_sources = vec!["cache".into()];
     config.yfinance.enabled = false;
+    // Hermetic: never a real Theta Terminal on 127.0.0.1:25503.
+    config.thetadata.enabled = false;
     let options = wingspan_app::state::AppOptions {
         valuation_date: Some(demo::valuation_date()),
         clock: demo::clock(),

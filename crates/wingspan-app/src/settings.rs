@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item};
 use wingspan_marketdata::provider;
+use wingspan_marketdata::thetadata::{normalize_base_url, GreeksMode};
 use wingspan_pricing::VegaReference;
 
 use crate::config::Config;
@@ -56,6 +57,7 @@ pub struct SettingsPatch {
     pub trades: Option<TradesPatch>,
     pub schwab: Option<SchwabPatch>,
     pub tastytrade: Option<TastytradePatch>,
+    pub thetadata: Option<ThetaDataPatch>,
     pub yfinance: Option<YFinancePatch>,
     pub market: Option<MarketPatch>,
     pub pricing: Option<PricingPatch>,
@@ -102,6 +104,20 @@ pub struct TastytradePatch {
     pub sandbox: Option<bool>,
     pub delayed: Option<bool>,
     pub api_version: Option<String>,
+}
+
+/// `[thetadata]` — every key it has. None of them is a path or a secret:
+/// `base_url` is the terminal's address, free text from the Settings card,
+/// and is therefore validated by [`Config::validate`] (the same normalizer the
+/// client uses) before anything is written; a valid one is written in its
+/// canonical form (`…/v3`). `greeks` is `"computed"` or `"thetadata"`; any
+/// other string is a serde error before any code runs.
+#[derive(Debug, Clone, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThetaDataPatch {
+    pub enabled: Option<bool>,
+    pub base_url: Option<String>,
+    pub greeks: Option<GreeksMode>,
 }
 
 /// `[yfinance]`, minus `python` (arbitrary code execution) and `script`
@@ -202,6 +218,22 @@ pub fn apply(base: &Config, patch: &SettingsPatch) -> Config {
         }
         if let Some(v) = &p.api_version {
             config.tastytrade.api_version.clone_from(v);
+        }
+    }
+
+    if let Some(p) = &patch.thetadata {
+        if let Some(v) = p.enabled {
+            config.thetadata.enabled = v;
+        }
+        if let Some(v) = &p.base_url {
+            // Canonical when it is valid; as typed (trimmed) when it is not,
+            // so `Config::validate` refuses it with `BadBaseUrl`'s sentence
+            // naming what the user actually typed.
+            config.thetadata.base_url =
+                normalize_base_url(v).unwrap_or_else(|_| v.trim().to_string());
+        }
+        if let Some(v) = p.greeks {
+            config.thetadata.greeks = v;
         }
     }
 
@@ -625,6 +657,21 @@ fn apply_to_doc(doc: &mut DocumentMut, patch: &SettingsPatch) -> Result<(), Stri
         }
         if let Some(v) = &p.api_version {
             set_str(doc, "tastytrade", "api_version", v)?;
+        }
+    }
+
+    if let Some(p) = &patch.thetadata {
+        if let Some(v) = p.enabled {
+            set_bool(doc, "thetadata", "enabled", v)?;
+        }
+        if let Some(v) = &p.base_url {
+            // `write_patch_in` validated the merged config first, so this
+            // normalizes; the fallback only keeps the function total.
+            let canonical = normalize_base_url(v).unwrap_or_else(|_| v.trim().to_string());
+            set_str(doc, "thetadata", "base_url", &canonical)?;
+        }
+        if let Some(v) = p.greeks {
+            set_str(doc, "thetadata", "greeks", v.as_str())?;
         }
     }
 

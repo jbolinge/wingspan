@@ -5,9 +5,16 @@
 //! I chose in the status bar still readable), is the state directory writable, is my
 //! Schwab token there and private, is the tastytrade grant configured (and can
 //! it still mint an access token — only under `probe`, in the Live probe
-//! section), and — only with `probe`, because both of them cost a process or a
-//! network round trip — does the configured Python have `yfinance`, and can
-//! the providers actually be reached.
+//! section), is Theta Data enabled and where does it sit in each ladder, and —
+//! only with `probe`, because each costs a process or a network round trip —
+//! is the Theta Terminal answering and connected (and what the subscription
+//! covers), does the configured Python have `yfinance`, and can the providers
+//! actually be reached.
+//!
+//! The Theta Data rows reach the terminal only under `probe`, and grade every
+//! terminal problem `warn`, never `FAIL`: it is on by default, so a terminal
+//! that is not running is the normal state of a Schwab-only install, not a
+//! broken one.
 //!
 //! Every Schwab check is read-only. The token file belongs to the tooling that
 //! produced it — wingspan is only pointed at it — so this reports what it
@@ -27,10 +34,10 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use wingspan_marketdata::clock::system_clock;
 use wingspan_marketdata::yfinance::{BRIDGE_TIMEOUT, YFINANCE_PIN};
-use wingspan_marketdata::{provider, Health, SnapshotRequest};
+use wingspan_marketdata::{provider, GreeksMode, Health, MddsStatus, SnapshotRequest};
 
-use crate::config::{Layers, Loaded};
-use crate::providers;
+use crate::config::{Config, Layers, Loaded};
+use crate::providers::{self, Providers};
 
 /// How a check came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +286,15 @@ pub async fn diagnostics(loaded: &Loaded, probe: bool) -> Vec<Check> {
         ),
     }
 
+    // Built once, here: constructing the providers does no I/O (every client
+    // is lazy), and both the Theta Data rows and the Schwab/tastytrade rows
+    // below read the same instance.
+    let clock = system_clock();
+    let built = providers::build_with(config, &clock, &loaded.env_values);
+
+    report.section = "Theta Data";
+    thetadata_rows(&mut report, config, &built, probe).await;
+
     report.section = "yfinance bridge";
     if !config.yfinance.enabled {
         report.line(Grade::Ok, "yfinance", "disabled in config");
@@ -356,8 +372,6 @@ pub async fn diagnostics(loaded: &Loaded, probe: bool) -> Vec<Check> {
     if let Err(reason) = config.schwab.resolve_token_path() {
         report.line(Grade::Fail, "token_config", reason);
     }
-    let clock = system_clock();
-    let built = providers::build_with(config, &clock, &loaded.env_values);
     match &built.schwab {
         None => {
             // Schwab's own note, never merely the first one in the list: with
@@ -604,6 +618,13 @@ pub async fn diagnostics(loaded: &Loaded, probe: bool) -> Vec<Check> {
     for row in chain.provider_health() {
         let (grade, detail) = match &row.health {
             Health::Ready => (Grade::Ok, "ready".to_string()),
+            // A rung switched off on purpose (`[tastytrade] enabled = false`,
+            // now a default rung, off by default) is a fact, not a problem.
+            Health::Degraded(reason) | Health::Unavailable(reason)
+                if reason.starts_with("disabled by [") =>
+            {
+                (Grade::Note, reason.clone())
+            }
             Health::Degraded(reason) | Health::Unavailable(reason) => (Grade::Warn, reason.clone()),
         };
         report.line(grade, &row.name, detail);
@@ -633,6 +654,118 @@ pub async fn diagnostics(loaded: &Loaded, probe: bool) -> Vec<Check> {
     }
 
     report.checks
+}
+
+/// The "Theta Data" section — see the module docs for why the terminal is
+/// reached only under `probe` and why its problems are `warn`.
+async fn thetadata_rows(report: &mut Report, config: &Config, built: &Providers, probe: bool) {
+    const NOT_CHECKED: &str = "not checked; press Run checks";
+    let thetadata = &config.thetadata;
+    if !thetadata.enabled {
+        report.line(
+            Grade::Note,
+            "thetadata",
+            "not enabled ([thetadata] enabled = false)",
+        );
+        return;
+    }
+    match thetadata.normalized_base_url() {
+        Ok(url) => report.line(Grade::Note, "base URL", url),
+        // `config::load` refuses this; only a `Config` built in code gets here.
+        Err(reason) => report.line(
+            Grade::Warn,
+            "base URL",
+            format!("{} is not usable: {reason}", thetadata.base_url),
+        ),
+    }
+    report.line(
+        Grade::Note,
+        "greeks",
+        match thetadata.greeks {
+            GreeksMode::Computed => "computed by Wingspan ([thetadata] greeks = \"computed\")",
+            GreeksMode::ThetaData => {
+                "from Theta Data where it provides them, the rest computed ([thetadata] greeks = \
+                 \"thetadata\")"
+            }
+        },
+    );
+
+    match (&built.thetadata, probe) {
+        (None, _) => report.line(
+            Grade::Warn,
+            "terminal",
+            built
+                .note_for(provider::THETADATA)
+                .unwrap_or("the Theta Data client could not be built"),
+        ),
+        (Some(_), false) => {
+            for name in ["terminal", "index data", "greeks data"] {
+                report.line(Grade::Note, name, NOT_CHECKED);
+            }
+        }
+        (Some(client), true) => {
+            let probed = client.probe(true).await;
+            report.line(
+                if probed.mdds == Some(MddsStatus::Connected) {
+                    Grade::Ok
+                } else {
+                    Grade::Warn
+                },
+                "terminal",
+                &probed.terminal,
+            );
+            for (name, check) in [
+                ("index data", &probed.index),
+                ("greeks data", &probed.greeks),
+            ] {
+                match check {
+                    Some(check) => report.line(
+                        if check.ok { Grade::Ok } else { Grade::Warn },
+                        name,
+                        &check.detail,
+                    ),
+                    None => report.line(
+                        Grade::Warn,
+                        name,
+                        "not checked: the terminal did not answer",
+                    ),
+                }
+            }
+        }
+    }
+
+    for (name, key, ladder) in [
+        ("spot ladder", "spot_sources", &config.market.spot_sources),
+        (
+            "option ladder",
+            "option_sources",
+            &config.market.option_sources,
+        ),
+    ] {
+        match ladder.iter().position(|n| n == provider::THETADATA) {
+            Some(i) => report.line(
+                Grade::Note,
+                name,
+                format!(
+                    "position {} of {}: {}",
+                    i + 1,
+                    ladder.len(),
+                    ladder.join(" → ")
+                ),
+            ),
+            None => report.line(Grade::Warn, name, format!("not in [market] {key}")),
+        }
+    }
+    if let Some(note) = providers::thetadata_ladder_note(config) {
+        report.line(Grade::Warn, "ladder", note);
+    }
+    if built.thetadata.is_some() {
+        report.line(
+            Grade::Note,
+            "time travel",
+            "Theta Data is the history source (the date/time bar is enabled)",
+        );
+    }
 }
 
 /// The Legs text `doctor` can read without a fetch: the cached copy

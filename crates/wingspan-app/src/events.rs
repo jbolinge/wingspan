@@ -70,7 +70,8 @@ pub fn named_stream(state: Arc<AppState>) -> impl Stream<Item = Named> + Send + 
                                 &snapshot,
                                 state.market.market_open(),
                                 state.market.in_history(),
-                            ),
+                            )
+                            .with_greeks_mode(state.greeks_mode()),
                         );
                         if changed {
                             push(&mut queue, "provider", &provider);
