@@ -254,7 +254,7 @@ async fn an_options_pro_terminal_also_gives_gamma() {
     );
     assert!(text.contains("Result: PASS — "), "{text}");
     assert!(
-        text.trim_end().ends_with("0 of 3 optional checks failed"),
+        text.trim_end().ends_with("0 of 12 optional checks failed"),
         "{text}"
     );
     let contract = text
@@ -509,29 +509,34 @@ async fn the_check_only_asks_for_read_endpoints_and_always_as_json() {
             );
         }
     }
-    for endpoint in [
-        Endpoint::MddsStatus,
-        Endpoint::IndexSnapshotPrice,
-        Endpoint::IndexHistoryEod,
-        Endpoint::IndexAtTimePrice,
-        Endpoint::OptionListExpirations,
-        Endpoint::OptionListContractsQuote,
-        Endpoint::OptionSnapshotQuote,
-        Endpoint::OptionSnapshotOhlc,
-        Endpoint::OptionSnapshotOpenInterest,
-        Endpoint::OptionSnapshotGreeksFirstOrder,
-        Endpoint::OptionSnapshotGreeksAll,
-        Endpoint::OptionAtTimeQuote,
-        Endpoint::OptionHistoryGreeksFirstOrder,
-    ] {
+    // Every endpoint the provider can send is asked at least once.
+    for endpoint in Endpoint::ALL {
         assert!(
             requests.iter().any(|r| r.endpoint == Some(endpoint)),
             "{endpoint:?} was never asked"
         );
     }
-    // Three index prices and three option quote times on the previous day.
-    assert_eq!(fake.requests_to(Endpoint::IndexAtTimePrice).len(), 3);
-    assert_eq!(fake.requests_to(Endpoint::OptionAtTimeQuote).len(), 3);
+    // The index at 10:00, 12:00, 16:00 and 09:30 on the previous day and
+    // before Indices Pro's first date; the options at the same three times,
+    // under the AM root, at 09:30, and before Options Standard's first date.
+    // (Today's-session checks are skipped here: the CLI runs on the real
+    // clock while the fake's latest print is from its own frozen Monday.)
+    assert_eq!(fake.requests_to(Endpoint::IndexAtTimePrice).len(), 5);
+    assert_eq!(fake.requests_to(Endpoint::OptionAtTimeQuote).len(), 6);
+    assert!(
+        line_with(&run.stdout, "SPX earlier today").starts_with("SKIP"),
+        "{}",
+        run.stdout
+    );
+    // The SPX (AM) root is asked live and at a past minute, as for a leg.
+    assert!(fake
+        .requests_to(Endpoint::OptionSnapshotQuote)
+        .iter()
+        .any(|r| r.raw_query.starts_with("symbol=SPX&")));
+    assert!(fake
+        .requests_to(Endpoint::OptionAtTimeQuote)
+        .iter()
+        .any(|r| r.raw_query.starts_with("symbol=SPX&")));
 }
 
 // ------------------------------------------------------------------ doctor

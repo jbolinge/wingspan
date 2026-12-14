@@ -75,42 +75,220 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
             "option quotes at 12:00 on 2026-08-28, SPXW 2026-09-04",
             "option quotes at 16:00 on 2026-08-28, SPXW 2026-09-04",
             "historical greeks at 12:00 on 2026-08-28, SPXW 2026-09-04",
+            // 19–27, optional: the rest of the provider's wire paths and the
+            // known unknowns a pasted report can settle.
+            "historical greeks all (Options Pro) at 12:00 on 2026-08-28, SPXW 2026-09-04",
+            "option quotes, SPX 2026-09-18 (AM monthly)",
+            "option quotes at 12:00 on 2026-08-28, SPX 2026-09-18 (AM monthly)",
+            "SPX at 09:30:00 on 2026-08-28 (the open)",
+            "option quotes at 09:30:00 on 2026-08-28 (the open), SPXW 2026-09-04",
+            "SPX at 11:59 on 2026-08-31 (today's session)",
+            "option quotes at 11:59 on 2026-08-31 (today's session), SPXW 2026-09-07",
+            "SPX at 12:00 on 2016-12-30, before Indices Pro's first date (recorded)",
+            "option quotes at 12:00 on 2015-12-31, before Options Standard's first date, \
+             SPXW 2016-01-08 (recorded)",
         ]
     );
-    for check in &report.checks {
-        let optional = matches!(
-            check.endpoint,
-            Endpoint::OptionSnapshotOhlc
-                | Endpoint::OptionSnapshotOpenInterest
-                | Endpoint::OptionSnapshotGreeksAll
-        );
+    for (i, check) in report.checks.iter().enumerate() {
+        let optional = i >= 18
+            || matches!(
+                check.endpoint,
+                Endpoint::OptionSnapshotOhlc
+                    | Endpoint::OptionSnapshotOpenInterest
+                    | Endpoint::OptionSnapshotGreeksAll
+            );
         assert_eq!(check.required, !optional, "{}", check.name);
-        if check.endpoint == Endpoint::OptionSnapshotGreeksAll {
-            assert_eq!(check.outcome, CheckOutcome::Fail);
-            assert_eq!(check.status, Some(471));
+        if check.name.ends_with("(recorded)") {
+            // The fake has nothing before the tier's first date: a 472,
+            // recorded as answered, in the terminal's own words too.
+            assert_eq!(check.outcome, CheckOutcome::Pass, "{check:#?}");
+            assert_eq!(check.status, Some(472));
             assert_eq!(
                 check.detail.as_deref(),
                 Some(
-                    "thetadata returned HTTP 471: your Theta Data subscription does not include \
-                     gamma and the other second-order greeks (Options Pro)"
+                    "recorded: thetadata answered HTTP 472 with no rows: no data for this request"
                 )
+            );
+            assert_eq!(
+                check.answer.as_deref(),
+                Some("HTTP 472, text/plain: NO_DATA")
+            );
+        } else if matches!(
+            check.endpoint,
+            Endpoint::OptionSnapshotGreeksAll | Endpoint::OptionHistoryGreeksAll
+        ) {
+            assert_eq!(check.outcome, CheckOutcome::Fail);
+            assert_eq!(check.status, Some(471));
+            assert!(
+                check.detail.as_deref().is_some_and(|d| d.starts_with(
+                    "thetadata returned HTTP 471: your Theta Data subscription does not include"
+                )),
+                "{check:#?}"
+            );
+            assert_eq!(
+                check.answer.as_deref(),
+                Some("HTTP 471, text/plain: PERMISSION")
             );
         } else {
             assert_eq!(check.outcome, CheckOutcome::Pass, "{check:#?}");
             assert_eq!(check.status, Some(200), "{}", check.name);
             assert!(check.rows >= 1, "{}", check.name);
-            assert!(check.detail.is_none(), "{check:#?}");
+            assert_eq!(check.answer, None, "{check:#?}");
         }
-        if check.endpoint != Endpoint::MddsStatus && check.outcome == CheckOutcome::Pass {
+        if check.endpoint != Endpoint::MddsStatus && check.status == Some(200) {
             let sample = check.sample.as_deref().expect("a sample row");
             assert!(
-                sample.starts_with('{') && sample.chars().count() <= 300,
+                sample.starts_with('{') && sample.chars().count() <= 1_500,
                 "{sample}"
             );
         }
     }
     assert_eq!(report.required_counts(), (15, 15));
-    assert_eq!(report.optional_failures(), 1);
+    assert_eq!(
+        report.optional_failures(),
+        2,
+        "greeks all, live and historical"
+    );
+}
+
+fn check<'a>(
+    report: &'a SelfCheckReport,
+    name: &str,
+) -> &'a wingspan_marketdata::thetadata::EndpointCheck {
+    report
+        .checks
+        .iter()
+        .find(|c| c.name.starts_with(name))
+        .unwrap_or_else(|| panic!("no check named {name:?}"))
+}
+
+/// What the optional checks are for: a pasted report shows what the
+/// terminal does at the open, on today's session, under the AM root, before
+/// the subscription's first date, and how many rows a one-minute history
+/// greeks window gives — not just PASS.
+#[tokio::test]
+async fn the_optional_checks_show_what_the_known_unknowns_turn_on() {
+    let (fake, report) = run(FakeTerminalConfig {
+        options_tier: OptionsTier::Pro,
+        ..FakeTerminalConfig::default()
+    })
+    .await;
+    // The open: the fake (like the vendor's own sample) has no print at
+    // 09:30:00 and every quote 0 x 0 — the premise of the 09:31 re-ask.
+    assert_eq!(
+        check(&report, "SPX at 09:30:00").detail.as_deref(),
+        Some("the row says price 0 stamped 2026-08-28 09:30:00")
+    );
+    let open = check(&report, "option quotes at 09:30:00")
+        .detail
+        .clone()
+        .unwrap();
+    let n = check(&report, "option quotes at 09:30:00").rows;
+    assert_eq!(
+        open,
+        format!("{n} contracts, 1 data row each; {n} quoted 0 x 0")
+    );
+    assert!(check(&report, "option quotes at 12:00 on 2026-08-28, SPXW")
+        .detail
+        .as_deref()
+        .unwrap()
+        .ends_with("; 0 quoted 0 x 0"));
+    // History greeks with start_time == end_time: one row per contract.
+    assert!(check(&report, "historical greeks all")
+        .detail
+        .as_deref()
+        .unwrap()
+        .ends_with("contracts, 1 data row each"));
+    // A whole /greeks/all row fits in the sample (gamma, vega, the stamps).
+    let sample = check(&report, "greeks all (Options Pro), SPXW")
+        .sample
+        .clone()
+        .unwrap();
+    for field in [
+        "\"gamma\"",
+        "\"vega\"",
+        "\"underlying_timestamp\"",
+        "\"dual_gamma\"",
+    ] {
+        assert!(sample.contains(field), "{field} cut from {sample}");
+    }
+    // Today's session, at its last whole minute.
+    assert_eq!(
+        check(&report, "SPX at 11:59 on 2026-08-31").query,
+        "symbol=SPX&start_date=20260831&end_date=20260831&time_of_day=11:59:00.000&format=json"
+    );
+    // The AM root, live and at P.
+    assert_eq!(
+        check(&report, "option quotes, SPX 2026-09-18").query,
+        "symbol=SPX&expiration=20260918&format=json"
+    );
+    assert_eq!(
+        check(&report, "option quotes at 12:00 on 2026-08-28, SPX 2026").query,
+        "symbol=SPX&expiration=20260918&start_date=20260828&end_date=20260828&\
+         time_of_day=12:00:00.000&format=json"
+    );
+    assert_eq!(
+        check(&report, "historical greeks all").query,
+        "symbol=SPXW&expiration=20260904&date=20260828&interval=1m&start_time=12:00:00.000&\
+         end_time=12:00:00.000&format=json"
+    );
+    assert_eq!(fake.requests_to(Endpoint::OptionHistoryGreeksAll).len(), 1);
+    assert!(report.passed());
+    assert_eq!(report.optional_failures(), 0);
+}
+
+/// Today's checks need a session today that has reached 09:31.
+#[tokio::test]
+async fn todays_session_checks_are_skipped_without_a_session_today() {
+    use chrono::TimeZone;
+    for (now, reason) in [
+        // Saturday: the latest print is Friday's.
+        (
+            chrono::Utc.with_ymd_and_hms(2026, 9, 5, 16, 0, 0).unwrap(),
+            "skipped: no session today (the latest SPX print is from 2026-09-04)",
+        ),
+        // Monday 09:30:30 New York.
+        (
+            chrono::Utc
+                .with_ymd_and_hms(2026, 8, 31, 13, 30, 30)
+                .unwrap(),
+            "skipped: today's session has not reached 09:31 yet",
+        ),
+    ] {
+        let clock: Arc<dyn wingspan_marketdata::Clock> = Arc::new(FixedClock(now));
+        let fake = FakeThetaTerminal::start_with(FakeTerminalConfig {
+            clock: clock.clone(),
+            ..FakeTerminalConfig::default()
+        })
+        .await;
+        let theta = ThetaData::with_clock(ThetaDataConfig::new(&fake.base_url()).unwrap(), clock);
+        let report = theta.self_check().await;
+        for name in ["SPX earlier today", "option quotes earlier today"] {
+            let c = check(&report, name);
+            assert_eq!(c.outcome, CheckOutcome::Skip, "{now}: {c:#?}");
+            assert_eq!(c.detail.as_deref(), Some(reason), "{now}");
+        }
+    }
+}
+
+/// A failing required check shows Wingspan's sentence *and* the terminal's
+/// own body and content type (error bodies are a known unknown).
+#[tokio::test]
+async fn a_failure_keeps_the_terminals_own_words() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.fail(
+        Endpoint::OptionSnapshotQuote,
+        Failure::StatusBody(475, "Could not parse expiration 'x'".into()),
+    );
+    let report = client(&fake.base_url(), GreeksMode::Computed)
+        .self_check()
+        .await;
+    let quotes = check(&report, "option quotes, SPXW");
+    assert_eq!(quotes.outcome, CheckOutcome::Fail);
+    assert_eq!(
+        quotes.answer.as_deref(),
+        Some("HTTP 475, text/plain: Could not parse expiration 'x'")
+    );
 }
 
 #[tokio::test]
@@ -310,7 +488,7 @@ async fn no_terminal_is_one_sentence_and_every_other_check_skipped() {
     let report = client(&url, GreeksMode::Computed).self_check().await;
     assert!(!report.passed());
     assert_eq!(report.mdds, None);
-    assert_eq!(report.checks.len(), 18);
+    assert_eq!(report.checks.len(), 27);
     assert_eq!(report.checks[0].status, None);
     assert_eq!(
         report.checks[0].detail.as_deref(),

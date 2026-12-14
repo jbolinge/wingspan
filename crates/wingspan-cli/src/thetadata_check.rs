@@ -142,6 +142,9 @@ fn write_check(out: &mut String, check: &EndpointCheck, mdds: Option<&str>) {
     if let Some(detail) = &check.detail {
         let _ = writeln!(out, "      {detail}");
     }
+    if let Some(answer) = &check.answer {
+        let _ = writeln!(out, "      terminal said: {answer}");
+    }
     if let Some(sample) = &check.sample {
         let _ = writeln!(out, "      sample: {sample}");
     }
@@ -243,6 +246,7 @@ mod tests {
             rows,
             sample: None,
             detail: None,
+            answer: None,
         }
     }
 
@@ -270,6 +274,7 @@ mod tests {
             "thetadata returned HTTP 471: your Theta Data subscription does not include gamma"
                 .to_string(),
         );
+        gamma.answer = Some("HTTP 471, text/plain: PERMISSION".to_string());
         let mut skipped = check(
             "historical greeks at 12:00 on P",
             Endpoint::OptionHistoryGreeksFirstOrder,
@@ -366,6 +371,11 @@ mod tests {
             lines[10].starts_with("      thetadata returned HTTP 471: your Theta Data"),
             "{}",
             lines[10]
+        );
+        // Then the terminal's own words, which Wingspan's sentence replaced.
+        assert_eq!(
+            lines[11],
+            "      terminal said: HTTP 471, text/plain: PERMISSION"
         );
     }
 
