@@ -48,8 +48,10 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc, Weekday};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde_json::{json, Map, Value};
-use wingspan_core::calendar::{close_instant, is_trading_day, market_date, open_instant};
-use wingspan_core::contract::{settlement_for_root, OptionContract, Right};
+use wingspan_core::calendar::{
+    close_instant, is_trading_day, market_date, open_instant, previous_trading_day,
+};
+use wingspan_core::contract::{settlement_for_root, OptionContract, Right, Settlement};
 use wingspan_core::market::OptionQuote;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -527,9 +529,12 @@ impl FakeState {
             (inner.options_tier, inner.indices_tier)
         };
         match endpoint {
-            Endpoint::IndexSnapshotPrice | Endpoint::IndexAtTimePrice => {
-                indices >= IndicesTier::Value
-            }
+            // The vendor's Index Data access table: VALUE has "Price" (the
+            // at-time/history endpoint) but not "Price Snapshot", and the
+            // spec marks /index/snapshot/price `x-min-subscription:
+            // standard`. So on Indices Value the live spot is a 471.
+            Endpoint::IndexSnapshotPrice => indices >= IndicesTier::Standard,
+            Endpoint::IndexAtTimePrice => indices >= IndicesTier::Value,
             Endpoint::OptionSnapshotGreeksFirstOrder | Endpoint::OptionHistoryGreeksFirstOrder => {
                 options >= OptionsTier::Standard
             }
@@ -654,12 +659,12 @@ impl FakeState {
         if symbol != "SPX" {
             return Err(no_data());
         }
-        let now = self.now();
-        let spot = round_cents(self.fixture.history_spot(now));
+        let (at, _) = snapshot_instant(self.now());
+        let spot = round_cents(self.fixture.history_spot(at));
         Ok(vec![json!({
             "symbol": "SPX",
             "price": spot,
-            "timestamp": ny(now),
+            "timestamp": ny(at),
             "ext": 0,
         })])
     }
@@ -740,7 +745,18 @@ impl FakeState {
     ) -> Result<Vec<Value>, ResponseTemplate> {
         let root = params.symbol()?;
         let expiry = params.expiration()?;
-        let now = self.now();
+        // Outside the session a snapshot is the last session's last message,
+        // stamped then (the vendor: "Outside market hours it returns values
+        // from the most recent trading session"), and a contract whose
+        // expiry session has ended is gone ("Contracts are removed after
+        // their expiration date's trading session") — as is an AM monthly
+        // on its own expiry date ("there won't be data the same day").
+        let (now, live) = snapshot_instant(self.now());
+        let session = market_date(now);
+        let am = settlement_for_root("SPX", &root) == Some(Settlement::Am);
+        if expiry == session && (am || !live) {
+            return Err(no_data());
+        }
         let contracts = params.filter(self.contracts_for(&root, expiry, now))?;
         if contracts.is_empty() {
             return Err(no_data());
@@ -780,6 +796,26 @@ impl FakeState {
             })
             .collect())
     }
+}
+
+/// The instant a live snapshot answers for, and whether the session is on:
+/// `now` from the open to the close of a trading day; otherwise the close of
+/// the most recent session (after today's close, today's; before the open
+/// or on a day without a session, the previous trading day's).
+pub(crate) fn snapshot_instant(now: DateTime<Utc>) -> (DateTime<Utc>, bool) {
+    let today = market_date(now);
+    if is_trading_day(today) {
+        let open = open_instant(today).with_timezone(&Utc);
+        let close = close_instant(today).with_timezone(&Utc);
+        if now >= open && now <= close {
+            return (now, true);
+        }
+        if now > close {
+            return (close, false);
+        }
+    }
+    let previous = previous_trading_day(today);
+    (close_instant(previous).with_timezone(&Utc), false)
 }
 
 /// SPXW: the ten weekdays before `today`; SPX: the three third Fridays

@@ -154,8 +154,15 @@ impl ThetaData {
         hit
     }
 
-    fn remember<T: std::any::Any + Send + Sync>(&self, key: HistoryKey, value: Arc<T>) {
-        self.history_cache().put(key, value);
+    /// Keep `value`, which holds `rows` rows (contracts, prints,
+    /// expirations): the cache is bounded by rows as well as entries.
+    fn remember<T: std::any::Any + Send + Sync>(
+        &self,
+        key: HistoryKey,
+        value: Arc<T>,
+        rows: usize,
+    ) {
+        self.history_cache().put(key, value, rows);
     }
 
     // ------------------------------------------------------------ groups
@@ -206,7 +213,7 @@ impl ThetaData {
             .map_err(|err| Self::history_error(Endpoint::OptionAtTimeQuote, err, when))?;
         let entries = Arc::new(entries);
         if !entries.is_empty() && self.is_settled(when) {
-            self.remember(key, entries.clone());
+            self.remember(key, entries.clone(), entries.len());
         }
         Ok(entries)
     }
@@ -266,7 +273,7 @@ impl ThetaData {
             )
             .await;
         if !greeks.is_empty() && self.is_settled(when) {
-            self.remember(key, Arc::new(greeks.clone()));
+            self.remember(key, Arc::new(greeks.clone()), greeks.len());
         }
         greeks
     }
@@ -387,7 +394,7 @@ impl ThetaData {
             .map_err(|err| Self::history_error(Endpoint::IndexAtTimePrice, err, when))?;
         let rows = Arc::new(rows);
         if !rows.is_empty() && self.is_settled(when) {
-            self.remember(key, rows.clone());
+            self.remember(key, rows.clone(), rows.len());
         }
         Ok(rows)
     }
@@ -514,7 +521,7 @@ impl ThetaData {
         }
         // Today's listing is still being built; every earlier day is final.
         if date < market_date(self.clock().now()) {
-            self.remember(key, Arc::new(out.clone()));
+            self.remember(key, Arc::new(out.clone()), out.len());
         }
         Ok(out)
     }

@@ -7,6 +7,7 @@
 //! groups run in parallel, bounded by the client's semaphore.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc, Weekday};
@@ -19,12 +20,12 @@ use wingspan_core::contract::{
 use wingspan_core::market::{GreeksHint, Health, OptionQuote, UnderlyingQuote};
 
 use super::wire::{
-    ny_to_utc, ContractRows, EodRow, ExpirationRow, GreeksRow, OhlcRow, OpenInterestRow, PriceRow,
-    QuoteRow,
+    ny_to_utc, utc_to_ny, ContractRows, EodRow, ExpirationRow, GreeksRow, OhlcRow, OpenInterestRow,
+    PriceRow, QuoteRow,
 };
 use super::{
-    lock, Endpoint, GreeksMode, GreeksTier, OpenInterest, Query, ThetaData, IV_ERROR_MAX,
-    VEGA_DIVISOR,
+    lock, CachedOpenInterest, Endpoint, GreeksMode, GreeksTier, OpenInterest, Query, ThetaData,
+    IV_ERROR_MAX, VEGA_DIVISOR,
 };
 use crate::error::{MarketDataError, Result};
 use crate::provider::THETADATA;
@@ -34,6 +35,20 @@ use crate::source::{
 
 /// The index the EOD report is asked for (`close_on` and the day change).
 const INDEX_SYMBOL: &str = "SPX";
+
+/// When the vendor generates a session's `/index/history/eod` report, New
+/// York time (RESEARCH §5). Before it, today's "close" — if the terminal
+/// answers at all — is not the close.
+fn eod_report_time() -> NaiveTime {
+    NaiveTime::from_hms_opt(17, 15, 0).unwrap_or(NaiveTime::MIN)
+}
+
+/// The open-interest report lands at ~06:30 New York (RESEARCH §5, a
+/// `06:30:13` stamp). An answer older than today fetched before this is
+/// asked again once after it, instead of standing for the whole day.
+fn open_interest_settled_time() -> NaiveTime {
+    NaiveTime::from_hms_opt(6, 45, 0).unwrap_or(NaiveTime::MIN)
+}
 
 /// Which greeks endpoints a [`ThetaData::greeks_for`] call reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,8 +170,19 @@ impl ThetaData {
     /// non-trading day is `Ok(None)` with no request; no row (or a close that
     /// is not positive) is `Ok(None)`. Kept per date forever once known —
     /// the past does not change; errors and `None` are not kept.
+    ///
+    /// A session that has not had its report yet — a future date, or today
+    /// before 17:15 New York — is `Ok(None)` with **no request**: whatever
+    /// the terminal might answer then (KU #10) is at best provisional, and
+    /// cached forever it would settle today's expiring legs, and measure
+    /// tomorrow's day change, against an intraday level.
     pub(crate) async fn eod_close(&self, date: NaiveDate) -> Result<Option<Decimal>> {
         if !is_trading_day(date) {
+            return Ok(None);
+        }
+        let now = self.clock.now();
+        let today = market_date(now);
+        if date > today || (date == today && utc_to_ny(now).time() < eod_report_time()) {
             return Ok(None);
         }
         if let Some(close) = lock(&self.eod).get(&date) {
@@ -198,6 +224,17 @@ impl ThetaData {
     /// 5xx, decode) sets the greeks error and returns nothing, to be retried
     /// next call; a success clears it. Never fails the caller: the quotes are
     /// served without hints.
+    ///
+    /// Only **live** (`Snapshot`) answers teach the sticky tier. A history
+    /// 471 may only mean the date is before the subscription's first one
+    /// (RESEARCH §8.11), so there it is "use first_order for this call" and
+    /// nothing more — a time-travel step must not take live gamma away.
+    ///
+    /// While the tier is being learnt the groups take turns (one `/all` 471
+    /// between them, not one each). If the turn before this one failed
+    /// outright (timeout, 5xx), the waiting groups do not each repeat it —
+    /// that would stall the book's quotes by one timeout per expiry — they
+    /// go without greeks this call, and the next refresh asks again.
     pub(crate) async fn greeks_for(
         &self,
         call: GreeksCall,
@@ -226,13 +263,20 @@ impl ThetaData {
             }
             Some(GreeksTier::All) | None => {}
         }
+        let learn = matches!(call, GreeksCall::Snapshot);
         // Learning the tier: one request at a time, so concurrent groups
         // spend a single `/all` 471 between them.
+        let failures_before = self.tier_failures.load(Ordering::SeqCst);
         let gate = if self.greeks_tier().is_none() {
             Some(self.tier_gate.lock().await)
         } else {
             None
         };
+        if gate.is_some() && self.tier_failures.load(Ordering::SeqCst) != failures_before {
+            // The group ahead of us asked `/all` while we waited and it
+            // failed outright; asking again now would only wait it out again.
+            return GreeksByStrike::new();
+        }
         match self.greeks_tier() {
             Some(GreeksTier::Unavailable) => return GreeksByStrike::new(),
             Some(GreeksTier::FirstOrder) => {
@@ -249,20 +293,25 @@ impl ThetaData {
         match answer {
             Ok(entries) => {
                 // An empty answer proves nothing about the tier.
-                let tier = (!entries.is_empty()).then_some(GreeksTier::All);
+                let tier = (learn && !entries.is_empty()).then_some(GreeksTier::All);
                 self.record_greeks(tier, None);
                 Self::greeks_map(&entries, call, root, expiry, true)
             }
             Err(MarketDataError::Http { status: 471, .. }) => {
-                // Not an error: the subscription is Options Standard. The
-                // first-order answer that follows records its own outcome.
-                self.record_greeks(Some(GreeksTier::FirstOrder), None);
+                // Live, not an error: the subscription is Options Standard.
+                // In history it says only that this date's `/all` is not
+                // ours, so first_order answers this call and the tier stays.
+                // The first-order answer records its own outcome.
+                if learn {
+                    self.record_greeks(Some(GreeksTier::FirstOrder), None);
+                }
                 drop(gate);
                 self.greeks_first_order(first_order, call, root, expiry)
                     .await
             }
             Err(err) => {
                 tracing::debug!(%err, "thetadata greeks (all) failed");
+                self.tier_failures.fetch_add(1, Ordering::SeqCst);
                 self.record_greeks(None, Some(err.to_string()));
                 GreeksByStrike::new()
             }
@@ -281,8 +330,9 @@ impl ThetaData {
             .await
         {
             Ok(entries) => {
+                let learn = matches!(call, GreeksCall::Snapshot);
                 self.record_greeks(
-                    (!entries.is_empty()).then_some(GreeksTier::FirstOrder),
+                    (learn && !entries.is_empty()).then_some(GreeksTier::FirstOrder),
                     None,
                 );
                 Self::greeks_map(&entries, call, root, expiry, false)
@@ -435,19 +485,43 @@ impl ThetaData {
                 detail: format!("any of the {} requested contracts", contracts.len()),
             });
         }
+        if !Self::any_market(&out) {
+            // Every quote is `0 x 0` — OPRA's premarket zeros, most likely
+            // (RESEARCH §5). Published, that is a book with no marks while a
+            // working rung below goes unasked: fall through instead, as the
+            // history half re-asks a 09:30 all-zero answer.
+            return Err(MarketDataError::NoData {
+                provider: THETADATA,
+                detail: format!(
+                    "a market in any of the {} requested contracts (every quote is 0 x 0)",
+                    contracts.len()
+                ),
+            });
+        }
         Ok(out)
+    }
+
+    /// Whether any quote has a bid or an ask (`0 x 0` is neither).
+    fn any_market(quotes: &[OptionQuote]) -> bool {
+        quotes.iter().any(|q| q.bid.is_some() || q.ask.is_some())
     }
 
     // ------------------------------------------------------------ chain
 
     /// Open interest of one `(root, expiry)`: reported once a day (~06:30
     /// ET, the previous day's), so kept per market day. Best-effort.
+    ///
+    /// The market day rolls at New York midnight, hours before the report:
+    /// an answer fetched before ~06:45 whose rows are not stamped today is
+    /// yesterday's report, so it is kept only until then and asked once
+    /// more after it — not served all day as today's.
     async fn open_interest_for(&self, root: &str, expiry: NaiveDate) -> Option<OpenInterest> {
-        let today = market_date(self.clock.now());
+        let now = self.clock.now();
+        let today = market_date(now);
         let key = (root.to_string(), expiry);
-        if let Some((day, oi)) = lock(&self.open_interest).get(&key) {
-            if *day == today {
-                return Some(oi.clone());
+        if let Some(cached) = lock(&self.open_interest).get(&key) {
+            if cached.day == today && cached.until.is_none_or(|until| now < until) {
+                return Some(cached.oi.clone());
             }
         }
         let entries = match self
@@ -463,9 +537,8 @@ impl ThetaData {
                 return None;
             }
         };
-        let map: BTreeMap<(Decimal, Right), u64> = entries
-            .iter()
-            .filter(|e| Self::in_group(e, root, expiry))
+        let in_group = || entries.iter().filter(|e| Self::in_group(e, root, expiry));
+        let map: BTreeMap<(Decimal, Right), u64> = in_group()
             .filter_map(|e| {
                 let oi = e.data.iter().rev().find_map(|r| r.open_interest)?;
                 Some(((e.contract.strike.normalize(), e.contract.right), oi))
@@ -474,8 +547,22 @@ impl ThetaData {
         if map.is_empty() {
             return None;
         }
+        let reported = in_group()
+            .flat_map(|e| e.data.iter().filter_map(|r| r.timestamp))
+            .max()
+            .map(|t| t.date());
+        let settled_at = today.and_time(open_interest_settled_time());
+        let until =
+            (reported != Some(today) && utc_to_ny(now) < settled_at).then(|| ny_to_utc(settled_at));
         let map = std::sync::Arc::new(map);
-        lock(&self.open_interest).insert(key, (today, map.clone()));
+        lock(&self.open_interest).insert(
+            key,
+            CachedOpenInterest {
+                day: today,
+                until,
+                oi: map.clone(),
+            },
+        );
         Some(map)
     }
 
@@ -565,6 +652,15 @@ impl ThetaData {
         if out.is_empty() {
             return Err(no_data());
         }
+        if !Self::any_market(&out) {
+            return Err(MarketDataError::NoData {
+                provider: THETADATA,
+                detail: format!(
+                    "a market in {root} {} (every quote is 0 x 0)",
+                    expiry.expiry
+                ),
+            });
+        }
         out.sort_by(|a, b| a.contract.cmp(&b.contract));
         Ok(out)
     }
@@ -583,7 +679,12 @@ impl ThetaData {
                 continue;
             };
             for row in answer? {
-                if row.expiration < today {
+                // Expired; or an AM monthly on its own expiry date, which has
+                // no data that day ("If SPX, there won't be data the same day
+                // as expiration") — the same rule `quotable` applies.
+                if row.expiration < today
+                    || (settlement == Settlement::Am && row.expiration == today)
+                {
                     continue;
                 }
                 out.push(ChainExpiry {

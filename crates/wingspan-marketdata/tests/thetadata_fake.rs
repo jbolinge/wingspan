@@ -344,7 +344,8 @@ async fn the_probe_names_the_terminal_and_the_subscriptions() {
         greeks.detail,
         "Options Standard: delta, theta and vega from Theta Data (gamma is computed by Wingspan)"
     );
-    // A single near-ATM contract on the nearest SPXW expiry (today).
+    // A single near-ATM contract on the first SPXW expiry after today
+    // (today's 0DTE leaves the snapshots once its session ends).
     let asked: Vec<String> = fake
         .requests_to(Endpoint::OptionSnapshotGreeksFirstOrder)
         .into_iter()
@@ -352,7 +353,7 @@ async fn the_probe_names_the_terminal_and_the_subscriptions() {
         .collect();
     assert_eq!(
         asked,
-        vec!["symbol=SPXW&expiration=20260831&strike=7750.000&right=call&format=json"]
+        vec!["symbol=SPXW&expiration=20260901&strike=7750.000&right=call&format=json"]
     );
     assert_eq!(fake.requests_to(Endpoint::MddsStatus)[0].raw_query, "");
     // The probe changes nothing the refresh relies on.
@@ -396,6 +397,158 @@ async fn the_probe_names_the_terminal_and_the_subscriptions() {
     let probe = theta.probe(false).await;
     assert!(probe.index.is_none() && probe.greeks.is_none());
     assert_eq!(fake.requests().len(), 1);
+}
+
+/// Only a non-empty answer proves an endpoint is in the subscription. A 472
+/// (or an empty answer) on `/greeks/all` — a contract with no data, as an
+/// expired 0DTE is after its session — must not read as Options Pro.
+#[tokio::test]
+async fn the_probe_does_not_take_no_data_for_a_greeks_tier() {
+    let fake = FakeThetaTerminal::start().await;
+    let theta = client(&fake, GreeksMode::ThetaData);
+    for failure in [Failure::Status(472), Failure::EmptyResponse] {
+        fake.clear_failures();
+        fake.fail(Endpoint::OptionSnapshotGreeksAll, failure);
+        let greeks = theta.probe(true).await.greeks.unwrap();
+        assert!(greeks.ok, "first_order answered: {}", greeks.detail);
+        assert!(!greeks.detail.contains("Options Pro"), "{}", greeks.detail);
+        assert_eq!(
+            greeks.detail,
+            "Options Standard or better: delta, theta and vega from Theta Data (whether gamma \
+             is too could not be told: /greeks/all had no data for SPXW 2026-09-01 7750 call)"
+        );
+    }
+    // No data on both: nothing was proved either way.
+    fake.fail(
+        Endpoint::OptionSnapshotGreeksFirstOrder,
+        Failure::Status(472),
+    );
+    let greeks = theta.probe(true).await.greeks.unwrap();
+    assert!(!greeks.ok);
+    assert!(
+        greeks
+            .detail
+            .starts_with("not checked: Theta Data had no greeks for SPXW 2026-09-01"),
+        "{}",
+        greeks.detail
+    );
+
+    // A failure on first_order names first_order's path, not /all's.
+    fake.clear_failures();
+    fake.fail(
+        Endpoint::OptionSnapshotGreeksFirstOrder,
+        Failure::Status(404),
+    );
+    let greeks = theta.probe(true).await.greeks.unwrap();
+    assert!(!greeks.ok);
+    assert_eq!(
+        greeks.detail,
+        "the Theta Terminal does not know /option/snapshot/greeks/first_order — update the \
+         Theta Terminal"
+    );
+}
+
+/// Indices Value has the at-time/history price but no price snapshot (the
+/// vendor's access table; `/index/snapshot/price` is `x-min-subscription:
+/// standard`): live spot is a 471 and comes from the next rung, while time
+/// travel still has SPX.
+#[tokio::test]
+async fn indices_value_has_no_live_spot_but_has_history() {
+    let fake = FakeThetaTerminal::start_with(FakeTerminalConfig {
+        indices_tier: IndicesTier::Value,
+        ..FakeTerminalConfig::default()
+    })
+    .await;
+    let theta = client(&fake, GreeksMode::Computed);
+    let err = theta.spot("SPX").await.unwrap_err();
+    assert!(
+        matches!(err, MarketDataError::Http { status: 471, .. }),
+        "{err}"
+    );
+    let index = theta.probe(true).await.index.unwrap();
+    assert!(!index.ok);
+    assert_eq!(
+        index.detail,
+        "your Theta Data subscription does not include real-time SPX index data (Indices \
+         Standard or Pro) — spot comes from the next rung"
+    );
+    let at = fake_now() - chrono::Duration::days(3) - chrono::Duration::hours(1);
+    let past = theta.spot_at("SPX", at).await.unwrap();
+    assert_eq!(past.as_of, at);
+    assert!(past.last > Decimal::ZERO);
+}
+
+/// Outside the session a snapshot is the last session's last message,
+/// stamped then, and contracts whose expiry session has ended are gone —
+/// as the vendor documents, and as a real terminal answers on a weekend.
+#[tokio::test]
+async fn after_the_close_and_at_the_weekend_snapshots_are_the_last_sessions() {
+    use wingspan_marketdata::testing::thetadata::FakeTerminalConfig as Cfg;
+    // Friday 2026-09-04, 17:00 New York; then Saturday noon.
+    let friday_evening = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 9, 4, 21, 0, 0).unwrap();
+    let saturday = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 9, 5, 16, 0, 0).unwrap();
+    let friday_close = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 9, 4, 20, 0, 0).unwrap();
+    let friday = day(2026, 9, 4);
+    for now in [friday_evening, saturday] {
+        let clock: Arc<dyn wingspan_marketdata::Clock> = Arc::new(FixedClock(now));
+        let fake = FakeThetaTerminal::start_with(Cfg {
+            clock: clock.clone(),
+            ..Cfg::default()
+        })
+        .await;
+        let theta = ThetaData::with_clock(config(&fake), clock);
+        let spot = theta.spot("SPX").await.unwrap();
+        assert_eq!(spot.as_of, friday_close, "{now}");
+        let level: Decimal = format!("{:.2}", fake.fixture().history_spot(friday_close))
+            .parse()
+            .unwrap();
+        assert_eq!(spot.last, level);
+
+        // Friday's own SPXW (expired at Friday's close) is gone; a later one
+        // is quoted as of Friday's close.
+        let later = contract("SPXW", day(2026, 9, 18), Decimal::from(7750), Right::Put);
+        let gone = contract("SPXW", friday, Decimal::from(7750), Right::Put);
+        fake.list_contracts(&[later.clone(), gone.clone()]);
+        let quotes = theta.quotes(&[later.clone(), gone]).await.unwrap();
+        assert_eq!(quotes.len(), 1, "{now}");
+        assert_eq!(quotes[0].contract, later);
+        assert_eq!(quotes[0].as_of, friday_close);
+    }
+}
+
+/// A 0DTE after its session, and an AM monthly on its own expiry day, have
+/// no snapshot.
+#[tokio::test]
+async fn expired_today_and_am_on_its_day_have_no_snapshot() {
+    use wingspan_marketdata::testing::thetadata::FakeTerminalConfig as Cfg;
+    // Friday 2026-09-18 (a third Friday), 11:00 and then 16:30 New York.
+    let morning = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 9, 18, 15, 0, 0).unwrap();
+    let evening = chrono::TimeZone::with_ymd_and_hms(&Utc, 2026, 9, 18, 20, 30, 0).unwrap();
+    let sep18 = day(2026, 9, 18);
+    let pm = contract("SPXW", sep18, Decimal::from(7750), Right::Put);
+    let am = contract("SPX", sep18, Decimal::from(7750), Right::Put);
+    for (now, pm_quoted) in [(morning, true), (evening, false)] {
+        let clock: Arc<dyn wingspan_marketdata::Clock> = Arc::new(FixedClock(now));
+        let fake = FakeThetaTerminal::start_with(Cfg {
+            clock,
+            ..Cfg::default()
+        })
+        .await;
+        fake.list_contracts(&[pm.clone(), am.clone()]);
+        let snapshot = |root: &str| {
+            let url = format!(
+                "{}/option/snapshot/quote?symbol={root}&expiration=20260918&format=json",
+                fake.base_url()
+            );
+            async move { reqwest::get(url).await.unwrap().status().as_u16() }
+        };
+        assert_eq!(snapshot("SPX").await, 472, "AM on its own day, {now}");
+        assert_eq!(
+            snapshot("SPXW").await,
+            if pm_quoted { 200 } else { 472 },
+            "{now}"
+        );
+    }
 }
 
 #[tokio::test]

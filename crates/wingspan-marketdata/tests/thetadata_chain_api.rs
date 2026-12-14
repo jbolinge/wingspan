@@ -510,3 +510,93 @@ async fn the_chain_carries_theta_data_greeks_in_thetadata_mode() {
         vec!["symbol=SPXW&expiration=20260918&format=json"]
     );
 }
+
+/// On a third Friday the AM monthly expires at the open and the vendor has
+/// no data for it that day, so it is not offered — the PM weekly is.
+#[tokio::test]
+async fn an_am_monthly_is_not_listed_on_its_own_expiry_date() {
+    let server = serve(|r| match path_of(r) {
+        "/option/list/expirations" => json(&listing(&param(r, "symbol"))),
+        _ => text(404, "NO_IMPL"),
+    })
+    .await;
+    // Friday 2026-09-18, 10:00 New York: the September monthly's own day.
+    let friday = Utc.with_ymd_and_hms(2026, 9, 18, 14, 0, 0).unwrap();
+    let theta = ThetaData::with_clock(config(&server), Arc::new(MovableClock(Mutex::new(friday))));
+    let listed = theta.expirations("SPX").await.unwrap();
+    let on_the_day: Vec<_> = listed
+        .iter()
+        .filter(|e| e.expiry == day(2026, 9, 18))
+        .map(|e| (e.root.as_str(), e.settlement))
+        .collect();
+    assert_eq!(on_the_day, vec![("SPXW", Settlement::Pm)]);
+    assert!(listed
+        .iter()
+        .any(|e| e.root == "SPX" && e.expiry == day(2026, 10, 16)));
+}
+
+/// The market day rolls at midnight, the OI report lands at ~06:30: a chain
+/// opened before it gets yesterday's report, which must not stand all day.
+#[tokio::test]
+async fn open_interest_fetched_before_the_morning_report_is_asked_again_after_it() {
+    let reported = Arc::new(Mutex::new("2026-08-31T06:30:13".to_string()));
+    let stamp = reported.clone();
+    let server = serve(move |r| match path_of(r) {
+        "/option/snapshot/quote" => json(&chain_quotes()),
+        "/option/snapshot/open_interest" => {
+            let ts = stamp.lock().unwrap().clone();
+            json(&json!({"response": [entry(6400.0, "PUT",
+                json!({"open_interest": 8066, "timestamp": ts}))]}))
+        }
+        _ => text(472, "NO_DATA"),
+    })
+    .await;
+    // Tuesday 2026-09-01, 05:00 New York: yesterday's report is the latest.
+    let clock = Arc::new(MovableClock(Mutex::new(
+        Utc.with_ymd_and_hms(2026, 9, 1, 9, 0, 0).unwrap(),
+    )));
+    let theta = ThetaData::with_clock(config(&server), clock.clone());
+    let oi_requests = || async {
+        queries_to(&server, Endpoint::OptionSnapshotOpenInterest)
+            .await
+            .len()
+    };
+    theta.chain("SPX", &sep18(), None).await.unwrap();
+    // Still before the report: kept, not asked again.
+    *clock.0.lock().unwrap() = Utc.with_ymd_and_hms(2026, 9, 1, 10, 0, 0).unwrap();
+    theta.chain("SPX", &sep18(), None).await.unwrap();
+    assert_eq!(oi_requests().await, 1);
+    // 07:00 New York: the morning's report is out — ask once more.
+    *reported.lock().unwrap() = "2026-09-01T06:30:13".to_string();
+    *clock.0.lock().unwrap() = Utc.with_ymd_and_hms(2026, 9, 1, 11, 0, 0).unwrap();
+    theta.chain("SPX", &sep18(), None).await.unwrap();
+    assert_eq!(oi_requests().await, 2);
+    // Today's report is kept for the rest of the day.
+    *clock.0.lock().unwrap() = Utc.with_ymd_and_hms(2026, 9, 1, 19, 0, 0).unwrap();
+    theta.chain("SPX", &sep18(), None).await.unwrap();
+    assert_eq!(oi_requests().await, 2);
+}
+
+/// A chain whose every quote is `0 x 0` (OPRA's premarket zeros) is no
+/// market: the ladder falls through rather than show a chain of blanks.
+#[tokio::test]
+async fn a_chain_of_nothing_but_zero_quotes_is_no_data() {
+    let zero = json!({"bid": 0.0, "ask": 0.0, "timestamp": "2026-09-01T09:20:00.000"});
+    let body = json!({"response": [
+        entry(6400.0, "PUT", zero.clone()),
+        entry(6400.0, "CALL", zero),
+    ]});
+    let server = serve(move |r| match path_of(r) {
+        "/option/snapshot/quote" => json(&body),
+        _ => text(472, "NO_DATA"),
+    })
+    .await;
+    let err = client(&server)
+        .chain("SPX", &sep18(), None)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "thetadata has no data for a market in SPXW 2026-09-18 (every quote is 0 x 0)"
+    );
+}

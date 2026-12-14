@@ -558,6 +558,30 @@ async fn the_cache_is_bounded() {
     assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 3);
 }
 
+/// The second bound is rows, not entries: a whole expiry is many contracts,
+/// so a row budget smaller than one expiry keeps none of them, however many
+/// entries are free.
+#[tokio::test]
+async fn the_cache_is_bounded_by_rows_as_well() {
+    let fake = FakeThetaTerminal::start().await;
+    let mut cfg = config(&fake);
+    cfg.history_cache_rows = 8;
+    let td = ThetaData::with_clock(cfg, Arc::new(FixedClock(fake_now())));
+    let c = spxw(feb20(), dec!(7750), Right::Put);
+    let book = std::slice::from_ref(&c);
+    td.quotes_at(book, winter()).await.unwrap();
+    td.quotes_at(book, winter()).await.unwrap();
+    assert_eq!(
+        count(&fake, Endpoint::OptionAtTimeQuote),
+        2,
+        "too big to keep"
+    );
+    // The index answer (one row) still fits.
+    td.spot_at("SPX", winter()).await.unwrap();
+    td.spot_at("SPX", winter()).await.unwrap();
+    assert_eq!(count(&fake, Endpoint::IndexAtTimePrice), 1);
+}
+
 #[tokio::test]
 async fn an_error_is_never_cached() {
     let fake = FakeThetaTerminal::start().await;
@@ -708,12 +732,71 @@ async fn the_close_is_the_eod_close_and_a_closed_day_is_none() {
     assert_eq!(td.close_on("SPX", day(2026, 1, 19)).await.unwrap(), None);
     assert_eq!(count(&fake, Endpoint::IndexHistoryEod), 1);
 
-    // A trading day the terminal has no report for (not yet): 472 → None.
+    // A session whose report cannot exist yet (tomorrow): None, no request.
     assert_eq!(td.close_on("SPX", day(2026, 9, 1)).await.unwrap(), None);
+    assert_eq!(count(&fake, Endpoint::IndexHistoryEod), 1);
+    // A trading day the terminal has no report for: 472 → None, not kept.
+    fake.fail_times(Endpoint::IndexHistoryEod, Failure::Status(472), 1);
+    assert_eq!(td.close_on("SPX", day(2026, 1, 13)).await.unwrap(), None);
     assert_eq!(count(&fake, Endpoint::IndexHistoryEod), 2);
+    assert!(td
+        .close_on("SPX", day(2026, 1, 13))
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(count(&fake, Endpoint::IndexHistoryEod), 3);
 
     // XSP settles off its SPX proxy, not off this.
     assert_eq!(td.close_on("XSP", day(2026, 1, 14)).await.unwrap(), None);
+}
+
+/// Today's EOD report is generated at 17:15 New York. Before it, whatever a
+/// terminal might answer for today is not the close — and a close is kept
+/// forever — so it is not asked at all; after it, it is asked and kept.
+#[tokio::test]
+async fn todays_close_is_not_asked_before_the_report_and_kept_after_it() {
+    let server = MockServer::start().await;
+    // A terminal that would answer a same-day row (a provisional level).
+    Mock::given(path("/v3/index/history/eod"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"response": [{
+                "close": 7712.34, "open": 7700.0,
+                "last_trade": "2026-08-31T15:00:00", "created": "2026-08-31T15:00:01.000"
+            }]})),
+        )
+        .mount(&server)
+        .await;
+    let eod_requests = || async {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/v3/index/history/eod")
+            .count()
+    };
+    let client_at = |at: DateTime<Utc>| {
+        ThetaData::with_clock(
+            ThetaDataConfig::default().with_base_url(server.uri()),
+            Arc::new(FixedClock(at)),
+        )
+    };
+    let today = day(2026, 8, 31);
+
+    // Monday 15:30 New York: the session is over, the report is not out.
+    let td = client_at(utc(2026, 8, 31, 19, 30, 0));
+    assert_eq!(td.close_on("SPX", today).await.unwrap(), None);
+    assert_eq!(eod_requests().await, 0, "not asked before 17:15");
+
+    // 17:30 New York: asked once, then kept.
+    let td = client_at(utc(2026, 8, 31, 21, 30, 0));
+    assert_relative_eq!(
+        td.close_on("SPX", today).await.unwrap().unwrap(),
+        7712.34,
+        epsilon = 1e-9
+    );
+    td.close_on("SPX", today).await.unwrap();
+    assert_eq!(eod_requests().await, 1);
 }
 
 // -------------------------------------------------------------- greeks
@@ -770,12 +853,72 @@ async fn thetadata_mode_on_standard_reads_first_order_after_one_wasted_all() {
         )
     );
 
-    // The tier is sticky: the next minute does not ask `all` again.
-    td.quotes_at(&[c], winter() + chrono::Duration::minutes(15))
+    // A history 471 teaches the tier nothing (it may only be the date), so
+    // the next minute asks `all` again...
+    assert_eq!(td.status().greeks_tier, None);
+    td.quotes_at(
+        std::slice::from_ref(&c),
+        winter() + chrono::Duration::minutes(15),
+    )
+    .await
+    .unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksAll), 2);
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksFirstOrder), 2);
+    // ...until a live answer has taught it: then history follows the tier.
+    let live = spxw(day(2026, 9, 18), dec!(7750), Right::Put);
+    wingspan_marketdata::OptionQuoteSource::quotes(&td, &[live])
         .await
         .unwrap();
-    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksAll), 1);
-    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksFirstOrder), 2);
+    assert_eq!(
+        td.status().greeks_tier,
+        Some(wingspan_marketdata::GreeksTier::FirstOrder)
+    );
+    td.quotes_at(&[c], winter() + chrono::Duration::minutes(30))
+        .await
+        .unwrap();
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksAll), 2);
+    assert_eq!(count(&fake, Endpoint::OptionHistoryGreeksFirstOrder), 3);
+}
+
+/// On Options Pro a history `/greeks/all` 471 (a date before the Pro first
+/// date, say) answers that call from first_order, without gamma — and must
+/// not downgrade the live tier: live gamma stays Theta Data's.
+#[tokio::test]
+async fn a_history_greeks_all_471_does_not_take_live_gamma_away() {
+    let fake = FakeThetaTerminal::start().await;
+    fake.set_options_tier(OptionsTier::Pro);
+    let td = client(&fake, GreeksMode::ThetaData);
+    let live = spxw(day(2026, 9, 18), dec!(7750), Right::Put);
+    let quotes = wingspan_marketdata::OptionQuoteSource::quotes(&td, std::slice::from_ref(&live))
+        .await
+        .unwrap();
+    assert!(quotes[0].greeks_hint.unwrap().gamma.is_some());
+    assert_eq!(
+        td.status().greeks_tier,
+        Some(wingspan_marketdata::GreeksTier::All)
+    );
+
+    fake.fail(Endpoint::OptionHistoryGreeksAll, Failure::Status(471));
+    let past = spxw(feb20(), dec!(7750), Right::Put);
+    let quotes = td.quotes_at(&[past], winter()).await.unwrap();
+    let hint = quotes[0]
+        .greeks_hint
+        .expect("first_order answered the call");
+    assert_eq!(hint.gamma, None);
+    assert!(hint.delta.is_some());
+    assert_eq!(
+        td.status().greeks_tier,
+        Some(wingspan_marketdata::GreeksTier::All),
+        "the live tier is untouched"
+    );
+
+    let before = count(&fake, Endpoint::OptionSnapshotGreeksAll);
+    let quotes = wingspan_marketdata::OptionQuoteSource::quotes(&td, &[live])
+        .await
+        .unwrap();
+    assert!(quotes[0].greeks_hint.unwrap().gamma.is_some());
+    assert_eq!(count(&fake, Endpoint::OptionSnapshotGreeksAll), before + 1);
+    assert_eq!(count(&fake, Endpoint::OptionSnapshotGreeksFirstOrder), 0);
 }
 
 #[tokio::test]

@@ -448,12 +448,20 @@ async fn a_partial_answer_is_normal_and_zero_quotes_is_no_data() {
     let quotes = theta.quotes(&legs).await.unwrap();
     assert_eq!(quotes.len(), 3, "the fourth strike is not listed");
 
-    // `0 x 0` is a quote with no market — still a quote.
+    // `0 x 0` beside a real market is a quote with no market — still a quote.
     let zero = contract("SPXW", sep18(), 6400, Right::Call);
-    let quotes = theta.quotes(std::slice::from_ref(&zero)).await.unwrap();
+    let quoted = contract("SPXW", sep18(), 6400, Right::Put);
+    let quotes = theta.quotes(&[zero.clone(), quoted]).await.unwrap();
+    let z = quotes.iter().find(|q| q.contract == zero).unwrap();
+    assert_eq!((z.bid, z.ask, z.mark), (None, None, None));
+    // But an answer that is `0 x 0` everywhere (OPRA's premarket zeros) is
+    // no market at all: the ladder must fall through, not publish a book
+    // without marks.
+    let err = theta.quotes(std::slice::from_ref(&zero)).await.unwrap_err();
     assert_eq!(
-        (quotes[0].bid, quotes[0].ask, quotes[0].mark),
-        (None, None, None)
+        err.to_string(),
+        "thetadata has no data for a market in any of the 1 requested contracts (every quote \
+         is 0 x 0)"
     );
 
     let err = theta
@@ -1039,4 +1047,84 @@ async fn health_does_no_io() {
     assert_eq!(OptionQuoteSource::health(&theta), Health::Ready);
     let _ = theta.status();
     assert!(requests(&server).await.is_empty());
+}
+
+/// While the greeks tier is unknown the expiry groups take turns at
+/// `/greeks/all`. When that turn times out, the groups waiting behind it
+/// must not each wait out the same timeout in turn — the book's quotes wait
+/// on the greeks, so that would hold the whole refresh for one timeout per
+/// expiry.
+#[tokio::test]
+async fn a_failing_greeks_all_is_not_repeated_by_every_expiry_in_turn() {
+    let server = serve(|r| match path_of(r) {
+        "/option/snapshot/quote" => {
+            let raw = query_param(r, "expiration").unwrap_or_default();
+            let expiry = NaiveDate::parse_from_str(&raw, "%Y%m%d").unwrap();
+            json(&json!({"response": [quote_entry(
+                "SPXW",
+                &expiry.to_string(),
+                6400.0,
+                "PUT",
+                12.3,
+                12.7,
+                "2026-09-01T10:14:59.805",
+            )]}))
+        }
+        "/option/snapshot/greeks/all" => {
+            json(&sep18_greeks(true)).set_delay(Duration::from_millis(1500))
+        }
+        _ => text(404, "NO_IMPL"),
+    })
+    .await;
+    let timeout = Duration::from_millis(300);
+    let theta = client_with(
+        config(&server)
+            .with_greeks(GreeksMode::ThetaData)
+            .with_timeouts(timeout, Duration::from_secs(5)),
+    );
+    let book: Vec<OptionContract> = [
+        sep18(),
+        day(2026, 9, 25),
+        day(2026, 10, 2),
+        day(2026, 10, 9),
+    ]
+    .into_iter()
+    .map(|e| contract("SPXW", e, 6400, Right::Put))
+    .collect();
+
+    let started = Instant::now();
+    let quotes = theta.quotes(&book).await.unwrap();
+    let took = started.elapsed();
+    assert_eq!(quotes.len(), 4, "the greeks never fail the quotes");
+    assert!(quotes.iter().all(|q| q.greeks_hint.is_none()));
+    assert_eq!(
+        requests_to(&server, Endpoint::OptionSnapshotGreeksAll)
+            .await
+            .len(),
+        1,
+        "one timed-out /all, not one per expiry"
+    );
+    assert!(
+        took < timeout * 3,
+        "the refresh waited {took:?}: one timeout, not four in a row"
+    );
+    assert_eq!(
+        theta.status().greeks_tier,
+        None,
+        "a timeout teaches nothing"
+    );
+    assert!(theta
+        .status()
+        .greeks_error
+        .as_deref()
+        .is_some_and(|e| e.contains("did not answer")));
+
+    // The next refresh asks again — once.
+    theta.quotes(&book).await.unwrap();
+    assert_eq!(
+        requests_to(&server, Endpoint::OptionSnapshotGreeksAll)
+            .await
+            .len(),
+        2
+    );
 }

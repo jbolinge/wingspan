@@ -58,6 +58,7 @@ pub(crate) mod wire;
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -104,6 +105,12 @@ pub const BACKOFF_BASE: Duration = Duration::from_millis(500);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(4);
 /// Entries the history cache keeps (`history.rs`).
 pub const HISTORY_CACHE_ENTRIES: usize = 512;
+/// Rows (contracts, index prints, expirations) the history cache keeps in
+/// all. An entry is a whole expiry — a near SPXW expiry is 1–2 thousand
+/// contracts at a few hundred bytes each — so the entry count alone would
+/// let a long time-travel session hold 100+ MB; this keeps it to roughly
+/// 10–20 MB, which is still a few dozen whole-book steps.
+pub const HISTORY_CACHE_ROWS: usize = 60_000;
 
 /// The detail of a refused connection starts with this.
 const NOT_RUNNING: &str = "Theta Terminal is not running at ";
@@ -247,6 +254,8 @@ pub struct ThetaDataConfig {
     pub backoff_base: Duration,
     pub backoff_max: Duration,
     pub history_cache_entries: usize,
+    /// The history cache's second bound, in rows ([`HISTORY_CACHE_ROWS`]).
+    pub history_cache_rows: usize,
 }
 
 impl Default for ThetaDataConfig {
@@ -262,6 +271,7 @@ impl Default for ThetaDataConfig {
             backoff_base: BACKOFF_BASE,
             backoff_max: BACKOFF_MAX,
             history_cache_entries: HISTORY_CACHE_ENTRIES,
+            history_cache_rows: HISTORY_CACHE_ROWS,
         }
     }
 }
@@ -415,16 +425,23 @@ pub(crate) type HistoryKey = (Endpoint, String, Option<NaiveDate>, NaiveDate, Na
 /// Values are type-erased (`Arc<dyn Any>`) so each history call can keep
 /// its own parsed rows; [`HistoryCache::get`] hands back the type that was
 /// put, or nothing.
+///
+/// Two bounds: `capacity` entries, and `max_rows` rows in all (each entry
+/// is put with its row count), because one entry can be a whole expiry.
 pub(crate) struct HistoryCache {
     capacity: usize,
+    max_rows: usize,
+    rows: usize,
     tick: u64,
-    entries: HashMap<HistoryKey, (u64, Arc<dyn Any + Send + Sync>)>,
+    entries: HashMap<HistoryKey, (u64, usize, Arc<dyn Any + Send + Sync>)>,
 }
 
 impl std::fmt::Debug for HistoryCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HistoryCache")
             .field("capacity", &self.capacity)
+            .field("max_rows", &self.max_rows)
+            .field("rows", &self.rows)
             .field("tick", &self.tick)
             .field("entries", &self.entries.len())
             .finish()
@@ -433,9 +450,11 @@ impl std::fmt::Debug for HistoryCache {
 
 #[allow(dead_code)] // the history half of the provider is its user
 impl HistoryCache {
-    fn new(capacity: usize) -> Self {
+    fn new(capacity: usize, max_rows: usize) -> Self {
         Self {
             capacity,
+            max_rows,
+            rows: 0,
             tick: 0,
             entries: HashMap::new(),
         }
@@ -445,33 +464,54 @@ impl HistoryCache {
     pub(crate) fn get<T: Any + Send + Sync>(&mut self, key: &HistoryKey) -> Option<Arc<T>> {
         self.tick += 1;
         let tick = self.tick;
-        let (used, value) = self.entries.get_mut(key)?;
+        let (used, _, value) = self.entries.get_mut(key)?;
         *used = tick;
         Arc::clone(value).downcast::<T>().ok()
     }
 
-    /// Remember `value` under `key`, evicting the least recently used entry
-    /// when full. A capacity of 0 keeps nothing.
-    pub(crate) fn put<T: Any + Send + Sync>(&mut self, key: HistoryKey, value: Arc<T>) {
-        if self.capacity == 0 {
+    /// Remember `value` (`rows` rows of it) under `key`, evicting the least
+    /// recently used entries until both bounds hold. A capacity of 0 keeps
+    /// nothing, and neither does a value larger than the whole row budget.
+    pub(crate) fn put<T: Any + Send + Sync>(
+        &mut self,
+        key: HistoryKey,
+        value: Arc<T>,
+        rows: usize,
+    ) {
+        let rows = rows.max(1);
+        if self.capacity == 0 || rows > self.max_rows {
             return;
         }
         self.tick += 1;
-        if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
-            if let Some(oldest) = self
+        if let Some((_, old, _)) = self.entries.remove(&key) {
+            self.rows -= old;
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.capacity || self.rows + rows > self.max_rows)
+        {
+            let Some(oldest) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, (used, _))| *used)
+                .min_by_key(|(_, (used, _, _))| *used)
                 .map(|(k, _)| k.clone())
-            {
-                self.entries.remove(&oldest);
+            else {
+                break;
+            };
+            if let Some((_, old, _)) = self.entries.remove(&oldest) {
+                self.rows -= old;
             }
         }
-        self.entries.insert(key, (self.tick, value));
+        self.rows += rows;
+        self.entries.insert(key, (self.tick, rows, value));
     }
 
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Rows held in all.
+    pub(crate) fn rows(&self) -> usize {
+        self.rows
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -482,6 +522,15 @@ impl HistoryCache {
 /// Open interest of one `(root, expiry)`, keyed by `(strike, right)`, as of
 /// one market day.
 type OpenInterest = Arc<BTreeMap<(Decimal, Right), u64>>;
+
+/// A kept open-interest answer: the market day it was fetched on, and —
+/// for an answer that predates that day's report — when to ask again.
+#[derive(Debug, Clone)]
+struct CachedOpenInterest {
+    day: NaiveDate,
+    until: Option<DateTime<Utc>>,
+    oi: OpenInterest,
+}
 
 // --------------------------------------------------------------- client
 
@@ -500,10 +549,13 @@ pub struct ThetaData {
     /// Held while the sticky greeks tier is being learnt, so concurrent
     /// groups spend one `/greeks/all` 471 between them, not one each.
     tier_gate: tokio::sync::Mutex<()>,
+    /// Outright failures (not 471) of a tier-learning `/greeks/all`; a group
+    /// that waited at `tier_gate` while one happened does not repeat it.
+    tier_failures: AtomicU64,
     /// Prior-session closes, per date. Only `Some` answers are kept.
     eod: Mutex<BTreeMap<NaiveDate, Decimal>>,
     /// Open interest per `(root, expiry)` and the market day it is for.
-    open_interest: Mutex<HashMap<(String, NaiveDate), (NaiveDate, OpenInterest)>>,
+    open_interest: Mutex<HashMap<(String, NaiveDate), CachedOpenInterest>>,
     /// The past (`history.rs`).
     history_cache: Mutex<HistoryCache>,
 }
@@ -555,12 +607,16 @@ impl ThetaData {
         Self {
             status: ArcSwap::from_pointee(ThetaDataStatus::empty(&config)),
             semaphore: tokio::sync::Semaphore::new(max_in_flight),
-            history_cache: Mutex::new(HistoryCache::new(config.history_cache_entries)),
+            history_cache: Mutex::new(HistoryCache::new(
+                config.history_cache_entries,
+                config.history_cache_rows,
+            )),
             config,
             http,
             clock,
             status_edit: Mutex::new(()),
             tier_gate: tokio::sync::Mutex::new(()),
+            tier_failures: AtomicU64::new(0),
             eod: Mutex::new(BTreeMap::new()),
             open_interest: Mutex::new(HashMap::new()),
         }
@@ -1087,6 +1143,13 @@ impl ThetaData {
         }
     }
 
+    /// Which greeks endpoint the subscription allows, asked of ONE contract:
+    /// the call at the strike nearest SPX on the first SPXW expiration
+    /// *after* today (today's 0DTE drops out of the snapshots once its
+    /// session ends — RESEARCH §5 — and an evening check would then ask a
+    /// contract that has no data). Only a non-empty 2xx proves an endpoint
+    /// is in the subscription and only a 471 proves it is not: a 472 or an
+    /// empty answer proves nothing, so it never counts as a pass.
     async fn probe_greeks(&self, spot: Option<Decimal>) -> SubscriptionCheck {
         let not_ok = |detail: String| SubscriptionCheck { ok: false, detail };
         let Some(spot) = spot else {
@@ -1105,12 +1168,12 @@ impl ThetaData {
             Ok(rows) => rows
                 .iter()
                 .map(|r| r.expiration)
-                .filter(|e| *e >= today)
+                .filter(|e| *e > today)
                 .min(),
             Err(err) => return not_ok(format!("not checked: {}", Self::check_sentence(&err))),
         };
         let Some(expiry) = expiry else {
-            return not_ok("not checked: no SPXW expiration is listed".to_string());
+            return not_ok("not checked: no SPXW expiration after today is listed".to_string());
         };
         let step = Decimal::from(25);
         let strike = ((spot / step).round() * step).normalize();
@@ -1121,72 +1184,73 @@ impl ThetaData {
                 .strike(strike)
                 .right(Right::Call)
         };
-        let allowed =
-            |answer: &Result<Exchange>| -> Option<std::result::Result<(), MarketDataError>> {
-                match answer {
-                    Ok(ex) if (200..300).contains(&ex.status) || ex.status == 472 => Some(Ok(())),
-                    Ok(ex) if ex.status == 471 => None,
-                    Ok(ex) => Some(Err(self.status_error(
-                        Endpoint::OptionSnapshotGreeksAll,
-                        ex.status,
-                        &ex.body,
-                        ex.attempts,
-                    ))),
-                    Err(err) => Some(Err(clone_error(err))),
-                }
-            };
         let all = self
-            .exchange(Endpoint::OptionSnapshotGreeksAll, &query(), PROBE_TIMEOUT)
+            .probe_greeks_endpoint(Endpoint::OptionSnapshotGreeksAll, query())
             .await;
-        match allowed(&all) {
-            Some(Ok(())) => {
-                return SubscriptionCheck {
-                    ok: true,
-                    detail: "Options Pro: delta, gamma, theta and vega from Theta Data".to_string(),
-                }
-            }
-            Some(Err(err)) => return not_ok(Self::check_sentence(&err)),
-            None => {}
+        if let GreeksProbe::Error(err) = &all {
+            return not_ok(Self::check_sentence(err));
+        }
+        if matches!(all, GreeksProbe::Granted) {
+            return SubscriptionCheck {
+                ok: true,
+                detail: "Options Pro: delta, gamma, theta and vega from Theta Data".to_string(),
+            };
         }
         let first = self
-            .exchange(
-                Endpoint::OptionSnapshotGreeksFirstOrder,
-                &query(),
-                PROBE_TIMEOUT,
-            )
+            .probe_greeks_endpoint(Endpoint::OptionSnapshotGreeksFirstOrder, query())
             .await;
-        match allowed(&first) {
-            Some(Ok(())) => SubscriptionCheck {
+        let contract = format!("SPXW {expiry} {strike} call");
+        match (all, first) {
+            (_, GreeksProbe::Error(err)) => not_ok(Self::check_sentence(&err)),
+            (GreeksProbe::Refused, GreeksProbe::Granted) => SubscriptionCheck {
                 ok: true,
                 detail: "Options Standard: delta, theta and vega from Theta Data (gamma is \
                          computed by Wingspan)"
                     .to_string(),
             },
-            Some(Err(err)) => not_ok(Self::check_sentence(&err)),
-            None => not_ok(
+            (_, GreeksProbe::Granted) => SubscriptionCheck {
+                ok: true,
+                detail: format!(
+                    "Options Standard or better: delta, theta and vega from Theta Data (whether \
+                     gamma is too could not be told: /greeks/all had no data for {contract})"
+                ),
+            },
+            (_, GreeksProbe::Refused) => not_ok(
                 "your Theta Data subscription does not include option greeks — every greek \
                  is computed by Wingspan"
                     .to_string(),
             ),
+            (_, GreeksProbe::NoData) => not_ok(format!(
+                "not checked: Theta Data had no greeks for {contract} (outside market hours \
+                 the vendor may have none) — run the checks again during the session"
+            )),
+        }
+    }
+
+    /// One single-contract greeks request of the probe, graded.
+    async fn probe_greeks_endpoint(&self, endpoint: Endpoint, query: Query) -> GreeksProbe {
+        match self.exchange(endpoint, &query, PROBE_TIMEOUT).await {
+            Err(err) => GreeksProbe::Error(err),
+            Ok(ex) if ex.status == 471 => GreeksProbe::Refused,
+            Ok(ex) => match self.json_answer(endpoint, &ex) {
+                Ok(rows) if rows.is_empty() => GreeksProbe::NoData,
+                Ok(_) => GreeksProbe::Granted,
+                Err(err) => GreeksProbe::Error(err),
+            },
         }
     }
 }
 
-/// `MarketDataError` is not `Clone`; the probe re-reports a transport error.
-fn clone_error(err: &MarketDataError) -> MarketDataError {
-    match err {
-        MarketDataError::Timeout { provider, timeout } => MarketDataError::Timeout {
-            provider,
-            timeout: *timeout,
-        },
-        other => MarketDataError::Transport {
-            provider: THETADATA,
-            detail: match other {
-                MarketDataError::Transport { detail, .. } => detail.clone(),
-                other => other.to_string(),
-            },
-        },
-    }
+/// What one probe greeks request proved.
+enum GreeksProbe {
+    /// A 2xx with rows: the endpoint is in the subscription.
+    Granted,
+    /// 471: it is not.
+    Refused,
+    /// 472 or an empty answer: nothing either way.
+    NoData,
+    /// Any other answer, with its sentence (naming the endpoint asked).
+    Error(MarketDataError),
 }
 
 #[cfg(test)]
@@ -1350,20 +1414,54 @@ mod tests {
                 NaiveTime::from_hms_opt(10, n, 0).unwrap(),
             )
         };
-        let mut cache = HistoryCache::new(2);
+        let mut cache = HistoryCache::new(2, 1_000);
         assert!(cache.is_empty());
-        cache.put(key(0), Arc::new(vec![1u32]));
-        cache.put(key(1), Arc::new(vec![2u32]));
+        cache.put(key(0), Arc::new(vec![1u32]), 1);
+        cache.put(key(1), Arc::new(vec![2u32]), 1);
         // Touch 0, so 1 is the least recently used.
         assert_eq!(cache.get::<Vec<u32>>(&key(0)).as_deref(), Some(&vec![1]));
-        cache.put(key(2), Arc::new(vec![3u32]));
+        cache.put(key(2), Arc::new(vec![3u32]), 1);
         assert_eq!(cache.len(), 2);
         assert!(cache.get::<Vec<u32>>(&key(1)).is_none());
         assert!(cache.get::<Vec<u32>>(&key(2)).is_some());
         // The wrong type is a miss, not a panic.
         assert!(cache.get::<String>(&key(0)).is_none());
-        let mut none = HistoryCache::new(0);
-        none.put(key(0), Arc::new(1u8));
+        let mut none = HistoryCache::new(0, 1_000);
+        none.put(key(0), Arc::new(1u8), 1);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn the_history_cache_is_bounded_by_rows_too() {
+        let day = NaiveDate::from_ymd_opt(2026, 8, 28).unwrap();
+        let key = |n: u32| -> HistoryKey {
+            (
+                Endpoint::OptionAtTimeQuote,
+                "SPXW".into(),
+                Some(day),
+                day,
+                NaiveTime::from_hms_opt(10, n, 0).unwrap(),
+            )
+        };
+        // Room for 100 entries but only 3,000 rows: whole expiries of 1,500
+        // contracts each fit two at a time, however many entries are free.
+        let mut cache = HistoryCache::new(100, 3_000);
+        cache.put(key(0), Arc::new(0u8), 1_500);
+        cache.put(key(1), Arc::new(1u8), 1_500);
+        assert_eq!((cache.len(), cache.rows()), (2, 3_000));
+        cache.put(key(2), Arc::new(2u8), 1_500);
+        assert_eq!((cache.len(), cache.rows()), (2, 3_000));
+        assert!(cache.get::<u8>(&key(0)).is_none(), "the oldest went");
+        // Small entries pack in beside them until the rows run out.
+        cache.put(key(3), Arc::new(3u8), 10);
+        assert_eq!(cache.len(), 2, "one big entry made room for it");
+        assert_eq!(cache.rows(), 1_510);
+        // Replacing a key counts its rows once.
+        cache.put(key(3), Arc::new(4u8), 20);
+        assert_eq!(cache.rows(), 1_520);
+        // A value larger than the whole budget is not kept at all.
+        cache.put(key(9), Arc::new(9u8), 3_001);
+        assert!(cache.get::<u8>(&key(9)).is_none());
+        assert_eq!(cache.rows(), 1_520);
     }
 }
