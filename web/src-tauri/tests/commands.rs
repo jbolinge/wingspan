@@ -1546,6 +1546,29 @@ fn thetadata_status_reports_the_terminal_and_the_greeks_tier() {
     );
 }
 
+/// A `base_url` written without `/v3` (the config keeps the text as typed)
+/// still reads back in the canonical form, so the form shows what a Save
+/// would write.
+#[test]
+fn settings_read_shows_a_bare_base_url_in_its_canonical_form() {
+    let fake = theta::fake();
+    let config = theta::config(&fake.uri(), wingspan_marketdata::GreeksMode::Computed);
+    assert_eq!(config.thetadata.base_url, fake.uri(), "stored as typed");
+    let (_app, window, _slot) = boot(config, theta::options());
+    let body = invoke(&window, "settings_read", json("{}")).expect("the settings answer");
+
+    assert_eq!(
+        body["settings"]["thetadata"]["base_url"],
+        fake.base_url(),
+        "{body}"
+    );
+    assert_eq!(
+        body["thetadata_status"]["base_url"],
+        fake.base_url(),
+        "{body}"
+    );
+}
+
 /// In computed mode the greeks line is absent: nothing is asked of Theta
 /// Data's greeks, so there is nothing to say about them.
 #[test]

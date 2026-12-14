@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getMockGreeksMode, mockRequest, setMockGreeksMode } from '../api/mock'
+import { queryKeys } from '../api/queries'
 import type { OptionContract, Trade, TradesResponse } from '../api/types'
 import { useAppStore, type ModelLeg } from '../store/appStore'
 import { renderWithClient, resetAppStore } from '../test/utils'
@@ -23,11 +24,13 @@ const trades = () => mockRequest('/trades') as TradesResponse
 describe('greeks-source indicator: PortfolioCards', () => {
   it('renders nothing in the demo (everything computed)', async () => {
     const response = trades()
-    renderWithClient(
+    const { client } = renderWithClient(
       <PortfolioCards trades={response.trades} portfolioAll={response.portfolio_all} selected={[]} />,
     )
     await screen.findByText('All open trades')
-    await new Promise((r) => setTimeout(r, 0))
+    // The chip's other input is the snapshot's greeks_mode: assert only once
+    // it has arrived, so an absent chip is the answer, not a race.
+    await waitFor(() => expect(client.getQueryData(queryKeys.snapshot)).toBeDefined())
     expect(screen.queryByTestId('greeks-source')).not.toBeInTheDocument()
   })
 
@@ -99,9 +102,16 @@ describe('greeks-source indicator: ModelTicket', () => {
   const legs: ModelLeg[] = [{ contract, qty: -1 }]
 
   it('shows no chip in the demo', async () => {
-    renderWithClient(<ModelTicket legs={legs} marks={new Map()} include selectedIds={[]} />)
-    await screen.findByRole('table', { name: 'Greeks' }).catch(() => null)
-    await new Promise((r) => setTimeout(r, 20))
+    const { client } = renderWithClient(<ModelTicket legs={legs} marks={new Map()} include selectedIds={[]} />)
+    const table = await screen.findByRole('table', { name: 'Greeks' })
+    // Wait for the numbers themselves ('…' is a line still loading) and the
+    // snapshot's greeks_mode: the chip can only appear after both.
+    await waitFor(() => {
+      expect(within(table).queryAllByText('…')).toHaveLength(0)
+      expect(client.getQueryData(queryKeys.snapshot)).toBeDefined()
+    })
+    // Every line answered (a refused one would show '—' and no greeks_source).
+    expect(within(table).queryAllByText('—')).toHaveLength(0)
     expect(screen.queryByTestId('greeks-source')).not.toBeInTheDocument()
   })
 

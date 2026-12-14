@@ -329,10 +329,12 @@ impl SchwabConfigSection {
 
 /// `[tastytrade]` — the OAuth personal grant, by variable name.
 ///
-/// Off by default: tastytrade is not in the default `[market]` order, so an
-/// enabled-but-unconfigured rung would put a warning on an existing install's
-/// Diagnostics card for a provider its owner has never heard of. Naming it in
-/// `spot_sources`/`option_sources` is the deliberate act that turns it on.
+/// Off by default. Since 0.8.0 tastytrade is rung 3 of the default
+/// `[market]` ladders (after Theta Data and Schwab), so on a default install
+/// `enabled = true` is the one act that turns it on; while it is off the rung
+/// answers "disabled by [tastytrade] enabled = false", which Diagnostics
+/// grades as a note, not a warning. A hand-written `spot_sources` /
+/// `option_sources` must name it as well.
 ///
 /// There is no `token_path` twin of `[schwab]`'s here, and there never will
 /// be: a personal-grant refresh token does not rotate and does not expire, so

@@ -262,13 +262,22 @@ fn patch_from(config: &Config) -> SettingsPatch {
             delayed: Some(config.tastytrade.delayed),
             api_version: Some(config.tastytrade.api_version.clone()),
         }),
-        // The canonical `/v3` form: `Config::validate` normalised it on load,
-        // and `settings::apply` normalises it again on the way back in, so
-        // what the form shows is what a Save writes. It is validated *text*,
-        // not a path — the one provider setting that is free text from JS.
+        // The canonical `/v3` form. `Config::validate` only *checks* the URL
+        // on load (the config keeps the text as written, e.g. a bare
+        // `http://127.0.0.1:25503`), so it is normalised here; and
+        // `settings::apply` normalises it again on the way back in, so what
+        // the form shows is what a Save writes. It is validated *text*, not
+        // a path — the one provider setting that is free text from JS. (A
+        // loaded config always normalises; the raw text is the fallback only
+        // for a programmatic one that skipped validation.)
         thetadata: Some(settings::ThetaDataPatch {
             enabled: Some(config.thetadata.enabled),
-            base_url: Some(config.thetadata.base_url.clone()),
+            base_url: Some(
+                config
+                    .thetadata
+                    .normalized_base_url()
+                    .unwrap_or_else(|_| config.thetadata.base_url.clone()),
+            ),
             greeks: Some(config.thetadata.greeks),
         }),
         yfinance: Some(settings::YFinancePatch {

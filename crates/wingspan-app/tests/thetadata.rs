@@ -1026,7 +1026,8 @@ async fn a_configured_ladder_without_thetadata_is_kept_and_explained() {
     let mut config = config_for(&fake.base_url(), GreeksMode::Computed, demo::scratch_dir());
     config.market.spot_sources = vec!["schwab".into(), "yfinance".into(), "cache".into()];
     let expected = "[thetadata] is enabled, but [market] spot_sources in wingspan.toml does not \
-                    name it, so Theta Data is never asked. To use it first, set: spot_sources = \
+                    name it, so live prices never come from Theta Data (it is still the \
+                    time-travel source). To use it first, set: spot_sources = \
                     [\"thetadata\", \"schwab\", \"yfinance\", \"cache\"]";
     assert_eq!(
         providers::thetadata_ladder_note(&config).as_deref(),

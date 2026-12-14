@@ -650,7 +650,8 @@ pub fn thetadata_ladder_note(config: &Config) -> Option<String> {
         .join("; ");
     Some(format!(
         "[thetadata] is enabled, but [market] {which} in wingspan.toml {verb} not name it, so \
-         Theta Data is never asked. To use it first, set: {lines}"
+         live prices never come from Theta Data (it is still the time-travel source). To use \
+         it first, set: {lines}"
     ))
 }
 
@@ -1108,7 +1109,8 @@ mod tests {
             thetadata_ladder_note(&config).as_deref(),
             Some(
                 "[thetadata] is enabled, but [market] option_sources in wingspan.toml does \
-                 not name it, so Theta Data is never asked. To use it first, set: \
+                 not name it, so live prices never come from Theta Data (it is still the \
+                 time-travel source). To use it first, set: \
                  option_sources = [\"thetadata\", \"schwab\", \"cache\"]"
             )
         );
@@ -1118,8 +1120,8 @@ mod tests {
             thetadata_ladder_note(&config).as_deref(),
             Some(
                 "[thetadata] is enabled, but [market] spot_sources and option_sources in \
-                 wingspan.toml do not name it, so Theta Data is never asked. To use it first, \
-                 set: spot_sources = [\"thetadata\"]; option_sources = [\"thetadata\", \
+                 wingspan.toml do not name it, so live prices never come from Theta Data (it \
+                 is still the time-travel source). To use it first, set: spot_sources = [\"thetadata\"]; option_sources = [\"thetadata\", \
                  \"schwab\", \"cache\"]"
             )
         );
