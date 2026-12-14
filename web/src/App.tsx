@@ -188,6 +188,7 @@ export default function App() {
                       <PositionsTable
                         trades={openTrades}
                         weightedVegaReference={trades.data?.portfolio_all.weighted_vega_reference}
+                        greeksSource={trades.data?.portfolio_all.greeks_source}
                       />
                     </Card>
                     {positionsCollapsed ? null : (

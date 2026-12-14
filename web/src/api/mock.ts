@@ -28,10 +28,14 @@
  */
 
 import { bsmGreeks, bsmPrice, intrinsic, normCdf, ZERO_GREEKS } from '../lib/bsm'
+import { ALL_COMPUTED } from '../lib/greeksSource'
 import { addDays, daysBetween, formatExpiry, newYorkDateOf, yearFraction } from '../lib/dates'
 import { BUILTIN_FEES } from '../lib/accountFees'
 import { DROPPED_DATE_WARNING } from '../lib/lines'
 import type {
+  GreeksMode,
+  GreeksSource,
+  QuoteSource,
   TimeTravel,
   Account,
   AccountFees,
@@ -89,6 +93,37 @@ import type {
   WhatIfRequest,
   WhatIfResponse,
 } from './types'
+
+/* ------------------------------------------------------------------ *
+ * Greeks mode (0.8.0): a test seam
+ *
+ * Default `computed` is the demo and every screenshot: all additive fields
+ * are present and read "all computed". `setMockGreeksMode('thetadata')`
+ * imitates a Theta Data book: quotes come from `thetadata`, and delta, theta
+ * and vega are the provider's while gamma is computed (Options Standard).
+ * ------------------------------------------------------------------ */
+
+let mockGreeksMode: GreeksMode = 'computed'
+
+export function setMockGreeksMode(mode: GreeksMode): void {
+  mockGreeksMode = mode
+}
+
+export function getMockGreeksMode(): GreeksMode {
+  return mockGreeksMode
+}
+
+function quoteSourceName(): QuoteSource {
+  return mockGreeksMode === 'thetadata' ? 'thetadata' : 'yfinance'
+}
+
+/** What a leg or chain side reports when it has greeks to report. */
+function greeksSourceNow(): GreeksSource {
+  return mockGreeksMode === 'thetadata'
+    ? { delta: 'thetadata', gamma: 'computed', theta: 'thetadata', vega: 'thetadata' }
+    : { ...ALL_COMPUTED }
+}
+
 
 const MULT = 100
 const RATE = 0.042
@@ -530,7 +565,8 @@ function buildLeg(spec: LegSpec, trade: TradeSpec, today: IsoDate, asOf: string)
     greeks,
     dte: daysBetween(today, spec.expiry),
     quote_as_of: asOf,
-    quote_source: 'yfinance',
+    quote_source: quoteSourceName(),
+    greeks_source: greeksSourceNow(),
   }
 }
 
@@ -611,6 +647,7 @@ function buildTrade(spec: TradeSpec, today: IsoDate, asOf: string): Trade {
     staleness_partial: false,
     warnings: spec.warnings ?? [],
     legs,
+    greeks_source: legs.length > 0 ? greeksSourceNow() : { ...ALL_COMPUTED },
     // The mock book holds nothing past its expiry: every leg is live.
     expired_legs: [],
     quarantined: spec.quarantined ?? [],
@@ -655,6 +692,7 @@ function portfolioOf(trades: Trade[]): PortfolioStats {
     greeks: positionGreeks(allLegs),
     weighted_vega: weightedVega(allLegs),
     weighted_vega_reference: WV_REFERENCE,
+    greeks_source: allLegs.length > 0 ? greeksSourceNow() : { ...ALL_COMPUTED },
   }
 }
 
@@ -672,12 +710,13 @@ export function mockSnapshot(): MarketSnapshot {
     as_of: nowIso(),
     // The mock ladder is live-ish: nothing behind it is older than the refresh.
     data_as_of: nowIso(),
-    spot_source: 'yfinance',
-    option_source: 'yfinance',
-    degraded: [...DEGRADED],
+    spot_source: quoteSourceName(),
+    option_source: quoteSourceName(),
+    degraded: mockGreeksMode === 'thetadata' ? [] : [...DEGRADED],
     spot: { symbol: 'SPX', last: round2(spot), change: round2(spotChange), as_of: nowIso() },
     quote_count: TRADE_SPECS.reduce((a, s) => a + s.legs.length, 0),
     market_open: true,
+    greeks_mode: mockGreeksMode,
   }
 }
 
@@ -1699,16 +1738,17 @@ function chainQuote(
     volume: null,
     open_interest: null,
     quote_as_of: asOf,
+    greeks_source: priced && iv !== null ? greeksSourceNow() : null,
   }
 }
 
 function mockChainExpirations(): ChainExpirationsResponse {
   return {
     as_of: nowIso(),
-    source: 'yfinance',
+    source: quoteSourceName(),
     underlying: 'SPX',
     stale: false,
-    degraded: [DEGRADED[0] ?? ''],
+    degraded: mockGreeksMode === 'thetadata' ? [] : [DEGRADED[0] ?? ''],
     expirations: mockExpirations(),
   }
 }
@@ -1804,9 +1844,9 @@ function mockSpxOptionChain(req: OptionChainRequest): OptionChainResponse {
   const t = yearFraction(today, listing.expiry)
   return {
     as_of: asOf,
-    source: 'yfinance',
+    source: quoteSourceName(),
     stale: false,
-    degraded: [DEGRADED[0] ?? ''],
+    degraded: mockGreeksMode === 'thetadata' ? [] : [DEGRADED[0] ?? ''],
     underlying: 'SPX',
     spot: round2(spot),
     expiry: listing.expiry,
@@ -1820,6 +1860,7 @@ function mockSpxOptionChain(req: OptionChainRequest): OptionChainResponse {
       put: chainQuote(listing, strike, 'put', today, asOf),
     })),
     warnings: [],
+    greeks_source: greeksSourceNow(),
   }
 }
 

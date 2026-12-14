@@ -28,6 +28,9 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { errorSlug } from '../../api/client'
+import type { GreeksSource } from '../../api/types'
+import { hasProviderGreeks } from '../../lib/greeksSource'
+import { GreeksSourceBadge } from '../GreeksSourceBadge'
 import {
   CHAIN_KEYS,
   useActiveAccount,
@@ -117,7 +120,9 @@ function ChainAge({
   source,
   stale,
   degraded,
+  greeksSource,
 }: {
+  greeksSource?: GreeksSource
   asOf: string | null
   source: string | null
   stale: boolean
@@ -147,7 +152,11 @@ function ChainAge({
           ) : (
             <div>Every configured provider answered.</div>
           )}
-          <div className="text-muted">IVs and greeks are Wingspan&apos;s own, solved off these quotes.</div>
+          <div className="text-muted">
+            {hasProviderGreeks(greeksSource)
+              ? "IVs are Wingspan's own; greeks from Theta Data where marked."
+              : "IVs and greeks are Wingspan's own, solved off these quotes."}
+          </div>
         </div>
       }
     >
@@ -500,7 +509,14 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
           >
             ↻ refresh
           </button>
-          <ChainAge asOf={oldest} source={source} stale={stale} degraded={degraded} />
+          <ChainAge
+            asOf={oldest}
+            source={source}
+            stale={stale}
+            degraded={degraded}
+            greeksSource={loaded[0]?.greeks_source}
+          />
+          <GreeksSourceBadge source={loaded[0]?.greeks_source} mode={snapshot.data?.greeks_mode} />
           {fetching ? <Spinner label="" /> : null}
         </div>
 

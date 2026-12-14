@@ -1,7 +1,7 @@
 /** Selected-vs-All portfolio statistics. */
 
-import { usePortfolio } from '../api/queries'
-import type { PortfolioStats, Trade } from '../api/types'
+import { usePortfolio, useSnapshot } from '../api/queries'
+import type { GreeksMode, PortfolioStats, Trade } from '../api/types'
 import {
   aggregateTrades,
   selectedPlaceholderReference,
@@ -9,7 +9,9 @@ import {
   tradesById,
 } from '../lib/aggregate'
 import { fmtGreek, fmtPnl, pnlColorClass } from '../lib/format'
+import { describeGreeksSource } from '../lib/greeksSource'
 import { GREEK_UNITS } from './units'
+import { GreeksSourceBadge } from './GreeksSourceBadge'
 import { InfoTip, Tooltip } from './ui'
 
 function Stat({
@@ -34,8 +36,10 @@ function Stat({
   )
 }
 
-function StatsRow({ stats }: { stats: PortfolioStats }) {
+function StatsRow({ stats, mode }: { stats: PortfolioStats; mode: GreeksMode | undefined }) {
+  const showBadge = describeGreeksSource(stats.greeks_source, stats.greeks_source ? mode : undefined) !== null
   return (
+    <>
     <div className="grid grid-cols-4 gap-x-3 gap-y-2 px-2.5 py-2 sm:grid-cols-8">
       <Stat label="Trades" value={String(stats.count)} />
       <Stat
@@ -65,6 +69,12 @@ function StatsRow({ stats }: { stats: PortfolioStats }) {
         tip={`${GREEK_UNITS.weightedVega} Reference in use: ${stats.weighted_vega_reference}.`}
       />
     </div>
+    {showBadge ? (
+      <div className="px-2.5 pb-1.5">
+        <GreeksSourceBadge source={stats.greeks_source} mode={stats.greeks_source ? mode : undefined} />
+      </div>
+    ) : null}
+    </>
   )
 }
 
@@ -87,6 +97,7 @@ export function PortfolioCards({
       selectedTrades.length,
     ),
   )
+  const mode = useSnapshot().data?.greeks_mode
   const remote = usePortfolio(selected)
   const selectedStats = remote.data ?? localSelected
   const selectedNote = selectedReferenceNote(
@@ -114,7 +125,7 @@ export function PortfolioCards({
             Nothing selected — tick trades in the table to build the analysis set.
           </div>
         ) : (
-          <StatsRow stats={selectedStats} />
+          <StatsRow stats={selectedStats} mode={mode} />
         )}
       </section>
 
@@ -130,7 +141,7 @@ export function PortfolioCards({
             </span>
           </Tooltip>
         </header>
-        <StatsRow stats={allStats} />
+        <StatsRow stats={allStats} mode={mode} />
       </section>
     </div>
   )

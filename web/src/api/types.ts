@@ -14,6 +14,7 @@ export type Instant = string
 export type IsoDate = string
 
 export const SPOT_SOURCES = [
+  'thetadata',
   'schwab',
   'tastytrade',
   'yfinance',
@@ -22,6 +23,19 @@ export const SPOT_SOURCES = [
   'fixture',
 ] as const
 export type QuoteSource = (typeof SPOT_SOURCES)[number]
+
+/** `[thetadata] greeks` — which greeks the user asked for (additive, 0.8.0). */
+export type GreeksMode = 'computed' | 'thetadata'
+/** Where one displayed greek came from; `mixed` only on totals. Open set. */
+export type GreekOrigin = 'computed' | 'thetadata' | 'mixed' | (string & {})
+/** Per-greek origin of a displayed number. Absent on a server that predates
+ *  0.8.0, which means every greek is computed. */
+export interface GreeksSource {
+  delta: GreekOrigin
+  gamma: GreekOrigin
+  theta: GreekOrigin
+  vega: GreekOrigin
+}
 
 export interface SpotQuote {
   symbol: string
@@ -47,6 +61,9 @@ export interface MarketSnapshot {
    *  number in the snapshot is the provider's history as of `as_of`.
    *  Absent on a server that predates 0.7.0. */
   historical?: boolean
+  /** The `[thetadata] greeks` setting (additive since 0.8.0); absent on an
+   *  older server = `computed`. */
+  greeks_mode?: GreeksMode
 }
 
 /**
@@ -90,6 +107,8 @@ export interface Leg {
   dte: number
   quote_as_of: Instant | null
   quote_source: QuoteSource | null
+  /** Additive since 0.8.0: which of `greeks` are the provider's. */
+  greeks_source?: GreeksSource
 }
 
 export type WarningSeverity = 'info' | 'warn' | 'error'
@@ -147,6 +166,8 @@ export interface Trade {
    *  their close on a model account (Commit then records it). */
   expired_legs: ExpiredLeg[]
   quarantined: QuarantinedOrder[]
+  /** Additive since 0.8.0: origin of `greeks` (and `weighted_vega`'s vega). */
+  greeks_source?: GreeksSource
 }
 
 /** A held contract past its expiry that no Closed row records yet. */
@@ -170,6 +191,8 @@ export interface PortfolioStats {
    *  W.V column. Every `Trade.weighted_vega` in the same response is measured
    *  against `portfolio_all`'s. */
   weighted_vega_reference: string
+  /** Additive since 0.8.0: origin of `greeks` (and `weighted_vega`'s vega). */
+  greeks_source?: GreeksSource
 }
 
 export interface TradesResponse {
@@ -406,6 +429,9 @@ export interface SettingsPatch {
     api_version?: string
   }
   yfinance?: { enabled?: boolean }
+  /** Additive since 0.8.0. `base_url` is free text the server validates
+   *  (http/https, a host, no userinfo/query/fragment) and canonicalises. */
+  thetadata?: { enabled?: boolean; base_url?: string; greeks?: GreeksMode }
   market?: {
     spot_sources?: string[]
     option_sources?: string[]
@@ -424,6 +450,20 @@ export interface SettingsPatch {
 
 /** `settings_read` — the settings form's data source; read-only display paths
  *  live in `paths`, never in `settings` itself. */
+export type GreeksTier = 'all' | 'first_order' | 'unavailable'
+
+/** What the app knows of the Theta Terminal without any I/O (additive 0.8.0). */
+export interface ThetaDataStatus {
+  enabled: boolean
+  base_url: string
+  /** `null` until the first answer or refusal. */
+  reachable: boolean | null
+  greeks_tier: GreeksTier | null
+  detail: string
+  /** `null` in computed mode. */
+  greeks_detail: string | null
+}
+
 export interface SettingsRead {
   /** Path `wingspan.toml` was read from, or `null` when none exists yet. */
   file: string | null
@@ -447,6 +487,8 @@ export interface SettingsRead {
     authorized: boolean
     detail: string
   } | null
+  /** `null` when Theta Data is disabled or has no client (additive 0.8.0). */
+  thetadata_status?: ThetaDataStatus | null
   /** What `wingspan.toml` alone would use, without ever naming the sheet id. */
   source_status: SourceStatus | null
 }
@@ -891,6 +933,9 @@ export interface ChainQuote {
   open_interest: number | null
   /** When the provider quoted this contract — always present. */
   quote_as_of: Instant
+  /** Additive since 0.8.0: which of `greeks` are the provider's; `null` iff
+   *  `greeks` is. */
+  greeks_source?: GreeksSource | null
 }
 
 export interface ChainRow {
@@ -917,6 +962,8 @@ export interface OptionChainResponse {
   rows: ChainRow[]
   /** Model-side only (`iv_solve_failed`, `iv_clamped`), keyed to a contract. */
   warnings: Warning[]
+  /** Additive since 0.8.0: origin of the greeks across the whole chain. */
+  greeks_source?: GreeksSource
 }
 
 /**

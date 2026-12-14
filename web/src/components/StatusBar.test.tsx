@@ -97,3 +97,34 @@ describe('StatusBar', () => {
     expect(tip).toHaveTextContent(/2026/)
   })
 })
+
+describe('StatusBar with Theta Data', () => {
+  it('names Theta Data on the live pill and in the tooltip', async () => {
+    const user = userEvent.setup()
+    const { client } = renderWithClient(<StatusBar streamStatus="mock" />)
+    await screen.findByText('DELAYED · yfinance')
+    const live: MarketSnapshot = {
+      ...mockSnapshot(),
+      spot_source: 'thetadata',
+      option_source: 'thetadata',
+      degraded: [],
+    }
+    act(() => client.setQueryData(queryKeys.snapshot, live))
+    await user.hover(await screen.findByText('LIVE · Theta Data'))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('spot: Theta Data · options: Theta Data')
+  })
+
+  it('reads HISTORY · Theta Data while time travelling', async () => {
+    const { client } = renderWithClient(<StatusBar streamStatus="mock" />)
+    await screen.findByText('DELAYED · yfinance')
+    const past: MarketSnapshot = {
+      ...mockSnapshot(),
+      spot_source: 'thetadata',
+      option_source: 'thetadata',
+      degraded: [],
+      historical: true,
+    }
+    act(() => client.setQueryData(queryKeys.snapshot, past))
+    expect(await screen.findByText('HISTORY · Theta Data')).toBeInTheDocument()
+  })
+})

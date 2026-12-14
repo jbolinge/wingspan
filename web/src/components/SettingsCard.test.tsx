@@ -37,6 +37,7 @@ const FAKE_SETTINGS: SettingsRead = {
       api_version: '20250904',
     },
     yfinance: { enabled: true },
+    thetadata: { enabled: true, base_url: 'http://127.0.0.1:25503/v3', greeks: 'computed' },
     market: { refresh_secs_open: 15, refresh_secs_closed: 300, pause_when_hidden: false },
     pricing: {
       risk_free_rate: 0.045,
@@ -60,6 +61,14 @@ const FAKE_SETTINGS: SettingsRead = {
     delayed: false,
     authorized: false,
     detail: 'no access token yet — one is fetched on the first quote',
+  },
+  thetadata_status: {
+    enabled: true,
+    base_url: 'http://127.0.0.1:25503/v3',
+    reachable: null,
+    greeks_tier: null,
+    detail: 'not asked yet — the next refresh asks it',
+    greeks_detail: null,
   },
   source_status: { kind: 'sheet', configured: true, host: 'docs.google.com', tab: 'Legs' },
 }
@@ -346,5 +355,158 @@ describe('SettingsCard', () => {
 
     expect(await screen.findByText('python3 not found on PATH')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+  })
+})
+
+describe('SettingsCard Theta Data block', () => {
+  const updates = () =>
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'settings_update')
+
+  it('sits above Schwab, first in Market data', async () => {
+    renderWithClient(<SettingsCard />)
+    const theta = await screen.findByText('Theta Data')
+    const schwab = screen.getByText('Schwab')
+    expect(theta.compareDocumentPosition(schwab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    await waitFor(() => expect(screen.getByLabelText('Theta Data enabled')).toBeChecked())
+    await waitFor(() =>
+      expect(screen.getByLabelText('Theta Terminal URL')).toHaveValue('http://127.0.0.1:25503/v3'),
+    )
+    expect(screen.getByLabelText('Theta Terminal URL')).toHaveAttribute(
+      'placeholder',
+      'http://127.0.0.1:25503/v3',
+    )
+    expect(screen.getByRole('radio', { name: 'Computed by Wingspan' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: 'From Theta Data' })).not.toBeChecked()
+    expect(screen.getByRole('group', { name: 'Greeks' })).toBeInTheDocument()
+  })
+
+  it('explains what the greeks option covers in one line', async () => {
+    renderWithClient(<SettingsCard />)
+    expect(
+      await screen.findByText(/gamma with Options Pro.*Gamma on Options Standard, the risk graph/s),
+    ).toBeInTheDocument()
+  })
+
+  it('a changed greeks choice sends only thetadata.greeks', async () => {
+    renderWithClient(<SettingsCard />)
+    const radio = await screen.findByRole('radio', { name: 'From Theta Data' })
+    await waitFor(() => expect(screen.getByLabelText('Theta Data enabled')).toBeChecked())
+    await userEvent.setup().click(radio)
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('settings_update', {
+        request: { thetadata: { greeks: 'thetadata' } },
+      }),
+    )
+  })
+
+  it('toggling enabled and editing the URL send exactly those two keys, trimmed', async () => {
+    renderWithClient(<SettingsCard />)
+    const url = await screen.findByLabelText('Theta Terminal URL')
+    await waitFor(() => expect(url).toHaveValue('http://127.0.0.1:25503/v3'))
+    await userEvent.setup().click(screen.getByLabelText('Theta Data enabled'))
+    fireEvent.change(url, { target: { value: ' http://localhost:25503 ' } })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('settings_update', {
+        request: { thetadata: { enabled: false, base_url: 'http://localhost:25503' } },
+      }),
+    )
+  })
+
+  it('an untouched block sends nothing from thetadata', async () => {
+    renderWithClient(<SettingsCard />)
+    const rate = await screen.findByLabelText('Risk-free rate')
+    await waitFor(() => expect(rate).toHaveValue(0.045))
+    fireEvent.change(rate, { target: { value: '0.05' } })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(updates()).toHaveLength(1))
+    expect(updates()[0]![1]).toEqual({ request: { pricing: { risk_free_rate: 0.05 } } })
+  })
+
+  it('refuses a malformed URL on the spot and keeps Save from sending it', async () => {
+    renderWithClient(<SettingsCard />)
+    const url = await screen.findByLabelText('Theta Terminal URL')
+    await waitFor(() => expect(url).toHaveValue('http://127.0.0.1:25503/v3'))
+    fireEvent.change(url, { target: { value: 'http://127.0.0.1:25503/v3/terminal/shutdown' } })
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no path other than \/v3/)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    fireEvent.change(url, { target: { value: 'http://127.0.0.1:25503' } })
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+  })
+
+  it('shows the server sentence verbatim when it refuses the URL', async () => {
+    mockSettings({
+      settings_update: {
+        status: 422,
+        title: 'Unprocessable Entity',
+        detail: '[thetadata] base_url = "x" is not usable: it has no host',
+      },
+    })
+    renderWithClient(<SettingsCard />)
+    const url = await screen.findByLabelText('Theta Terminal URL')
+    await waitFor(() => expect(url).toHaveValue('http://127.0.0.1:25503/v3'))
+    fireEvent.change(url, { target: { value: 'http://x' } })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '[thetadata] base_url = "x" is not usable: it has no host',
+    )
+  })
+
+  it('shows the status line, muted while nothing is wrong', async () => {
+    renderWithClient(<SettingsCard />)
+    const status = await screen.findByTestId('thetadata-status')
+    expect(status).toHaveTextContent('not asked yet — the next refresh asks it')
+    expect(status).not.toHaveClass('text-warn')
+  })
+
+  it('warns when the terminal is unreachable and shows the greeks line', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === 'settings_read')
+        return {
+          ...FAKE_SETTINGS,
+          thetadata_status: {
+            enabled: true,
+            base_url: 'http://127.0.0.1:25503/v3',
+            reachable: false,
+            greeks_tier: 'first_order',
+            detail: 'Theta Terminal is not running at http://127.0.0.1:25503/v3',
+            greeks_detail:
+              'delta, theta and vega from Theta Data; gamma computed by Wingspan (Options Standard)',
+          },
+        }
+      return null
+    })
+    renderWithClient(<SettingsCard />)
+    const status = await screen.findByTestId('thetadata-status')
+    expect(status).toHaveTextContent('Theta Terminal is not running at http://127.0.0.1:25503/v3')
+    expect(status).toHaveClass('text-warn')
+    expect(screen.getByText(/gamma computed by Wingspan \(Options Standard\)/)).toBeInTheDocument()
+  })
+
+  it('shows no status line when Theta Data has no client', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === 'settings_read' ? { ...FAKE_SETTINGS, thetadata_status: null } : null,
+    )
+    renderWithClient(<SettingsCard />)
+    await screen.findByLabelText('Theta Data enabled')
+    expect(screen.queryByTestId('thetadata-status')).not.toBeInTheDocument()
+  })
+
+  it('tolerates an old server that sends no thetadata block', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === 'settings_read') {
+        const { thetadata: _drop, ...settings } = FAKE_SETTINGS.settings
+        void _drop
+        const { thetadata_status: _s, ...rest } = FAKE_SETTINGS
+        void _s
+        return { ...rest, settings }
+      }
+      return null
+    })
+    renderWithClient(<SettingsCard />)
+    expect(await screen.findByLabelText('Theta Data enabled')).not.toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Computed by Wingspan' })).toBeChecked()
   })
 })

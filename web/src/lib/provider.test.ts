@@ -118,6 +118,36 @@ describe('providerPill', () => {
     expect(providerPill(snapshot('tastytrade', 'cache'), NOW).state).toBe('STALE')
   })
 
+  it('reports Theta Data as LIVE under its own name', () => {
+    const pill = providerPill(snapshot('thetadata', 'thetadata'), NOW)
+    expect(pill.state).toBe('LIVE')
+    expect(pill.label).toBe('LIVE · Theta Data')
+    expect(pill.tone).toBe('pos')
+  })
+
+  it('downgrades Theta Data to DELAYED on a degraded reason', () => {
+    const pill = providerPill(
+      snapshot('thetadata', 'thetadata', ['thetadata is unreachable: Theta Terminal is not running']),
+      NOW,
+    )
+    expect(pill.state).toBe('DELAYED')
+    expect(pill.label).toBe('DELAYED · Theta Data')
+  })
+
+  it('ranks Theta Data level with the other live feeds, below the fallbacks', () => {
+    expect(providerPill(snapshot('thetadata', 'schwab'), NOW).source).toBe('Schwab')
+    expect(providerPill(snapshot('schwab', 'thetadata'), NOW).source).toBe('Theta Data')
+    expect(providerPill(snapshot('thetadata', 'yfinance'), NOW).state).toBe('DELAYED')
+    expect(providerPill(snapshot('thetadata', 'cache'), NOW).state).toBe('STALE')
+  })
+
+  it('reads HISTORY · Theta Data while time travelling', () => {
+    const snap = { ...snapshot('thetadata', 'thetadata'), historical: true }
+    const pill = providerPill(snap, NOW)
+    expect(pill.state).toBe('HISTORY')
+    expect(pill.label).toBe('HISTORY · Theta Data')
+  })
+
   it('says CONNECTING before the first snapshot arrives', () => {
     const pill = providerPill(undefined, NOW)
     expect(pill.state).toBe('UNKNOWN')
@@ -147,7 +177,8 @@ describe('snapshotAgeSeconds', () => {
 
 describe('sourceLabel', () => {
   it('names every source in the contract', () => {
-    expect(SPOT_SOURCES).toHaveLength(6)
+    expect(SPOT_SOURCES).toHaveLength(7)
+    expect(sourceLabel('thetadata')).toBe('Theta Data')
     expect(sourceLabel('schwab')).toBe('Schwab')
     expect(sourceLabel('tastytrade')).toBe('tastytrade')
     expect(sourceLabel('yfinance')).toBe('yfinance')

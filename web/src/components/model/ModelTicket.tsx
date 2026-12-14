@@ -14,8 +14,10 @@
 import { useMemo, useState } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { errorDetail } from '../../api/client'
-import { useActiveAccount, useModelSyncStatus, usePortfolio, useValuationDate } from '../../api/queries'
+import { useActiveAccount, useModelSyncStatus, usePortfolio, useSnapshot, useValuationDate } from '../../api/queries'
 import type { PortfolioStats } from '../../api/types'
+import { mergeGreeksSources } from '../../lib/greeksSource'
+import { GreeksSourceBadge } from '../GreeksSourceBadge'
 import { fmtNumber, fmtQuote } from '../../lib/format'
 import {
   contractKey,
@@ -196,6 +198,7 @@ export function ModelTicket({
   const showTotal = selectedIds.length > 0 && drawn.length > 0
   const total = usePortfolio(showTotal ? selectedIds : [], showTotal ? drawn : [])
   const net = modelNetCost(legs, marks)
+  const greeksMode = useSnapshot().data?.greeks_mode
   // Legs no read command may carry: an expired close (Close on a model
   // account) and anything else past the server's date. Shown, marked, and —
   // on a model account — committed at their settlement; never priced here.
@@ -371,6 +374,14 @@ export function ModelTicket({
                 {fmtNetCost(net)}
               </span>
             </div>
+          ) : null}
+          {/* One chip for the table: only once a row has answered, so it
+              never claims "computed" while the numbers are still loading. */}
+          {lines.some((line) => line.query.data?.greeks_source) ? (
+            <GreeksSourceBadge
+              source={mergeGreeksSources(lines.map((line) => line.query.data?.greeks_source))}
+              mode={greeksMode}
+            />
           ) : null}
           {lines.length > 0 ? <GreeksTable lines={lines} rail={rail} /> : null}
           {legs.length > 0 && !include ? (
