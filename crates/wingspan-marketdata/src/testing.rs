@@ -5,7 +5,11 @@
 //! `tests/offline_chain.rs` reaches them through the feature. A provider that
 //! always fails with a chosen reason, one that answers only part of a
 //! request, and a snapshot with plausible numbers in it. Nothing here talks
-//! to a network or a clock.
+//! to a network or a clock — except [`thetadata`], the fake Theta Terminal,
+//! a local `wiremock` server (which is why `wiremock` is an optional
+//! dependency of the `testing` feature).
+
+pub mod thetadata;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

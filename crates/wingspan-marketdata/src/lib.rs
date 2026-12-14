@@ -10,16 +10,17 @@
 //! # Shape
 //!
 //! Two capability traits ([`SpotSource`], [`OptionQuoteSource`]) so partial
-//! providers compose, six implementations, and one chain that orders them:
+//! providers compose, seven implementations, and one chain that orders them:
 //!
-//! | provider | spot | options | what it is |
-//! |---|---|---|---|
-//! | [`Schwab`] | ✓ | ✓ | the real thing: OSI quotes, OAuth refresh, backoff |
-//! | [`Tastytrade`] | ✓ | ✓ | REST OCC quotes over an OAuth personal grant; no IV/greeks |
-//! | [`YFinance`] | ✓ | ✓ | a Python sidecar over Yahoo, ~15 min delayed |
-//! | [`CachedSnapshot`] | ✓ | ✓ | the last good snapshot, served with its age; its vols repriced sticky-strike |
-//! | [`StatementIv`] | — | ✓ | vols from the last statement, repriced sticky-strike (held contracts only) |
-//! | [`FixtureSource`] | ✓ | ✓ | a deterministic synthetic surface for tests and `--demo` |
+//! | provider | spot | options | history | what it is |
+//! |---|---|---|---|---|
+//! | [`ThetaData`] | ✓ | ✓ | ✓ | the user's own Theta Terminal on this machine: whole-expiry snapshots, optional greeks, the past |
+//! | [`Schwab`] | ✓ | ✓ | — | the real thing: OSI quotes, OAuth refresh, backoff |
+//! | [`Tastytrade`] | ✓ | ✓ | — | REST OCC quotes over an OAuth personal grant; no IV/greeks |
+//! | [`YFinance`] | ✓ | ✓ | — | a Python sidecar over Yahoo, ~15 min delayed |
+//! | [`CachedSnapshot`] | ✓ | ✓ | — | the last good snapshot, served with its age; its vols repriced sticky-strike |
+//! | [`StatementIv`] | — | ✓ | — | vols from the last statement, repriced sticky-strike (held contracts only) |
+//! | [`FixtureSource`] | ✓ | ✓ | ✓ | a deterministic synthetic surface for tests and `--demo` |
 //!
 //! [`ProviderRegistry`] names them, [`FallbackChain`] orders them per
 //! capability, and [`MarketService`] turns that into a running snapshot: an
@@ -32,15 +33,16 @@
 //! ([`OptionQuoteSource::expirations`]) and quoting one expiry of it
 //! ([`OptionQuoteSource::chain`]). Both default to
 //! [`MarketDataError::Unsupported`], which the ladder skips with a sentence
-//! rather than counting as a failure — of the six providers only the fixture
-//! and the three live ones can list a chain. [`MarketService`] serves both
+//! rather than counting as a failure — of the seven providers only the
+//! fixture and the four live ones can list a chain. [`MarketService`] serves both
 //! on demand from an in-memory cache ([`ChainListing`], [`ChainQuotes`]).
 //!
 //! # The past
 //!
 //! Time travel adds a third capability, [`HistorySource`]: what the market
-//! *was* at an instant. No live provider has one (none of them keeps option
-//! history); the fixture does, synthetically, for the demo. A history source
+//! *was* at an instant. Of the live providers only [`ThetaData`] has one
+//! (Schwab, tastytrade and Yahoo keep no option history); the fixture does,
+//! synthetically, for the demo. A history source
 //! with its instant fixed ([`HistoryAt`]) is an ordinary spot and option
 //! source, so [`ProviderRegistry::history_chain_at`] builds a plain
 //! [`FallbackChain`] over the past, [`MarketService::preview`] resolves a
@@ -83,6 +85,7 @@ pub mod statement_iv;
 pub mod tastytrade;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod thetadata;
 pub mod yfinance;
 
 pub use cache::CachedSnapshot;
@@ -99,6 +102,10 @@ pub use service::{
 pub use source::{ChainExpiry, ExpiryKind, OptionQuoteSource, SpotSource};
 pub use statement_iv::StatementIv;
 pub use tastytrade::{Tastytrade, TastytradeConfig, TastytradeCredentials, TastytradeStatus};
+pub use thetadata::{
+    normalize_base_url, Endpoint, GreeksMode, GreeksTier, MddsStatus, SubscriptionCheck, ThetaData,
+    ThetaDataConfig, ThetaDataProbe, ThetaDataStatus,
+};
 pub use yfinance::{YFinance, YFinanceConfig};
 
 // Re-exported so callers need not also depend on core just to name a snapshot.
@@ -111,6 +118,7 @@ pub use wingspan_core::market::{Health, MarketSnapshot, UnderlyingQuote};
 /// should be one trait impl plus one config entry, with no central enum to
 /// edit (see `docs/ARCHITECTURE.md`).
 pub mod provider {
+    pub const THETADATA: &str = "thetadata";
     pub const SCHWAB: &str = "schwab";
     pub const TASTYTRADE: &str = "tastytrade";
     pub const YFINANCE: &str = "yfinance";
@@ -124,11 +132,13 @@ pub mod provider {
     ///
     /// This is the **wire** roster, not a configuration one: it is the set of
     /// values `spot_source`/`option_source` can carry, and `SPOT_SOURCES` in
-    /// `web/src/api/types.ts` is its counterpart (same six names, and a test
+    /// `web/src/api/types.ts` is its counterpart (same seven names, and a test
     /// there pins the count). What the settings card may *write* is the
     /// narrower [`SPOT`]/[`OPTION`], which is also what its "that is not a
     /// provider" sentence lists.
-    pub const ALL: [&str; 6] = [SCHWAB, TASTYTRADE, YFINANCE, CACHE, STATEMENT, FIXTURE];
+    pub const ALL: [&str; 7] = [
+        THETADATA, SCHWAB, TASTYTRADE, YFINANCE, CACHE, STATEMENT, FIXTURE,
+    ];
 
     /// The names legal in `[market] spot_sources`.
     ///
@@ -143,11 +153,11 @@ pub mod provider {
     /// never reads `[market]`, so no configuration can make the name resolve.
     /// It stays in [`ALL`] because the demo chain still reports it as the
     /// source a snapshot came from.
-    pub const SPOT: [&str; 4] = [SCHWAB, TASTYTRADE, YFINANCE, CACHE];
+    pub const SPOT: [&str; 5] = [THETADATA, SCHWAB, TASTYTRADE, YFINANCE, CACHE];
 
     /// The names legal in `[market] option_sources` — the spot roster plus
     /// the option-only statement marks.
-    pub const OPTION: [&str; 5] = [SCHWAB, TASTYTRADE, YFINANCE, CACHE, STATEMENT];
+    pub const OPTION: [&str; 6] = [THETADATA, SCHWAB, TASTYTRADE, YFINANCE, CACHE, STATEMENT];
 
     /// Whether `name` is a provider this build can register.
     #[must_use]
@@ -167,19 +177,27 @@ pub mod provider {
         OPTION.contains(&name)
     }
 
-    /// The default `[market] spot_sources`.
+    /// The default `[market] spot_sources`: the user's hierarchy (Theta Data,
+    /// then Schwab, then tastytrade, then Yahoo), then the last good
+    /// snapshot.
+    ///
+    /// tastytrade is a rung by default (the user's decision of 2026-12-14)
+    /// while `[tastytrade] enabled` stays `false` by default: as the third
+    /// live rung it only speaks when the two above it have failed, and until
+    /// it is enabled it is an `UnavailableSource` that says so.
     #[must_use]
     pub fn default_spot_order() -> Vec<String> {
-        [SCHWAB, YFINANCE, CACHE]
+        [THETADATA, SCHWAB, TASTYTRADE, YFINANCE, CACHE]
             .iter()
             .map(ToString::to_string)
             .collect()
     }
 
-    /// The default `[market] option_sources`.
+    /// The default `[market] option_sources`: the spot ladder plus the
+    /// option-only statement marks at the bottom.
     #[must_use]
     pub fn default_option_order() -> Vec<String> {
-        [SCHWAB, YFINANCE, CACHE, STATEMENT]
+        [THETADATA, SCHWAB, TASTYTRADE, YFINANCE, CACHE, STATEMENT]
             .iter()
             .map(ToString::to_string)
             .collect()
@@ -194,11 +212,18 @@ mod tests {
     fn the_default_orders_match_the_documented_config() {
         assert_eq!(
             provider::default_spot_order(),
-            vec!["schwab", "yfinance", "cache"]
+            vec!["thetadata", "schwab", "tastytrade", "yfinance", "cache"]
         );
         assert_eq!(
             provider::default_option_order(),
-            vec!["schwab", "yfinance", "cache", "statement"]
+            vec![
+                "thetadata",
+                "schwab",
+                "tastytrade",
+                "yfinance",
+                "cache",
+                "statement"
+            ]
         );
     }
 
@@ -208,7 +233,15 @@ mod tests {
         // can carry — so a provider missing from it is one the SPA has no
         // label for and the pill renders as `unknown`.
         assert!(provider::ALL.contains(&provider::TASTYTRADE));
+        assert!(provider::ALL.contains(&provider::THETADATA));
+        assert_eq!(
+            provider::ALL.len(),
+            7,
+            "web/src/api/types.ts pins the count"
+        );
         assert!(provider::is_known("tastytrade"));
+        assert!(provider::is_known("thetadata"));
+        assert!(!provider::is_known("theta"));
         assert!(!provider::is_known("tastyworks"));
         for name in provider::default_spot_order() {
             assert!(provider::is_known(&name), "{name}");
@@ -240,15 +273,35 @@ mod tests {
         }
         assert!(provider::is_known_spot("tastytrade"));
         assert!(!provider::is_known_spot("tastyworks"));
+        // Theta Data serves both capabilities, so both rosters name it.
+        assert!(provider::is_known_spot(provider::THETADATA));
+        assert!(provider::is_known_option(provider::THETADATA));
     }
 
     #[test]
-    fn tastytrade_is_not_a_default_rung() {
-        // Deliberate: adding it to the default chain would put a warning on
-        // every existing install's Diagnostics card for a provider its owner
-        // has never heard of. Naming it first in `[market] spot_sources` is
-        // one line of config. Do not "fix" this in passing.
-        assert!(!provider::default_spot_order().contains(&provider::TASTYTRADE.to_string()));
-        assert!(!provider::default_option_order().contains(&provider::TASTYTRADE.to_string()));
+    fn the_default_ladders_are_thetadata_schwab_tastytrade_yfinance() {
+        // The user's hierarchy, decided on 2026-12-14: Theta Data → Schwab →
+        // tastytrade → Yahoo Finance, then the offline rungs. This supersedes
+        // the earlier rule that kept tastytrade out of the default chain:
+        // it is a rung now, while `[tastytrade] enabled` stays false by
+        // default (Diagnostics grades its "disabled by [" row a note, not a
+        // warning, so this costs no install a warning).
+        let live = |order: Vec<String>| -> Vec<String> {
+            order
+                .into_iter()
+                .filter(|n| n != provider::CACHE && n != provider::STATEMENT)
+                .collect()
+        };
+        let hierarchy = [
+            provider::THETADATA,
+            provider::SCHWAB,
+            provider::TASTYTRADE,
+            provider::YFINANCE,
+        ];
+        assert_eq!(live(provider::default_spot_order()), hierarchy);
+        assert_eq!(live(provider::default_option_order()), hierarchy);
+        // Theta Data leads both ladders.
+        assert_eq!(provider::default_spot_order()[0], provider::THETADATA);
+        assert_eq!(provider::default_option_order()[0], provider::THETADATA);
     }
 }

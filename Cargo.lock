@@ -6315,6 +6315,7 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "chrono-tz",
+ "futures",
  "reqwest 0.12.28",
  "rust_decimal",
  "rust_decimal_macros",

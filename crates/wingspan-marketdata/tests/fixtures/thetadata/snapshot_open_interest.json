@@ -1,0 +1,10 @@
+{
+  "response": [
+    {
+      "contract": {"symbol":"AAPL","strike":275.000,"expiration":"2026-01-16","right":"CALL"},
+      "data": [
+        {"open_interest":8066,"timestamp":"2025-08-20T06:30:13"}
+      ]
+    }
+  ]
+}

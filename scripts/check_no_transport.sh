@@ -11,8 +11,11 @@
 # therefore not something the shipped binaries can satisfy.
 #
 # So: `axum` and `rust-embed` - the router and the embedded SPA - must not
-# appear at all, and `tower-http`/`ipnet` must be reachable by their client
-# route and by nothing else. That second half is stronger than absence would
+# appear at all, and neither may `wiremock` - the test server behind the fake
+# Theta Terminal, which `wingspan-marketdata` takes only under its `testing`
+# feature (a shipped binary that enabled it would carry an HTTP server).
+# And `tower-http`/`ipnet` must be reachable by their client route and by
+# nothing else. That second half is stronger than absence would
 # have been: a server stack sneaking back in would add a second dependent and
 # fail here.
 set -euo pipefail
@@ -23,10 +26,10 @@ crate="${1:?usage: check_no_transport.sh <crate>}"
 # the tree glyphs are not something a parser should have to know about.
 tree() { cargo tree --color never --prefix none -p "$crate" -e normal "$@"; }
 
-# 1. The server halves must be absent outright.
-if tree | grep -qE '^(axum|rust-embed) '; then
-  echo "check_no_transport: $crate links a web-server stack:" >&2
-  tree | grep -E '^(axum|rust-embed) ' >&2
+# 1. The server halves - and the test server - must be absent outright.
+if tree | grep -qE '^(axum|rust-embed|wiremock) '; then
+  echo "check_no_transport: $crate links a web-server stack or a test server (wiremock):" >&2
+  tree | grep -E '^(axum|rust-embed|wiremock) ' >&2
   exit 1
 fi
 
@@ -48,5 +51,5 @@ check_only_dependent() {
 check_only_dependent tower-http reqwest
 check_only_dependent ipnet hyper-util
 
-echo "check_no_transport: $crate links no web-server stack (no axum, no rust-embed;" \
+echo "check_no_transport: $crate links no web-server stack (no axum, no rust-embed, no wiremock;" \
      "tower-http only via reqwest, ipnet only via hyper-util)"
