@@ -28,6 +28,7 @@
 
 pub mod bsm;
 pub mod chain;
+pub mod displayed;
 pub mod forward;
 pub mod greeks;
 pub mod iv;
@@ -41,7 +42,8 @@ pub mod weighted_vega;
 
 use serde::{Deserialize, Serialize};
 
-pub use chain::{chain_analytics, ContractAnalytics};
+pub use chain::{chain_analytics, chain_analytics_with, ContractAnalytics};
+pub use displayed::{GreekFlags, GreekOrigin, GreekOrigins, ProviderGreeks};
 pub use forward::ForwardCurve;
 pub use greeks::{GreekBumps, Greeks};
 pub use market::Market;

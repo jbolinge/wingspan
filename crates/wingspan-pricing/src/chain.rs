@@ -21,8 +21,9 @@ use serde::{Deserialize, Serialize};
 use wingspan_core::contract::OptionContract;
 use wingspan_core::market::OptionQuote;
 
+use crate::displayed::{displayed_contract_greeks, GreekFlags, ProviderGreeks};
 use crate::forward::ForwardCurve;
-use crate::greeks::{self, Greeks};
+use crate::greeks::Greeks;
 use crate::surface::{IvSource, VolSurface};
 use crate::valuation::Valuation;
 use crate::{PricingParams, PricingWarning, ACT_365};
@@ -44,6 +45,9 @@ pub struct ContractAnalytics {
     pub greeks: Option<Greeks>,
     /// The forward the IV was solved against.
     pub forward: f64,
+    /// Which greeks are the provider's; NONE whenever `greeks` is `None`.
+    #[serde(default)]
+    pub greeks_source: GreekFlags,
 }
 
 /// Solve a surface from `quotes` alone (against the book's calibrated
@@ -62,6 +66,20 @@ pub fn chain_analytics(
     params: &PricingParams,
     quotes: &[OptionQuote],
 ) -> (Vec<ContractAnalytics>, Vec<PricingWarning>) {
+    chain_analytics_with(as_of, spot, forwards, params, quotes, None)
+}
+
+/// [`chain_analytics`] with an opt-in provider-greeks override, applied only
+/// to rows whose IV Wingspan solved (a row without `greeks` stays blank).
+#[must_use]
+pub fn chain_analytics_with(
+    as_of: DateTime<Utc>,
+    spot: f64,
+    forwards: &ForwardCurve,
+    params: &PricingParams,
+    quotes: &[OptionQuote],
+    provider: Option<&ProviderGreeks>,
+) -> (Vec<ContractAnalytics>, Vec<PricingWarning>) {
     let (surface, mut warnings) = VolSurface::solve_quotes(as_of, spot, quotes, forwards, &ACT_365);
     // A chain's far wings are routinely one-sided; a `mark_from_last` per row
     // would bury the solver failures the chain's warnings exist to show.
@@ -74,19 +92,22 @@ pub fn chain_analytics(
             let t = valuation.t_at(contract, as_of);
             let forward = forwards.forward(contract.expiry, spot, t);
             match surface.get(contract) {
-                Some(point) => ContractAnalytics {
-                    contract: contract.clone(),
-                    iv: Some(point.iv),
-                    iv_source: Some(point.source),
-                    mark: Some(point.mark),
-                    // Exact on this surface, so `contract_greeks` reprices at
+                Some(point) => {
+                    // Exact on this surface, so the computed greeks reprice at
                     // the contract's own vol — the number the positions table
                     // would show for the same contract held in the book.
-                    greeks: Some(greeks::contract_greeks(
-                        &valuation, contract, spot, as_of, 0.0,
-                    )),
-                    forward,
-                },
+                    let (greeks, greeks_source) =
+                        displayed_contract_greeks(&valuation, contract, provider);
+                    ContractAnalytics {
+                        contract: contract.clone(),
+                        iv: Some(point.iv),
+                        iv_source: Some(point.source),
+                        mark: Some(point.mark),
+                        greeks: Some(greeks),
+                        forward,
+                        greeks_source,
+                    }
+                }
                 None => ContractAnalytics {
                     contract: contract.clone(),
                     iv: None,
@@ -94,6 +115,7 @@ pub fn chain_analytics(
                     mark: quote.mark.and_then(|m| m.to_f64()),
                     greeks: None,
                     forward,
+                    greeks_source: GreekFlags::NONE,
                 },
             }
         })
@@ -111,6 +133,7 @@ mod tests {
     use wingspan_core::contract::{Right, Settlement};
 
     use crate::bsm;
+    use crate::greeks;
     use crate::time::year_fraction_to_expiry;
 
     const SPOT: f64 = 6500.0;
