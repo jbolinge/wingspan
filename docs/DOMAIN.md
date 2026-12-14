@@ -660,7 +660,7 @@ Two capabilities, so partial providers compose:
   time on 473/475), `/option/history/greeks/*` in `thetadata` mode,
   `close_on` from the EOD `close` (the "closing traded price" — not
   necessarily the official settlement); every answer stamped `as_of = T`; a
-  bounded LRU (512) of ended minutes, never errors; a 471, a 472 or nothing
+  bounded LRU (512 entries, 60,000 rows) of ended minutes, never errors; a 471, a 472 or nothing
   is `NoHistory` with the instant in New York time. At most 4 requests in
   flight (Options Standard's limit), 429/571 retried 3× with deterministic
   backoff, 10 s snapshot / 60 s history / 2 s connect timeouts. Each

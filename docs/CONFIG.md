@@ -229,7 +229,7 @@ snapshots / 60 s history / 2 s connect, 4 requests in flight, 429 and 571
 retried three times); `docs/THETADATA.md` explains each.
 
 Environment overrides: `WINGSPAN_THETADATA__ENABLED=false`,
-`WINGSPAN_THETADATA__BASE_URL=http://127.0.0.1:25510/v3`,
+`WINGSPAN_THETADATA__BASE_URL=http://127.0.0.1:25503/v3`,
 `WINGSPAN_THETADATA__GREEKS=thetadata`.
 
 ## .env
