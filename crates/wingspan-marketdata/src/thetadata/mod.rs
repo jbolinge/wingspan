@@ -49,10 +49,6 @@
 //! nothing else is retried. `health()` never does I/O; [`ThetaData::probe`]
 //! is the explicit check Diagnostics runs.
 
-// The verbatim `self_check` stub in `check.rs` (CONTRACT §1.11) has no
-// `.await` until marketdata-history fills it in; that file is theirs, so the
-// stub's lint is allowed here rather than edited there.
-#[allow(clippy::unused_async, clippy::unused_async_trait_impl)]
 pub mod check;
 mod endpoint;
 mod history;
@@ -702,7 +698,6 @@ impl ThetaData {
 
     /// The query string exactly as it is sent (`format=json` included) —
     /// what `thetadata-check` prints.
-    #[allow(dead_code)] // the self-check's
     pub(crate) fn sent_query(endpoint: Endpoint, query: &Query) -> String {
         if endpoint == Endpoint::MddsStatus {
             return String::new();
@@ -940,7 +935,6 @@ impl ThetaData {
 
     /// For the self-check: one request (429/571 retried like any other),
     /// nothing recorded into the status or the greeks tier.
-    #[allow(dead_code)] // the self-check (check.rs) is its user
     pub(crate) async fn raw(&self, endpoint: Endpoint, query: Query) -> RawAnswer {
         let started = Instant::now();
         match self

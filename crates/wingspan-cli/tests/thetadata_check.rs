@@ -108,13 +108,19 @@ async fn a_standard_terminal_passes_every_required_endpoint() {
     assert_eq!(run.code, 0, "{}\n{}", run.stdout, run.stderr);
 
     let text = &run.stdout;
+    // The header names when the check ran (the real clock); the dates in the
+    // check names are the terminal's session (the fake's 2026-08-31).
     let first = text.lines().next().unwrap();
     assert!(
         first.starts_with(&format!(
-            "Theta Data self-check against {} at 2026-08-31 ",
+            "Theta Data self-check against {} at ",
             fake.base_url()
         )) && first.ends_with(" New York time"),
         "{first}"
+    );
+    assert!(
+        line_with(text, "SPX close on").ends_with("SPX close on 2026-08-28"),
+        "the prior session of the fake's Monday 2026-08-31 is Friday 2026-08-28:\n{text}"
     );
     assert!(text.contains("No secrets below; safe to paste."), "{text}");
 
