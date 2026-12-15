@@ -514,6 +514,8 @@ pub async fn diagnostics(loaded: &Loaded, probe: bool) -> Vec<Check> {
                     "client id",
                     if status.client_id_configured {
                         format!("${} is set", config.tastytrade.client_id_env)
+                    } else if config.tastytrade.client_id_env.trim().is_empty() {
+                        "no variable is configured (optional on the refresh grant)".to_string()
                     } else {
                         format!(
                             "${} is not set (optional on the refresh grant)",

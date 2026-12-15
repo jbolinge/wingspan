@@ -4,11 +4,21 @@
 //! answer for any minute of its subscription's history, so the shape is the
 //! live half's, with a date and a time of day on every request:
 //!
-//! * **One whole-expiry request per `(root, expiry)`**, never one per leg —
-//!   `/option/at_time/quote` with `start_date = end_date = D` and
-//!   `time_of_day = HH:MM:00.000` (New York). Minute boundaries only: the
-//!   vendor warns a sub-minute time "may cause the request to hang", so an
-//!   instant off the grid is floored to its minute.
+//! * **A book's legs are asked for one contract at a time; a chain is one
+//!   whole-expiry request.** `/option/at_time/quote` with `start_date =
+//!   end_date = D` and `time_of_day = HH:MM:00.000` (New York), plus
+//!   `strike` and `right` for a single contract. This is the opposite of
+//!   the live half, and measured: on a real terminal a past day's whole
+//!   expiry takes 4–9 s however few of its contracts are wanted, while one
+//!   contract's quote takes ~50 ms and its greeks ~0.7 s — so a book of a
+//!   dozen legs in five expiries was ten slow requests and is now two dozen
+//!   quick ones. A group too large for that to pay
+//!   ([`QUOTES_SINGLY_MAX`], [`GREEKS_SINGLY_MAX`]) still goes whole, and so
+//!   does one whose whole expiry is already in the cache (the Model tab's
+//!   chain fetched it).
+//! * **Minute boundaries only**: the vendor warns a sub-minute time "may
+//!   cause the request to hang", so an instant off the grid is floored to
+//!   its minute.
 //! * **Every answer is stamped `as_of = at`** — the quote *is* the market at
 //!   that instant (the [`HistorySource`] rule). The row's own timestamp (the
 //!   real quote time, at or before `at`) is not used.
@@ -44,18 +54,31 @@ use futures::future::join_all;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use wingspan_core::calendar::{market_date, previous_trading_day};
-use wingspan_core::contract::{
-    index_proxy, settlement_for_root, OptionContract, Right, Settlement,
-};
+use wingspan_core::contract::{index_proxy, settlement_for_root, OptionContract, Settlement};
 use wingspan_core::market::{Health, OptionQuote, UnderlyingQuote};
 
 use super::live::{GreeksByStrike, GreeksCall};
 use super::wire::{ny_to_utc, utc_to_ny, ContractRows, ListContractRow, PriceRow, QuoteRow};
-use super::{refused, Endpoint, HistoryKey, Query, ThetaData};
+use super::{refused, Endpoint, HistoryKey, Leg, Query, ThetaData};
 use crate::error::{MarketDataError, Result};
 use crate::history::HistorySource;
 use crate::provider::THETADATA;
 use crate::source::{ChainExpiry, LIST_CHAINS, QUOTE_CHAINS};
+
+/// A book group (the wanted contracts of one `(root, expiry)`) of at most
+/// this many contracts has its quotes asked for one contract at a time.
+///
+/// Measured on a real terminal (Options Standard, 2026-12-15): one
+/// contract's `/option/at_time/quote` on a past day answers in ~50 ms; the
+/// whole expiry takes 3.8–5.6 s (8.5–9.6 s on another run) whatever is
+/// wanted from it. The break-even is near 80 contracts; this stays well
+/// under it, because the single-contract figure is one measurement.
+pub const QUOTES_SINGLY_MAX: usize = 40;
+
+/// The same bound for the greeks (`greeks = "thetadata"` only): one
+/// contract's `/option/history/greeks/first_order` took 665 ms against 3.9 s
+/// for the whole expiry, so the break-even is about six contracts.
+pub const GREEKS_SINGLY_MAX: usize = 6;
 
 /// The regular session's first minute: the one whose prints are late.
 const OPEN: NaiveTime = match NaiveTime::from_hms_opt(9, 30, 0) {
@@ -110,7 +133,7 @@ impl Minute {
 }
 
 /// The requested contracts of one group, by normalized strike and right.
-type Wanted = BTreeMap<(Decimal, Right), Vec<OptionContract>>;
+type Wanted = BTreeMap<Leg, Vec<OptionContract>>;
 
 type QuoteEntries = Arc<Vec<ContractRows<QuoteRow>>>;
 
@@ -197,36 +220,61 @@ impl ThetaData {
         }
     }
 
-    /// One `(root, expiry)` at one minute: the whole-expiry NBBO. Kept per
-    /// minute once the minute is over; an empty answer is not kept.
+    /// Whether the whole-expiry answer of `endpoint` for this group and
+    /// minute is already in the cache (asking for it then costs nothing).
+    fn has_whole(&self, endpoint: Endpoint, root: &str, expiry: NaiveDate, when: Minute) -> bool {
+        let key: HistoryKey = (
+            endpoint,
+            root.to_string(),
+            Some(expiry),
+            None,
+            when.date,
+            when.time,
+        );
+        self.history_cache().contains(&key)
+    }
+
+    /// One `(root, expiry)` at one minute: the NBBO of the whole expiry, or
+    /// of `only` one contract of it. Kept per minute once the minute is
+    /// over; an empty answer is not kept.
     async fn at_time_entries(
         &self,
         root: &str,
         expiry: NaiveDate,
+        only: Option<Leg>,
         when: Minute,
     ) -> Result<QuoteEntries> {
         let key: HistoryKey = (
             Endpoint::OptionAtTimeQuote,
             root.to_string(),
             Some(expiry),
+            only,
             when.date,
             when.time,
         );
         if let Some(hit) = self.cached::<Vec<ContractRows<QuoteRow>>>(&key) {
             return Ok(hit);
         }
-        let entries = self
+        let query = Query::new().symbol(root).expiration(expiry);
+        let query = match only {
+            Some((strike, right)) => query.strike(strike).right(right),
+            None => query,
+        };
+        let mut entries = self
             .contract_rows::<QuoteRow>(
                 Endpoint::OptionAtTimeQuote,
-                Query::new()
-                    .symbol(root)
-                    .expiration(expiry)
+                query
                     .date("start_date", when.date)
                     .date("end_date", when.date)
                     .time("time_of_day", when.time),
             )
             .await
             .map_err(|err| Self::history_error(Endpoint::OptionAtTimeQuote, err, when))?;
+        if let Some(leg) = only {
+            // Whatever else an answer holds, it answers for the one contract
+            // that was asked: N single answers must not each quote the book.
+            entries.retain(|e| Self::entry_in(e, root, expiry) && Self::leg_of(e) == leg);
+        }
         let entries = Arc::new(entries);
         if !entries.is_empty() && self.is_settled(when) {
             self.remember(key, entries.clone(), entries.len());
@@ -234,21 +282,28 @@ impl ThetaData {
         Ok(entries)
     }
 
-    /// Theta Data's greeks for one group at one minute (`thetadata` mode
-    /// only; `computed` asks nothing). Kept per minute like the quotes, but
-    /// only a non-empty answer.
-    async fn greeks_at(&self, root: &str, expiry: NaiveDate, when: Minute) -> GreeksByStrike {
+    /// Theta Data's greeks for one group — or `only` one contract of it —
+    /// at one minute (`thetadata` mode only; `computed` asks nothing). Kept
+    /// per minute like the quotes, but only a non-empty answer.
+    async fn greeks_at(
+        &self,
+        root: &str,
+        expiry: NaiveDate,
+        only: Option<Leg>,
+        when: Minute,
+    ) -> GreeksByStrike {
         let key: HistoryKey = (
             Endpoint::OptionHistoryGreeksFirstOrder,
             root.to_string(),
             Some(expiry),
+            only,
             when.date,
             when.time,
         );
         if let Some(hit) = self.cached::<GreeksByStrike>(&key) {
             return (*hit).clone();
         }
-        let greeks = self
+        let mut greeks = self
             .greeks_for(
                 GreeksCall::History {
                     date: when.date,
@@ -256,16 +311,21 @@ impl ThetaData {
                 },
                 root,
                 expiry,
+                only,
             )
             .await;
+        if let Some(leg) = only {
+            greeks.retain(|key, _| *key == leg);
+        }
         if !greeks.is_empty() && self.is_settled(when) {
             self.remember(key, Arc::new(greeks.clone()), greeks.len());
         }
         greeks
     }
 
-    /// One group, quotes and greeks together, as `(entries, greeks)`, read
-    /// at the minute `when` is answered from ([`Minute::traded`]).
+    /// One whole group, quotes and greeks together, as `(entries, greeks)`,
+    /// read at the minute `when` is answered from ([`Minute::traded`]). What
+    /// a chain is built from.
     async fn group_at(
         &self,
         root: &str,
@@ -273,14 +333,69 @@ impl ThetaData {
         when: Minute,
     ) -> Result<(QuoteEntries, GreeksByStrike)> {
         let when = when.traded();
-        let quotes = self.at_time_entries(root, expiry, when);
-        let greeks = self.greeks_at(root, expiry, when);
+        let quotes = self.at_time_entries(root, expiry, None, when);
+        let greeks = self.greeks_at(root, expiry, None, when);
         let (quotes, greeks) = futures::join!(quotes, greeks);
         Ok((quotes?, greeks))
     }
 
     fn entry_in(entry: &ContractRows<QuoteRow>, root: &str, expiry: NaiveDate) -> bool {
         entry.contract.symbol == root && entry.contract.expiration == expiry
+    }
+
+    fn leg_of(entry: &ContractRows<QuoteRow>) -> Leg {
+        (entry.contract.strike.normalize(), entry.contract.right)
+    }
+
+    /// The quotes of the `wanted` contracts of one group at `when`: one
+    /// request per contract, or — for a group too large for that to pay, or
+    /// one whose whole expiry is already cached — the whole expiry.
+    async fn wanted_entries(
+        &self,
+        root: &str,
+        expiry: NaiveDate,
+        wanted: &Wanted,
+        when: Minute,
+    ) -> Result<Vec<QuoteEntries>> {
+        if wanted.len() > QUOTES_SINGLY_MAX
+            || self.has_whole(Endpoint::OptionAtTimeQuote, root, expiry, when)
+        {
+            return Ok(vec![self.at_time_entries(root, expiry, None, when).await?]);
+        }
+        join_all(
+            wanted
+                .keys()
+                .map(|leg| self.at_time_entries(root, expiry, Some(*leg), when)),
+        )
+        .await
+        .into_iter()
+        .collect()
+    }
+
+    /// Theta Data's greeks of the `wanted` contracts of one group at `when`,
+    /// by the same rule as [`ThetaData::wanted_entries`] with its own bound.
+    /// `computed` mode asks nothing either way.
+    async fn wanted_greeks(
+        &self,
+        root: &str,
+        expiry: NaiveDate,
+        wanted: &Wanted,
+        when: Minute,
+    ) -> GreeksByStrike {
+        if wanted.len() > GREEKS_SINGLY_MAX
+            || self.has_whole(Endpoint::OptionHistoryGreeksFirstOrder, root, expiry, when)
+        {
+            return self.greeks_at(root, expiry, None, when).await;
+        }
+        join_all(
+            wanted
+                .keys()
+                .map(|leg| self.greeks_at(root, expiry, Some(*leg), when)),
+        )
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     async fn quote_group_at(
@@ -291,10 +406,19 @@ impl ThetaData {
         when: Minute,
         at: DateTime<Utc>,
     ) -> Result<Vec<OptionQuote>> {
-        let (entries, greeks) = self.group_at(root, expiry, when).await?;
+        let when = when.traded();
+        let (answers, greeks) = futures::join!(
+            self.wanted_entries(root, expiry, wanted, when),
+            self.wanted_greeks(root, expiry, wanted, when)
+        );
+        let answers = answers?;
         let mut out = Vec::new();
-        for entry in entries.iter().filter(|e| Self::entry_in(e, root, expiry)) {
-            let key = (entry.contract.strike.normalize(), entry.contract.right);
+        for entry in answers
+            .iter()
+            .flat_map(|entries| entries.iter())
+            .filter(|e| Self::entry_in(e, root, expiry))
+        {
+            let key = Self::leg_of(entry);
             let (Some(contracts), Some(row)) = (wanted.get(&key), entry.data.last()) else {
                 continue;
             };
@@ -355,6 +479,7 @@ impl ThetaData {
         let key: HistoryKey = (
             Endpoint::IndexAtTimePrice,
             underlying.to_string(),
+            None,
             None,
             when.date,
             when.time,
@@ -461,6 +586,7 @@ impl ThetaData {
         let key: HistoryKey = (
             Endpoint::OptionListContractsQuote,
             underlying.to_string(),
+            None,
             None,
             date,
             NaiveTime::MIN,
