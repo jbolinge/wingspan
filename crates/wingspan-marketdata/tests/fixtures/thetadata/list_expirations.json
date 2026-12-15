@@ -1,0 +1,9 @@
+{
+  "response": [
+    {"symbol":"AAPL","expiration":"2012-06-01"},
+    {"symbol":"AAPL","expiration":"2012-06-08"},
+    {"symbol":"AAPL","expiration":"2012-06-16"},
+    {"symbol":"AAPL","expiration":"2012-06-22"},
+    {"symbol":"AAPL","expiration":"2012-06-29"}
+  ]
+}

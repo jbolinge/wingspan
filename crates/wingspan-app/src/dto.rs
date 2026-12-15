@@ -26,10 +26,14 @@ use wingspan_core::reconcile::{ReconStatus, Reconciliation};
 use wingspan_core::strategy::Strategy;
 use wingspan_core::warning::{Severity, WarningView};
 use wingspan_core::{AssembledTrade, TradeStatus};
-use wingspan_marketdata::{ChainExpiry, ChainScope, ExpiryKind};
+use wingspan_marketdata::{provider, ChainExpiry, ChainScope, ExpiryKind, GreeksMode};
+use wingspan_pricing::displayed;
 use wingspan_pricing::position::Position;
 use wingspan_pricing::risk_graph::SigmaBands;
-use wingspan_pricing::{weighted_vega, ContractAnalytics, Greeks, PricingWarning, RiskGraph};
+use wingspan_pricing::{
+    weighted_vega, ContractAnalytics, GreekFlags, GreekOrigin, GreekOrigins, Greeks,
+    PricingWarning, RiskGraph,
+};
 
 use crate::saved_source::RecentEntry;
 use crate::source::{ProbeReport, SourceKind};
@@ -52,6 +56,74 @@ fn finite(value: f64) -> Option<f64> {
 /// Round a money total to cents — see [`closed_totals`].
 fn cents(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
+}
+
+// ----------------------------------------------------------- greeks source
+
+/// A displayed greek computed by Wingspan's own model.
+pub const GREEKS_COMPUTED: &str = "computed";
+/// An aggregate (trade, portfolio, chain) over contracts whose greek came
+/// from different places — some Theta Data's, some computed.
+pub const GREEKS_MIXED: &str = "mixed";
+
+/// Where each displayed greek came from: `"computed"`, `"thetadata"`, or —
+/// on aggregates only — `"mixed"`. Additive since 0.8.0; a client that finds
+/// it absent reads "all computed".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct GreeksSourceDto {
+    pub delta: &'static str,
+    pub gamma: &'static str,
+    pub theta: &'static str,
+    pub vega: &'static str,
+}
+
+impl GreeksSourceDto {
+    pub const COMPUTED: Self = Self {
+        delta: GREEKS_COMPUTED,
+        gamma: GREEKS_COMPUTED,
+        theta: GREEKS_COMPUTED,
+        vega: GREEKS_COMPUTED,
+    };
+
+    /// One contract's flags: `true` is Theta Data's.
+    #[must_use]
+    pub fn of_flags(flags: GreekFlags) -> Self {
+        let name = |flag: bool| {
+            if flag {
+                provider::THETADATA
+            } else {
+                GREEKS_COMPUTED
+            }
+        };
+        Self {
+            delta: name(flags.delta),
+            gamma: name(flags.gamma),
+            theta: name(flags.theta),
+            vega: name(flags.vega),
+        }
+    }
+
+    /// An aggregate's origins.
+    #[must_use]
+    pub fn of_origins(origins: GreekOrigins) -> Self {
+        let name = |origin: GreekOrigin| match origin {
+            GreekOrigin::Computed => GREEKS_COMPUTED,
+            GreekOrigin::Provider => provider::THETADATA,
+            GreekOrigin::Mixed => GREEKS_MIXED,
+        };
+        Self {
+            delta: name(origins.delta),
+            gamma: name(origins.gamma),
+            theta: name(origins.theta),
+            vega: name(origins.vega),
+        }
+    }
+}
+
+impl Default for GreeksSourceDto {
+    fn default() -> Self {
+        Self::COMPUTED
+    }
 }
 
 // ------------------------------------------------------------------ health
@@ -99,6 +171,11 @@ pub struct SnapshotDto {
     /// snapshot is the market *at* that instant, so its age is not
     /// staleness and the pill reads HISTORY. Additive since 0.7.0.
     pub historical: bool,
+    /// `[thetadata] greeks` as the app applies it: `"computed"` or
+    /// `"thetadata"` (`"computed"` whenever Theta Data is disabled, and in
+    /// the demo). The setting, not a promise — which greeks really came from
+    /// Theta Data is each aggregate's `greeks_source`. Additive since 0.8.0.
+    pub greeks_mode: &'static str,
 }
 
 impl SnapshotDto {
@@ -127,7 +204,16 @@ impl SnapshotDto {
             quote_count: snapshot.quotes.len(),
             market_open,
             historical,
+            greeks_mode: GreeksMode::Computed.as_str(),
         }
+    }
+
+    /// The greeks setting echoed on the snapshot (see
+    /// [`SnapshotDto::greeks_mode`]).
+    #[must_use]
+    pub fn with_greeks_mode(mut self, mode: GreeksMode) -> Self {
+        self.greeks_mode = mode.as_str();
+        self
     }
 }
 
@@ -271,11 +357,15 @@ pub struct LegDto {
     pub ask: Option<f64>,
     /// Our own solved IV, never the provider's hint.
     pub iv: Option<f64>,
-    /// Per contract — **not** multiplied by qty.
+    /// Per contract — **not** multiplied by qty. The displayed greeks: Theta
+    /// Data's where `greeks_source` says so, else our own.
     pub greeks: Greeks,
     pub dte: i64,
     pub quote_as_of: Option<DateTime<Utc>>,
     pub quote_source: Option<String>,
+    /// Which of `greeks` are Theta Data's (`"computed"`/`"thetadata"`).
+    /// Additive since 0.8.0.
+    pub greeks_source: GreeksSourceDto,
 }
 
 /// Additive since 0.6.1: a holding whose contract expired before the
@@ -323,6 +413,10 @@ pub struct TradeDto {
     pub fees: f64,
     pub greeks: Greeks,
     pub weighted_vega: f64,
+    /// Where `greeks` (and, through `vega`, `weighted_vega`) came from over
+    /// the trade's live legs; `"mixed"` when they disagree. Additive since
+    /// 0.8.0.
+    pub greeks_source: GreeksSourceDto,
     pub staleness_secs: Option<i64>,
     /// Additive. `true` when at least one unexpired leg has no quote (an XSP
     /// leg: no quote for its SPXW proxy), so `staleness_secs` — the age of
@@ -346,6 +440,9 @@ pub struct PortfolioStats {
     pub greeks: Greeks,
     pub weighted_vega: f64,
     pub weighted_vega_reference: String,
+    /// Where `greeks` and `weighted_vega` came from over the set's live legs.
+    /// Additive since 0.8.0.
+    pub greeks_source: GreeksSourceDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1306,6 +1403,9 @@ pub struct ChainQuoteDto {
     pub volume: Option<u64>,
     pub open_interest: Option<u64>,
     pub quote_as_of: DateTime<Utc>,
+    /// Which of `greeks` are Theta Data's; `null` exactly when `greeks` is.
+    /// Additive since 0.8.0.
+    pub greeks_source: Option<GreeksSourceDto>,
 }
 
 /// One strike: the call on the left, the put on the right. Either side may
@@ -1342,6 +1442,9 @@ pub struct OptionChainResponse {
     /// Model-side only: `iv_solve_failed` / `iv_clamped`, keyed to a
     /// contract.
     pub warnings: Vec<WarningView>,
+    /// The chain's greeks' origins, merged over every side with greeks
+    /// ([`chain_greeks_source`]). Additive since 0.8.0.
+    pub greeks_source: GreeksSourceDto,
 }
 
 impl ChainQuoteDto {
@@ -1360,8 +1463,23 @@ impl ChainQuoteDto {
             volume: quote.volume,
             open_interest: quote.open_interest,
             quote_as_of: quote.as_of,
+            greeks_source: analytics
+                .greeks
+                .map(|_| GreeksSourceDto::of_flags(analytics.greeks_source)),
         }
     }
+}
+
+/// A chain's `greeks_source`: each greek's origin merged over every contract
+/// whose greeks were solved; all computed when none was.
+#[must_use]
+pub fn chain_greeks_source(analytics: &[ContractAnalytics]) -> GreeksSourceDto {
+    analytics
+        .iter()
+        .filter(|a| a.greeks.is_some())
+        .map(|a| GreekOrigins::of(a.greeks_source))
+        .reduce(GreekOrigins::merge)
+        .map_or(GreeksSourceDto::COMPUTED, GreeksSourceDto::of_origins)
 }
 
 /// Fold a chain's quotes (sorted by contract, one per contract) and their
@@ -1442,12 +1560,16 @@ pub fn trade_dto(
     let marks = priced.marks(today);
     let pnl: Pnl = assembled.position.pnl(&marks);
     let valuation = priced.valuation();
-    let greeks = priced.market.position_greeks(&position.legs);
-    let weighted_vega = weighted_vega::weighted_vega_with_reference(
+    let provider = priced.provider_greeks.as_ref();
+    // The displayed greeks: Theta Data's where `provider` carries them,
+    // otherwise exactly the model's (`None` is bit-for-bit the old path).
+    let (greeks, origins) = priced.market.position_greeks_with(&position.legs, provider);
+    let (weighted_vega, _) = displayed::displayed_weighted_vega_with_reference(
         &valuation,
         &position.legs,
         reference_dte,
         params.weighted_vega.exponent,
+        provider,
     );
 
     let mut legs = Vec::with_capacity(assembled.position.legs.len());
@@ -1457,12 +1579,15 @@ pub fn trade_dto(
         // In the leg's own terms: an XSP leg shows its SPXW proxy's bid/ask ÷ 10.
         let quote = priced.quotes.quote_for(&leg.contract);
         let quote = quote.as_deref();
-        let analytics = priced.market.leg_analytics(&wingspan_pricing::PositionLeg {
-            contract: leg.contract.clone(),
-            qty: leg.qty,
-            multiplier: leg.contract.multiplier,
-            avg_cost: leg.avg_cost,
-        });
+        let (analytics, flags) = priced.market.leg_analytics_with(
+            &wingspan_pricing::PositionLeg {
+                contract: leg.contract.clone(),
+                qty: leg.qty,
+                multiplier: leg.contract.multiplier,
+                avg_cost: leg.avg_cost,
+            },
+            provider,
+        );
         if let Some(quote) = quote {
             let age = (priced.snapshot.as_of - quote.as_of).num_seconds().max(0);
             worst_staleness = Some(worst_staleness.map_or(age, |w: i64| w.max(age)));
@@ -1481,6 +1606,7 @@ pub fn trade_dto(
             dte: (leg.contract.expiry - today).num_days(),
             quote_as_of: quote.map(|q| q.as_of),
             quote_source: quote.map(|_| priced.snapshot.option_source.clone()),
+            greeks_source: GreeksSourceDto::of_flags(flags),
         });
     }
 
@@ -1529,6 +1655,7 @@ pub fn trade_dto(
         fees: money(pnl.fees),
         greeks,
         weighted_vega,
+        greeks_source: GreeksSourceDto::of_origins(origins),
         staleness_secs: worst_staleness,
         staleness_partial,
         warnings,
@@ -1610,6 +1737,7 @@ pub fn banked_trade_dto(assembled: &AssembledTrade) -> TradeDto {
         fees: money(pnl.fees),
         greeks: Greeks::default(),
         weighted_vega: 0.0,
+        greeks_source: GreeksSourceDto::COMPUTED,
         // Nothing here came from a quote, so there is no quote to be stale.
         staleness_secs: None,
         staleness_partial: false,
@@ -1838,14 +1966,18 @@ pub fn portfolio_stats(
         .flat_map(|p| p.legs.iter().cloned())
         .collect();
     let valuation = priced.valuation();
-    let wv = weighted_vega::weighted_vega(&valuation, &legs, &params.weighted_vega);
+    let provider = priced.provider_greeks.as_ref();
+    let (wv, _) =
+        displayed::displayed_weighted_vega(&valuation, &legs, &params.weighted_vega, provider);
+    let (greeks, origins) = priced.market.position_greeks_with(&legs, provider);
     PortfolioStats {
         count: positions.len(),
         pnl_open: money(total.open),
         pnl_total: money(total.total),
-        greeks: priced.market.position_greeks(&legs),
+        greeks,
         weighted_vega: wv.value,
         weighted_vega_reference: wv.reference_label,
+        greeks_source: GreeksSourceDto::of_origins(origins),
     }
 }
 
@@ -2108,6 +2240,7 @@ mod tests {
                 ..Greeks::default()
             }),
             forward: 7790.0,
+            greeks_source: GreekFlags::default(),
         };
         (quote, analytics)
     }

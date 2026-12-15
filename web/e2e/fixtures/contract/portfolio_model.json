@@ -6,6 +6,12 @@
     "theta": 8.238552,
     "vega": -93.404231
   },
+  "greeks_source": {
+    "delta": "computed",
+    "gamma": "computed",
+    "theta": "computed",
+    "vega": "computed"
+  },
   "pnl_open": 0.0,
   "pnl_total": 0.0,
   "weighted_vega": -75.516273,

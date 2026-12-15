@@ -28,6 +28,7 @@ use figment::providers::{Env, Format, Toml};
 use figment::Figment;
 use serde::{Deserialize, Serialize};
 use wingspan_marketdata::provider;
+use wingspan_marketdata::thetadata::{normalize_base_url, GreeksMode, DEFAULT_BASE_URL};
 use wingspan_pricing::{PricingParams, VegaReference, WeightedVegaParams};
 
 use crate::sheet_url;
@@ -56,6 +57,8 @@ pub enum ConfigError {
         value: String,
         want: &'static str,
     },
+    #[error("[thetadata] base_url = {value:?} is not usable: {reason}")]
+    BadBaseUrl { value: String, reason: String },
     #[error("env file {path}: {source}")]
     EnvFile {
         path: PathBuf,
@@ -326,10 +329,12 @@ impl SchwabConfigSection {
 
 /// `[tastytrade]` — the OAuth personal grant, by variable name.
 ///
-/// Off by default: tastytrade is not in the default `[market]` order, so an
-/// enabled-but-unconfigured rung would put a warning on an existing install's
-/// Diagnostics card for a provider its owner has never heard of. Naming it in
-/// `spot_sources`/`option_sources` is the deliberate act that turns it on.
+/// Off by default. Since 0.8.0 tastytrade is rung 3 of the default
+/// `[market]` ladders (after Theta Data and Schwab), so on a default install
+/// `enabled = true` is the one act that turns it on; while it is off the rung
+/// answers "disabled by [tastytrade] enabled = false", which Diagnostics
+/// grades as a note, not a warning. A hand-written `spot_sources` /
+/// `option_sources` must name it as well.
 ///
 /// There is no `token_path` twin of `[schwab]`'s here, and there never will
 /// be: a personal-grant refresh token does not rotate and does not expire, so
@@ -378,6 +383,46 @@ impl TastytradeConfigSection {
     #[must_use]
     pub fn resolved_env_file(&self) -> Option<PathBuf> {
         self.env_file.as_deref().map(expand_tilde)
+    }
+}
+
+/// `[thetadata]` — the Theta Terminal running on this machine (or another
+/// host the user names).
+///
+/// On by default: it is first in the default ladders and needs no setup
+/// beyond starting the terminal, which holds the user's Theta Data login —
+/// so nothing here is a credential, and [`Config::redacted`] prints it as
+/// is. `base_url` is the one provider setting the Settings card sends as
+/// free text, so it is validated by the same normalizer the client uses
+/// ([`normalize_base_url`]) on load *and* on every settings patch
+/// ([`Config::validate`]). `greeks` chooses where the displayed greeks come
+/// from; the risk graph is always modeled either way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThetaDataConfigSection {
+    pub enabled: bool,
+    /// The terminal's v3 address, with or without the `/v3` suffix.
+    pub base_url: String,
+    /// `"computed"` (Wingspan's own greeks, the default) or `"thetadata"`
+    /// (Theta Data's where it provides them). Anything else is a load error.
+    pub greeks: GreeksMode,
+}
+
+impl Default for ThetaDataConfigSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            base_url: DEFAULT_BASE_URL.to_string(),
+            greeks: GreeksMode::Computed,
+        }
+    }
+}
+
+impl ThetaDataConfigSection {
+    /// The canonical form of `base_url` (`…/v3`, no trailing `/`), or why it
+    /// is not usable.
+    pub fn normalized_base_url(&self) -> Result<String, String> {
+        normalize_base_url(&self.base_url)
     }
 }
 
@@ -530,6 +575,7 @@ pub struct Config {
     pub trades: TradesConfig,
     pub schwab: SchwabConfigSection,
     pub tastytrade: TastytradeConfigSection,
+    pub thetadata: ThetaDataConfigSection,
     pub yfinance: YFinanceConfigSection,
     pub market: MarketConfig,
     pub pricing: PricingConfig,
@@ -606,6 +652,15 @@ impl Config {
                 want: "1..=120 seconds",
             });
         }
+        // Checked whether or not the provider is enabled: a URL typed into
+        // the Settings card is refused with this sentence the moment it is
+        // typed, not on the day someone ticks "enabled".
+        if let Err(reason) = self.thetadata.normalized_base_url() {
+            return Err(ConfigError::BadBaseUrl {
+                value: self.thetadata.base_url.clone(),
+                reason,
+            });
+        }
         Ok(())
     }
 
@@ -619,7 +674,9 @@ impl Config {
     /// `[tastytrade]` hold only the *names* of the environment variables and
     /// the *path* of the file that carry their credentials, never the
     /// credentials themselves, and the account number lives only in the
-    /// Schwab token file, so nothing else here needs it.
+    /// Schwab token file, so nothing else here needs it. `[thetadata]` has
+    /// no credential at all (the Theta Terminal holds the login) and is
+    /// printed as is.
     #[must_use]
     pub fn redacted(&self) -> serde_json::Value {
         let mut value = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
@@ -897,26 +954,138 @@ mod tests {
     fn defaults_match_the_documented_ones() {
         let config = Config::default();
         assert_eq!(config.trades.tab, "Legs");
-        assert_eq!(config.market.spot_sources, ["schwab", "yfinance", "cache"]);
+        assert_eq!(
+            config.market.spot_sources,
+            ["thetadata", "schwab", "tastytrade", "yfinance", "cache"]
+        );
         assert_eq!(config.risk_graph.points, 241);
         assert_eq!(config.schwab.app_key_env, "SCHWAB_APP_KEY");
         assert!(config.yfinance.enabled);
         assert!(config.validate().is_ok());
     }
 
-    /// Decision 8 of the tastytrade design, pinned: adding the provider must
-    /// not change what a single existing install does on the next launch.
-    /// Naming it in `spot_sources` is the one deliberate act that turns it on.
+    /// The user's decision of 2026-12-14: the hierarchy is Theta Data →
+    /// Schwab → tastytrade → Yahoo Finance. tastytrade joins the default
+    /// ladders deliberately now (superseding tastytrade decision 8), but
+    /// `[tastytrade] enabled` stays off — as rung 3 it only speaks when the
+    /// two above it fail, and turning it on is still a deliberate act.
     #[test]
-    fn the_defaults_still_do_not_include_tastytrade() {
+    fn the_default_ladders_are_thetadata_schwab_tastytrade_yfinance() {
         let config = Config::default();
-        assert!(!config.market.spot_sources.iter().any(|s| s == "tastytrade"));
-        assert!(!config
-            .market
-            .option_sources
-            .iter()
-            .any(|s| s == "tastytrade"));
+        assert_eq!(
+            config.market.spot_sources,
+            ["thetadata", "schwab", "tastytrade", "yfinance", "cache"]
+        );
+        assert_eq!(
+            config.market.option_sources,
+            [
+                "thetadata",
+                "schwab",
+                "tastytrade",
+                "yfinance",
+                "cache",
+                "statement"
+            ]
+        );
         assert!(!config.tastytrade.enabled);
+        assert!(config.thetadata.enabled);
+    }
+
+    #[test]
+    fn the_thetadata_defaults_are_the_documented_ones() {
+        let thetadata = ThetaDataConfigSection::default();
+        assert!(thetadata.enabled);
+        assert_eq!(thetadata.base_url, "http://127.0.0.1:25503/v3");
+        assert_eq!(thetadata.greeks, GreeksMode::Computed);
+        assert_eq!(
+            thetadata.normalized_base_url().as_deref(),
+            Ok("http://127.0.0.1:25503/v3")
+        );
+    }
+
+    #[test]
+    fn a_thetadata_table_parses_and_a_bare_address_normalizes() {
+        let config: Config = toml::from_str(
+            "[thetadata]\nenabled = false\nbase_url = \"http://localhost:25503\"\ngreeks = \"thetadata\"\n",
+        )
+        .unwrap();
+        assert!(!config.thetadata.enabled);
+        assert_eq!(config.thetadata.greeks, GreeksMode::ThetaData);
+        // Stored as typed; the canonical form is derived, and `localhost`
+        // is never rewritten to 127.0.0.1 (the terminal's error 476).
+        assert_eq!(config.thetadata.base_url, "http://localhost:25503");
+        assert_eq!(
+            config.thetadata.normalized_base_url().as_deref(),
+            Ok("http://localhost:25503/v3")
+        );
+        assert!(config.validate().is_ok());
+
+        // A partial table keeps the other defaults.
+        let config: Config = toml::from_str("[thetadata]\ngreeks = \"computed\"\n").unwrap();
+        assert!(config.thetadata.enabled);
+        assert_eq!(config.thetadata.base_url, DEFAULT_BASE_URL);
+    }
+
+    #[test]
+    fn an_unknown_greeks_mode_is_a_load_error() {
+        let parsed: Result<Config, _> = toml::from_str("[thetadata]\ngreeks = \"theta\"\n");
+        assert!(parsed.is_err(), "{parsed:?}");
+    }
+
+    /// Validated whether or not the provider is enabled, with a sentence that
+    /// names the key, the value and the reason — the Settings card shows
+    /// nothing but the sentence.
+    #[test]
+    fn a_bad_thetadata_base_url_is_a_config_error_naming_the_key() {
+        for (bad, reason) in [
+            ("ftp://x", "it must start with http:// or https://"),
+            ("", "it is empty"),
+            ("http://user:pw@127.0.0.1:25503", "user name or password"),
+            ("http://127.0.0.1:25503/v3?x=1", "query string"),
+            ("http://127.0.0.1:25503/v3#top", "fragment"),
+            (
+                "http://127.0.0.1:25503/v3/terminal/shutdown",
+                "no path other than /v3",
+            ),
+            ("not a url", "it is not a URL"),
+        ] {
+            for enabled in [true, false] {
+                let mut config = Config::default();
+                config.thetadata.enabled = enabled;
+                config.thetadata.base_url = bad.to_string();
+                let err = config.validate().expect_err(bad);
+                assert!(
+                    matches!(&err, ConfigError::BadBaseUrl { value, .. } if value == bad),
+                    "{err}"
+                );
+                let sentence = err.to_string();
+                assert!(
+                    sentence.starts_with("[thetadata] base_url = "),
+                    "{sentence}"
+                );
+                assert!(sentence.contains(reason), "{bad}: {sentence}");
+            }
+        }
+        let mut config = Config::default();
+        config.thetadata.base_url = "ftp://x".to_string();
+        assert_eq!(
+            config.validate().unwrap_err().to_string(),
+            "[thetadata] base_url = \"ftp://x\" is not usable: it must start with http:// or \
+             https://"
+        );
+        // A non-loopback host is allowed: the terminal's host is configurable.
+        config.thetadata.base_url = "https://theta.lan:8443/v3/".to_string();
+        assert!(config.validate().is_ok());
+    }
+
+    /// Nothing here is secret, so the whole table is in `config.json`.
+    #[test]
+    fn the_thetadata_table_is_in_the_redacted_config() {
+        let config = Config::default();
+        let redacted = config.redacted();
+        assert_eq!(redacted["thetadata"]["enabled"], true);
+        assert_eq!(redacted["thetadata"]["base_url"], DEFAULT_BASE_URL);
+        assert_eq!(redacted["thetadata"]["greeks"], "computed");
     }
 
     #[test]

@@ -49,6 +49,7 @@ fn priced_with(state: &AppState, remove: &[&str], add: &[&str]) -> PricedMarket 
             .expect("still a market"),
         quotes: QuoteIndex::of(&snapshot),
         snapshot,
+        provider_greeks: None,
     }
 }
 

@@ -10,6 +10,9 @@ use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use wingspan_core::market::MarketSnapshot;
 
+use crate::displayed::{
+    displayed_contract_greeks, displayed_position_greeks, GreekFlags, GreekOrigins, ProviderGreeks,
+};
 use crate::forward::ForwardCurve;
 use crate::greeks::{self, Greeks};
 use crate::position::{Position, PositionLeg};
@@ -88,9 +91,21 @@ impl Market {
     /// Everything the API's `Leg` object needs from the models.
     #[must_use]
     pub fn leg_analytics(&self, leg: &PositionLeg) -> LegAnalytics {
+        self.leg_analytics_with(leg, None).0
+    }
+
+    /// [`Market::leg_analytics`] with the displayed (provider-overridable)
+    /// greeks, and which of them are the provider's.
+    #[must_use]
+    pub fn leg_analytics_with(
+        &self,
+        leg: &PositionLeg,
+        provider: Option<&ProviderGreeks>,
+    ) -> (LegAnalytics, GreekFlags) {
         let v = self.valuation();
+        let (greeks, flags) = displayed_contract_greeks(&v, &leg.contract, provider);
         let (iv, iv_source) = v.base_iv(&leg.contract);
-        LegAnalytics {
+        let analytics = LegAnalytics {
             iv,
             iv_source,
             mark: v.mark(&leg.contract),
@@ -98,15 +113,26 @@ impl Market {
             dte: crate::time::dte_days(self.as_of, &leg.contract),
             t: v.t_at(&leg.contract, self.as_of),
             // Per contract, not multiplied by qty — the UI shows both.
-            greeks: greeks::contract_greeks(&v, &leg.contract, self.spot, self.as_of, 0.0),
-            position_greeks: greeks::leg_greeks(&v, leg, self.spot, self.as_of, 0.0),
-        }
+            greeks,
+            position_greeks: greeks.scaled(leg.scale()),
+        };
+        (analytics, flags)
     }
 
     /// Position greeks in dollars for any set of legs.
     #[must_use]
     pub fn position_greeks(&self, legs: &[PositionLeg]) -> Greeks {
         greeks::position_greeks_now(&self.valuation(), legs)
+    }
+
+    /// [`Market::position_greeks`] with the displayed greeks and their origins.
+    #[must_use]
+    pub fn position_greeks_with(
+        &self,
+        legs: &[PositionLeg],
+        provider: Option<&ProviderGreeks>,
+    ) -> (Greeks, GreekOrigins) {
+        displayed_position_greeks(&self.valuation(), legs, provider)
     }
 
     /// Weighted vega for a book against the configured reference (30d by

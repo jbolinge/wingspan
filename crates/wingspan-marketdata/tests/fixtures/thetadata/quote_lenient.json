@@ -1,0 +1,34 @@
+{
+  "ext_envelope": {"note": "unknown top-level keys are ignored"},
+  "response": [
+    {
+      "data": [
+        {"timestamp":"2026-09-01T10:15:00","bid":"12.30","ask":"12.70","bid_size":"7","ask_size":9.0,"venue":"CBOE"}
+      ],
+      "contract": {"right":"put","expiration":"20260918","strike":"6400","symbol":"SPXW","flag":true}
+    },
+    {
+      "contract": {"expiration":20260918,"right":"C","symbol":"SPXW","strike":6425.5},
+      "data": [
+        {"ask":13.1,"bid":12.9,"timestamp":"2026-09-01T10:15:00.1"},
+        {"bid":13.0,"ask":13.2,"timestamp":"2026-09-01T10:15:00.25","ask_size":null}
+      ]
+    },
+    {
+      "contract": {"symbol":"SPXW","strike":6450.000,"right":"CALL","expiration":"2026-09-18"},
+      "data": [
+        {"bid":0.00,"ask":0.00,"timestamp":"2026-09-01T10:15:00.125","bid_size":0,"ask_size":0}
+      ]
+    },
+    {
+      "contract": {"symbol":"SPXW","strike":"not a strike","right":"CALL","expiration":"2026-09-18"},
+      "data": [{"bid":1.0,"ask":1.1,"timestamp":"2026-09-01T10:15:00"}]
+    },
+    {
+      "contract": {"symbol":"SPXW","strike":6475,"right":"SIDEWAYS","expiration":"2026-09-18"},
+      "data": [{"bid":1.0,"ask":1.1,"timestamp":"2026-09-01T10:15:00"}]
+    },
+    {"symbol":"SPXW","strike":6500.000,"right":"PUT","expiration":"2026-09-18","bid":20.5,"ask":"21.0","timestamp":"2026-09-01T10:15:00.000"},
+    42
+  ]
+}

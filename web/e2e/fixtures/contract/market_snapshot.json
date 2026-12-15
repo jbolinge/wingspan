@@ -4,6 +4,7 @@
   "degraded": [
     "fixture: synthetic fixture prices (demo mode), not live market data"
   ],
+  "greeks_mode": "computed",
   "historical": false,
   "market_open": true,
   "option_source": "fixture",

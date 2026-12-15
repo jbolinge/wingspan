@@ -79,6 +79,9 @@ pub struct SettingsRead {
     pub token_status: Option<TokenStatus>,
     /// `None` when tastytrade is disabled or unconfigured. Never a credential.
     pub tastytrade_status: Option<TastytradeAuthStatus>,
+    /// `None` when `[thetadata]` is disabled (or this is the demo). What the
+    /// running client already knows — no I/O, no terminal contact. Since 0.8.0.
+    pub thetadata_status: Option<ThetaDataSettingsStatus>,
     /// The trade source's status block. `None` on a fresh install that has
     /// never heard of a trade source.
     pub source_status: Option<SourceStatus>,
@@ -136,6 +139,29 @@ pub struct TastytradeAuthStatus {
     pub detail: String,
 }
 
+/// What the app can say about the Theta Terminal without asking it.
+///
+/// Read from the client's last attempt (`ThetaData::status`) — never a
+/// probe, so a Settings card that renders every second cannot hammer a
+/// terminal. The line is as fresh as the last refresh. No secret exists here:
+/// the terminal holds the Theta Data login, Wingspan holds nothing.
+#[derive(Debug, Clone, Serialize)]
+pub struct ThetaDataSettingsStatus {
+    /// Always `true` when the block is present.
+    pub enabled: bool,
+    pub base_url: String,
+    /// `Some(false)` iff the last failed request could not connect;
+    /// `Some(true)` iff something answered and nothing since refused the
+    /// connection; `None` before the first request.
+    pub reachable: Option<bool>,
+    /// `"all"`, `"first_order"` or `"unavailable"`; `None` until a greeks
+    /// endpoint has answered or refused.
+    pub greeks_tier: Option<&'static str>,
+    pub detail: String,
+    /// `None` in computed mode.
+    pub greeks_detail: Option<String>,
+}
+
 /// `settings_update`'s body: the file the patch landed in.
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsWritten {
@@ -172,6 +198,7 @@ async fn read_settings(state: &AppState) -> SettingsRead {
         },
         token_status: token_status(state).await,
         tastytrade_status: tastytrade_status(state),
+        thetadata_status: thetadata_status(state),
         source_status: source_status(state),
     }
 }
@@ -234,6 +261,24 @@ fn patch_from(config: &Config) -> SettingsPatch {
             sandbox: Some(config.tastytrade.sandbox),
             delayed: Some(config.tastytrade.delayed),
             api_version: Some(config.tastytrade.api_version.clone()),
+        }),
+        // The canonical `/v3` form. `Config::validate` only *checks* the URL
+        // on load (the config keeps the text as written, e.g. a bare
+        // `http://127.0.0.1:25503`), so it is normalised here; and
+        // `settings::apply` normalises it again on the way back in, so what
+        // the form shows is what a Save writes. It is validated *text*, not
+        // a path — the one provider setting that is free text from JS. (A
+        // loaded config always normalises; the raw text is the fallback only
+        // for a programmatic one that skipped validation.)
+        thetadata: Some(settings::ThetaDataPatch {
+            enabled: Some(config.thetadata.enabled),
+            base_url: Some(
+                config
+                    .thetadata
+                    .normalized_base_url()
+                    .unwrap_or_else(|_| config.thetadata.base_url.clone()),
+            ),
+            greeks: Some(config.thetadata.greeks),
         }),
         yfinance: Some(settings::YFinancePatch {
             enabled: Some(config.yfinance.enabled),
@@ -337,6 +382,58 @@ fn tastytrade_status(state: &AppState) -> Option<TastytradeAuthStatus> {
         delayed: status.delayed,
         authorized: status.authorized,
         detail,
+    })
+}
+
+/// Read-only: what the running client's last attempt left behind.
+///
+/// Synchronous — no `await`, no I/O. `None` iff `[thetadata]` is disabled or
+/// this is the demo (no client was built).
+fn thetadata_status(state: &AppState) -> Option<ThetaDataSettingsStatus> {
+    let status = state.thetadata.as_ref()?.status();
+    let new_york = |at: chrono::DateTime<chrono::Utc>| {
+        at.with_timezone(&chrono_tz::America::New_York)
+            .format("%H:%M:%S")
+            .to_string()
+    };
+    let reachable = if status.unreachable {
+        Some(false)
+    } else {
+        status.last_success.is_some().then_some(true)
+    };
+    let detail = if let Some(err) = status.options_error.as_ref().or(status.spot_error.as_ref()) {
+        err.clone()
+    } else if let Some(at) = status.last_success {
+        format!("answering — last answer at {} New York time", new_york(at))
+    } else {
+        "not asked yet — the next refresh asks it".to_string()
+    };
+    let tier = status.greeks_tier.as_ref().map(|t| t.as_str());
+    let greeks_detail = (status.greeks.as_str() == "thetadata").then(|| {
+        if let Some(err) = &status.greeks_error {
+            format!("{err} — every greek is computed by Wingspan")
+        } else {
+            match tier {
+                Some("all") => {
+                    "delta, gamma, theta and vega from Theta Data (Options Pro)".to_string()
+                }
+                Some("first_order") => "delta, theta and vega from Theta Data; gamma computed by \
+                     Wingspan (Options Standard)"
+                    .to_string(),
+                Some(_) => {
+                    "no greeks subscription — every greek is computed by Wingspan".to_string()
+                }
+                None => "not asked yet".to_string(),
+            }
+        }
+    });
+    Some(ThetaDataSettingsStatus {
+        enabled: true,
+        base_url: status.base_url.clone(),
+        reachable,
+        greeks_tier: tier,
+        detail,
+        greeks_detail,
     })
 }
 

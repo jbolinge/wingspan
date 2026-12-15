@@ -6,9 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-# Exposes `wingspan_marketdata::testing` (provider doubles and a sample
-# snapshot) to other crates' tests without shipping them in the library.
-testing = []
+# Exposes `wingspan_marketdata::testing` (provider doubles, a sample
+# snapshot and the fake Theta Terminal) to other crates' tests without
+# shipping them in the library. The fake terminal is a `wiremock` server, so
+# `wiremock` is an optional dependency of this feature ONLY: the shipped
+# binaries (`wingspan-cli`, `wingspan-desktop`) never enable it, and
+# `scripts/check_no_transport.sh` proves their graphs stay free of it.
+testing = ["dep:wiremock"]
 
 [dependencies]
 wingspan-core = { workspace = true }
@@ -18,6 +22,9 @@ async-trait = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
+# Theta Data quotes one `(root, expiry)` group per request; the groups run in
+# parallel (bounded by the client's semaphore).
+futures = { workspace = true }
 reqwest = { workspace = true }
 rust_decimal = { workspace = true }
 serde = { workspace = true }
@@ -25,6 +32,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+wiremock = { workspace = true, optional = true }
 
 [dev-dependencies]
 # This crate's own integration tests use the `testing` doubles, which the

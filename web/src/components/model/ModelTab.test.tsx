@@ -9,7 +9,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, call } from '../../api/client'
-import { mockRequest, resetMockTradeSource } from '../../api/mock'
+import { mockRequest, resetMockTradeSource, setMockGreeksMode } from '../../api/mock'
 import type { TradesResponse } from '../../api/types'
 import { MINUS, expiryKey } from '../../lib/model'
 import { AUTO_EXPIRY, useAppStore } from '../../store/appStore'
@@ -86,6 +86,24 @@ describe('ModelTab', () => {
     // Off the strike window around spot, but held — so never hidden.
     expect(posCell(oct, 8200, 'call')).toHaveTextContent(`${MINUS}1`)
     expect(posCell(oct, 7200, 'call')).toHaveTextContent('')
+  })
+
+  it('shows no greeks-source chip in the demo', async () => {
+    renderWithClient(<ModelTab trades={trades} />)
+    await section(OCT_TITLE)
+    expect(screen.queryByTestId('greeks-source')).not.toBeInTheDocument()
+  })
+
+  it('marks the chain header when the wire says its greeks are Theta Data', async () => {
+    setMockGreeksMode('thetadata')
+    try {
+      renderWithClient(<ModelTab trades={trades} />)
+      await section(OCT_TITLE)
+      const chip = await screen.findByTestId('greeks-source')
+      expect(chip).toHaveTextContent('Greeks: Theta Data (gamma computed)')
+    } finally {
+      setMockGreeksMode('computed')
+    }
   })
 
   // Pos still counts the whole book with nothing selected, but the graph

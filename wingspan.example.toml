@@ -21,6 +21,8 @@
 # still perfectly fine. [schwab] token_config, [yfinance] script, [market]
 # state_dir, [trades] fetch_timeout_secs and [trades] sheet_url have no
 # picker and no settings-card field at all. See docs/DESKTOP.md.
+# [thetadata] base_url is none of these: it is a validated URL, not a path,
+# and the settings card sends it as text (checked again before it is saved).
 
 [trades]
 # The usual way in is the dashboard's Trade source control: you import a
@@ -79,10 +81,29 @@ app_secret_env = "SCHWAB_APP_SECRET"
 # false leaves every refresh to the applications that own the token file.
 refresh = true
 
+[thetadata]
+# Theta Data, through the Theta Terminal v3 running on this machine: SPX spot,
+# SPX/SPXW quotes, the chain's volume and open interest, optionally Theta
+# Data's own greeks, and the history behind the date/time bar (time travel).
+# On by default and first in the default ladders. No credentials: the
+# terminal holds your Theta Data login. See docs/THETADATA.md.
+enabled = true
+# The terminal's address; "/v3" is optional. http:// or https://, a host, no
+# user name/password, query, fragment or any other path — refused otherwise.
+# Keep ONE host spelling (127.0.0.1 or localhost): the terminal refuses a
+# switch between them until it restarts.
+base_url = "http://127.0.0.1:25503/v3"
+# "computed": every greek is Wingspan's own (the default, as before 0.8.0).
+# "thetadata": the greeks you read — positions, totals, weighted vega, the
+# chain, the Model ticket — are Theta Data's where it provides them (delta,
+# theta, vega; gamma too on Options Pro), the rest computed. The risk graph,
+# T+n lines and what-ifs are always computed.
+greeks = "computed"
+
 [tastytrade]
-# A second live source, alongside Schwab. Off by default, and not in the
-# [market] ladders below — turn it on here AND name it in spot_sources /
-# option_sources, or nothing changes.
+# A third live source, after Theta Data and Schwab. Off by default; it is
+# already a rung of the default [market] ladders below, so enabled = true is
+# all it takes (a hand-written ladder must also name "tastytrade").
 #
 # Credentials come from an OAuth2 personal grant: my.tastytrade.com →
 # Manage → My Profile → API → OAuth Applications → new client (scope `read`
@@ -123,17 +144,17 @@ enabled = true
 # script = "bridge/yfinance_bridge.py"
 
 [market]
-# The fallback ladders, best first. Legal names: schwab, tastytrade,
-# yfinance, cache — and, for option_sources only, statement (the marks off
-# your own statements; a statement carries no index quote). `fixture` is not
-# one of them: the synthetic surface belongs to --demo, which writes its own
-# ladders and never reads this table.
-# tastytrade is deliberately absent from
-# the defaults — adding it is one edit here, e.g.
-#   spot_sources = ["tastytrade", "schwab", "yfinance", "cache"]
-#   option_sources = ["tastytrade", "schwab", "yfinance", "cache", "statement"]
-spot_sources = ["schwab", "yfinance", "cache"]
-option_sources = ["schwab", "yfinance", "cache", "statement"]
+# The fallback ladders, best first. Legal names: thetadata, schwab,
+# tastytrade, yfinance, cache — and, for option_sources only, statement (the
+# marks off your own statements; a statement carries no index quote).
+# `fixture` is not one of them: the synthetic surface belongs to --demo, which
+# writes its own ladders and never reads this table. A provider that is off
+# or not configured is still a rung: it says why and the next one is asked.
+# These are the defaults (since 0.8.0). A file that spells out its own lists
+# keeps them; if they leave out thetadata while [thetadata] is enabled, the
+# app notes it (Diagnostics, doctor) with the lines to paste.
+spot_sources = ["thetadata", "schwab", "tastytrade", "yfinance", "cache"]
+option_sources = ["thetadata", "schwab", "tastytrade", "yfinance", "cache", "statement"]
 refresh_secs_open = 15
 refresh_secs_closed = 300
 # Stop fetching while the desktop window is hidden or minimised. Off by

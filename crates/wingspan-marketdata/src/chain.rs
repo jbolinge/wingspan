@@ -1,8 +1,8 @@
 //! Ordered fallback per capability.
 //!
-//! `spot = ["schwab", "yfinance", "cache"]` and
-//! `options = ["schwab", "yfinance", "cache", "statement"]` are two
-//! *independent* ladders, which is what lets the app say `LIVE · Schwab` for
+//! `spot = ["thetadata", "schwab", "tastytrade", "yfinance", "cache"]` and
+//! `options = ["thetadata", "schwab", "tastytrade", "yfinance", "cache",
+//! "statement"]` (the 0.8.0 defaults) are two *independent* ladders, which is what lets the app say `LIVE · Schwab` for
 //! the index and `OFFLINE · statement marks` for the chain in the same breath.
 //!
 //! Every rung that is tried and fails leaves a sentence behind, and the

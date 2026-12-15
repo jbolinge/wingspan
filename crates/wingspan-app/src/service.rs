@@ -59,7 +59,8 @@ pub fn market_snapshot(state: &AppState) -> ApiResult<dto::SnapshotDto> {
         &snapshot,
         state.market.market_open(),
         state.market.in_history(),
-    ))
+    )
+    .with_greeks_mode(state.greeks_mode()))
 }
 
 // ------------------------------------------------------------- time travel
@@ -1074,6 +1075,7 @@ pub async fn option_chain(
         forward: chain.forward,
         rows: dto::chain_rows(&chain.quotes.quotes, &chain.analytics),
         warnings: chain.warning_views(),
+        greeks_source: dto::chain_greeks_source(&chain.analytics),
     })
 }
 

@@ -294,6 +294,8 @@ async fn unpriced_state(option_sources: &[&str]) -> std::sync::Arc<AppState> {
     config.market.spot_sources = Vec::new();
     config.market.option_sources = option_sources.iter().map(|s| (*s).to_string()).collect();
     config.yfinance.enabled = false;
+    // Hermetic: never a real Theta Terminal on 127.0.0.1:25503.
+    config.thetadata.enabled = false;
     let options = AppOptions {
         valuation_date: Some(demo::valuation_date()),
         clock: demo::clock(),
@@ -768,6 +770,7 @@ async fn a_quote_with_no_mark_is_a_missing_quote_too() {
             .expect("still a market"),
         quotes: wingspan_app::state::QuoteIndex::of(&snapshot),
         snapshot,
+        provider_greeks: None,
     };
 
     let (position, warnings) =

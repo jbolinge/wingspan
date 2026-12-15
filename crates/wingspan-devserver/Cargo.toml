@@ -24,6 +24,11 @@ embed-ui = ["dep:rust-embed"]
 [dependencies]
 wingspan-app = { workspace = true }
 wingspan-core = { workspace = true }
+# `testing` brings the fake Theta Terminal (`fake-thetadata`), which serves it
+# on a real socket so the whole app can be driven against it by hand. This
+# crate is dev-only and never shipped; `wingspan-cli` and `wingspan-desktop`
+# take marketdata WITHOUT the feature (`just transport-check` proves it).
+wingspan-marketdata = { workspace = true, features = ["testing"] }
 anyhow = { workspace = true }
 axum = { workspace = true }
 chrono = { workspace = true }

@@ -11,8 +11,9 @@ use serde_json::json;
 use wingspan_app::config;
 use wingspan_app::settings::{
     self, MarketPatch, PricingPatch, RiskGraphPatch, SchwabPatch, SettingsPatch, TastytradePatch,
-    TradesPatch, YFinancePatch,
+    ThetaDataPatch, TradesPatch, YFinancePatch,
 };
+use wingspan_marketdata::GreeksMode;
 
 const SEED: &str = r#"# wingspan settings file, hand-edited on purpose
 # do not remove me
@@ -178,6 +179,11 @@ fn settings_update_never_writes_a_path_field() {
             sandbox: Some(false),
             delayed: Some(false),
             api_version: Some("20250904".into()),
+        }),
+        thetadata: Some(ThetaDataPatch {
+            enabled: Some(true),
+            base_url: Some("http://127.0.0.1:25503".into()),
+            greeks: Some(GreeksMode::ThetaData),
         }),
         yfinance: Some(YFinancePatch {
             enabled: Some(true),
@@ -534,4 +540,125 @@ fn an_empty_market_source_list_is_refused() {
         assert!(err.contains("is empty"), "{err}");
     }
     assert_eq!(before, std::fs::read(&path).unwrap());
+}
+
+// ---------------------------------------------------------------- thetadata
+
+/// The base URL is the one provider setting that arrives from JS as free
+/// text: a valid one is written in its canonical form (with `/v3`, without a
+/// trailing `/`, `localhost` kept as typed), and reloads to what `apply`
+/// computed in memory.
+#[test]
+fn a_thetadata_patch_writes_the_canonical_base_url_and_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = seed(dir.path());
+    let base = config::Config::default();
+    let patch: SettingsPatch = serde_json::from_value(json!({
+        "thetadata": {
+            "enabled": false,
+            "base_url": " http://localhost:25503/ ",
+            "greeks": "thetadata"
+        }
+    }))
+    .unwrap();
+    settings::write_patch_in(dir.path(), &base, &patch).unwrap();
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("# do not remove me"), "{text}");
+    let doc: toml_edit::DocumentMut = text.parse().unwrap();
+    assert_eq!(
+        doc["thetadata"]["base_url"].as_str(),
+        Some("http://localhost:25503/v3")
+    );
+    assert_eq!(doc["thetadata"]["greeks"].as_str(), Some("thetadata"));
+    assert_eq!(doc["thetadata"]["enabled"].as_bool(), Some(false));
+
+    let loaded: config::Config = toml::from_str(&text).unwrap();
+    let applied = settings::apply(&base, &patch);
+    assert_eq!(loaded.thetadata, applied.thetadata);
+    assert_eq!(applied.thetadata.base_url, "http://localhost:25503/v3");
+    assert!(loaded.validate().is_ok());
+}
+
+/// A bad URL is refused with `BadBaseUrl`'s sentence naming what was typed,
+/// and the file is not touched.
+#[test]
+fn a_bad_thetadata_base_url_is_refused_and_writes_nothing() {
+    for (bad, reason) in [
+        (
+            "ftp://127.0.0.1:25503",
+            "it must start with http:// or https://",
+        ),
+        (
+            "http://127.0.0.1:25503/v3/terminal/shutdown",
+            "no path other than /v3",
+        ),
+        ("http://me:pw@127.0.0.1:25503", "user name or password"),
+        ("http://127.0.0.1:25503/v3?format=csv", "query string"),
+        ("   ", "it is empty"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = seed(dir.path());
+        let patch = SettingsPatch {
+            thetadata: Some(ThetaDataPatch {
+                base_url: Some(bad.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let err = settings::write_patch_in(dir.path(), &config::Config::default(), &patch)
+            .expect_err(bad);
+        assert!(err.starts_with("[thetadata] base_url = "), "{err}");
+        assert!(err.contains(bad.trim()), "{err}");
+        assert!(err.contains(reason), "{bad}: {err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SEED, "{bad}");
+    }
+}
+
+/// `greeks` is a closed vocabulary, and the patch type is closed too: serde
+/// refuses anything else before any code runs.
+#[test]
+fn a_thetadata_patch_is_a_closed_shape() {
+    for bad in [
+        json!({"thetadata": {"greeks": "theta"}}),
+        json!({"thetadata": {"greeks": "THETADATA "}}),
+        json!({"thetadata": {"max_in_flight": 8}}),
+        json!({"thetadata": {"path": "/terminal/shutdown"}}),
+    ] {
+        assert!(
+            serde_json::from_value::<SettingsPatch>(bad.clone()).is_err(),
+            "{bad} should have been rejected"
+        );
+    }
+    let ok: SettingsPatch =
+        serde_json::from_value(json!({"thetadata": {"greeks": "computed"}})).unwrap();
+    assert_eq!(
+        ok.thetadata.and_then(|t| t.greeks),
+        Some(GreeksMode::Computed)
+    );
+}
+
+/// The widened rosters: `thetadata` is a provider a `[market]` list may name.
+#[test]
+fn a_market_patch_may_name_thetadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let patch = SettingsPatch {
+        market: Some(MarketPatch {
+            spot_sources: Some(vec!["thetadata".into(), "schwab".into()]),
+            option_sources: Some(vec!["thetadata".into(), "statement".into()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    settings::write_patch_in(dir.path(), &config::Config::default(), &patch).unwrap();
+
+    let bad = SettingsPatch {
+        market: Some(MarketPatch {
+            spot_sources: Some(vec!["theta".into()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let err = settings::write_patch_in(dir.path(), &config::Config::default(), &bad).unwrap_err();
+    assert!(err.contains("thetadata"), "the roster names it: {err}");
 }

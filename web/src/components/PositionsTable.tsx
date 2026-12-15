@@ -2,7 +2,7 @@
  *  expandable leg detail and an explicit selection model. */
 
 import { Fragment, type ReactNode } from 'react'
-import type { Trade } from '../api/types'
+import type { GreeksSource, Trade } from '../api/types'
 import {
   invertIds,
   selectAllIds,
@@ -13,6 +13,7 @@ import {
 } from '../lib/aggregate'
 import { formatDate } from '../lib/dates'
 import { fmtGreek, fmtMoney, fmtPct, fmtPnl, pnlColorClass } from '../lib/format'
+import { greekOriginTitle } from '../lib/greeksSource'
 import { useAppStore } from '../store/appStore'
 import { TradeDetail } from './TradeDetail'
 import { COLUMN_UNITS, GREEK_UNITS } from './units'
@@ -45,6 +46,18 @@ const COLUMNS: Column[] = [
   { key: 'staleness_secs', label: '●', align: 'right', tip: COLUMN_UNITS.staleness },
   { key: 'warnings', label: '⚠', align: 'right', tip: 'Warnings and quarantined orders on this trade.' },
 ]
+
+/** The Δ/Γ/Θ/V header tip gains the origin when the provider supplied it. */
+function withOrigin(column: Column, source: GreeksSource | undefined): Column {
+  const greek =
+    column.key === 'delta' || column.key === 'gamma' || column.key === 'theta' || column.key === 'vega'
+      ? column.key
+      : column.key === 'weighted_vega'
+        ? 'vega'
+        : null
+  const origin = greek ? greekOriginTitle(source, greek) : undefined
+  return origin ? { ...column, tip: `${column.tip} Source: ${origin}.` } : column
+}
 
 function HeaderCell({
   column,
@@ -88,9 +101,13 @@ function HeaderCell({
 export function PositionsTable({
   trades,
   weightedVegaReference,
+  greeksSource,
 }: {
   trades: Trade[]
   weightedVegaReference: string | undefined
+  /** `portfolio_all.greeks_source`: names the origin in the Δ Γ Θ V headers
+   *  when any of them is Theta Data's. */
+  greeksSource?: GreeksSource
 }) {
   const selected = useAppStore((s) => s.selected)
   const setSelected = useAppStore((s) => s.setSelected)
@@ -161,7 +178,7 @@ export function PositionsTable({
               {COLUMNS.map((column) => (
                 <HeaderCell
                   key={column.key}
-                  column={column}
+                  column={withOrigin(column, greeksSource)}
                   sortKey={sortKey}
                   sortDir={sortDir}
                   onSort={setSort}

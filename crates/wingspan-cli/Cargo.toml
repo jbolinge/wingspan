@@ -6,7 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
-# The headless sanity checks: `validate`, `risk`, `doctor`, `dump-contract`.
+# The headless sanity checks: `validate`, `risk`, `doctor`, `thetadata-check`,
+# `dump-contract`.
 # No transport and no GUI — a plain `cargo build -p wingspan-cli` works on a
 # machine with neither WebKitGTK nor a display.
 [[bin]]
@@ -20,6 +21,7 @@ wingspan-pricing = { workspace = true }
 wingspan-marketdata = { workspace = true }
 anyhow = { workspace = true }
 chrono = { workspace = true }
+chrono-tz = { workspace = true }
 clap = { workspace = true }
 csv = { workspace = true }
 rust_decimal = { workspace = true }
@@ -30,6 +32,9 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# The fake Theta Terminal the `thetadata-check` tests run against. Dev-only:
+# the shipped binary never links it (`just transport-check`).
+wingspan-marketdata = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

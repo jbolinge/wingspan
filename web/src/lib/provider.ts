@@ -26,6 +26,7 @@ export interface ProviderPill {
 }
 
 const SOURCE_LABEL: Record<QuoteSource, string> = {
+  thetadata: 'Theta Data',
   schwab: 'Schwab',
   tastytrade: 'tastytrade',
   yfinance: 'yfinance',
@@ -40,6 +41,9 @@ export function sourceLabel(source: QuoteSource | null | undefined): string {
 
 /** Worst source wins: statement > cache > fixture > yfinance > live.
  *
+ *  Theta Data is a live feed too (a local terminal streaming real-time
+ *  quotes), so it ranks level with Schwab and tastytrade.
+ *
  *  tastytrade ranks level with Schwab: both are real-time REST feeds, and
  *  `worstSource` breaks the tie towards `option_source`, the conservative
  *  side. An account that is not entitled to real-time data says so through
@@ -52,6 +56,7 @@ const RANK: Record<QuoteSource, number> = {
   yfinance: 1,
   tastytrade: 0,
   schwab: 0,
+  thetadata: 0,
 }
 
 function worstSource(snapshot: MarketSnapshot): QuoteSource {
@@ -155,6 +160,7 @@ export function providerPill(
     // from a hardcoded name, so the next provider added to `SPOT_SOURCES`
     // cannot silently render as somebody else's. (`sourceLabel('schwab')` is
     // `'Schwab'`, so every existing pill is byte-identical.)
+    case 'thetadata':
     case 'tastytrade':
     case 'schwab':
     default: {

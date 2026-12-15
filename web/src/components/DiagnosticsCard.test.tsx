@@ -92,3 +92,31 @@ describe('DiagnosticsCard', () => {
     expect(invoke).not.toHaveBeenCalled()
   })
 })
+
+describe('DiagnosticsCard Theta Data section', () => {
+  it('renders the Theta Data section like any other, graded rows included', async () => {
+    const rows: DiagnosticsResponse['rows'] = [
+      { grade: 'ok', section: 'Config', name: 'wingspan.toml', detail: 'parsed cleanly' },
+      { grade: 'note', section: 'Theta Data', name: 'base URL', detail: 'http://127.0.0.1:25503/v3' },
+      { grade: 'note', section: 'Theta Data', name: 'terminal', detail: 'not checked; press Run checks' },
+      {
+        grade: 'warn',
+        section: 'Theta Data',
+        name: 'spot ladder',
+        detail: 'not in [market] spot_sources',
+      },
+    ]
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === 'diagnostics' ? { rows } : null,
+    )
+    renderWithClient(<DiagnosticsCard />)
+
+    expect(await screen.findByText('Theta Data')).toBeInTheDocument()
+    const items = await screen.findAllByRole('listitem')
+    expect(items).toHaveLength(4)
+    expect(items[1]).toHaveTextContent('base URL')
+    expect(items[1]).toHaveTextContent('http://127.0.0.1:25503/v3')
+    expect(items[3]).toHaveTextContent('warn')
+    expect(items[3]).toHaveTextContent('not in [market] spot_sources')
+  })
+})

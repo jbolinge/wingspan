@@ -311,7 +311,38 @@ is then the New York date of T, and the book is **assembled as of T**
   the last may be hours old (not on an option chain's response, whose far
   wings are routinely one-sided). **All greeks
   and all curves use our solved IVs so the table and the graph always agree**
-  (invariant: the T+0 curve at spot equals dashboard P&L).
+  (invariant: the T+0 curve at spot equals dashboard P&L) — with one opt-in
+  exception, the displayed-greeks rule below.
+- **Displayed greeks (since 0.8.0, `[thetadata] greeks = "thetadata"`).** The
+  *current* greeks the user reads — each leg's, each trade's and the
+  portfolio's Δ Γ Θ V, weighted vega, the chain's greek columns and the Model
+  ticket's greeks rows — may be Theta Data's. A provider greek is
+  authoritative for a contract **iff** the setting is `thetadata`, the quote
+  behind the number came from the `thetadata` provider (the snapshot's
+  `option_source` or the chain's `source`, live or history), and that quote
+  carries the greek as a finite number. It is decided **per greek, never
+  mixed within one**: on Options Standard delta, theta and vega are Theta
+  Data's and gamma is computed. Everything else is computed: a greek the
+  provider did not send, a contract with no usable Theta Data row
+  (`implied_vol ≤ 0` or missing, a non-finite value, `|iv_error| ≥ 0.1`), a
+  settled leg or one at its settlement instant, every other rung (Schwab,
+  tastytrade, yfinance, the cache, statement marks). Units are Wingspan's,
+  per contract: delta and gamma per index point, theta per calendar day,
+  vega per vol point (Theta Data's vega ÷ 100); a position's greeks are
+  per-contract × qty × multiplier exactly as the model path scales. An XSP
+  leg takes its SPXW proxy's provider greeks × 0.1 (the same homogeneity the
+  model applies); the XSP chain's own-terms columns scale as `as_product`
+  scales model greeks (delta ×1, gamma ×10, theta and vega ÷10). Weighted
+  vega is the displayed vega under the unchanged weights. A chain row whose
+  IV Wingspan could not solve keeps blank greeks even when Theta Data has a
+  row. **Never displayed-greek territory:** the risk graph, T+n lines, the
+  T+0 greek strip, what-ifs and the overlays — they reprice hypothetical
+  spots, dates and vols, so they stay modeled and are byte-identical in both
+  settings; in `thetadata` mode the Model ticket's Total can therefore differ
+  slightly from the T+0 strip at today's spot. Where a number came from is on
+  the wire (`greeks_source`: `computed | thetadata | mixed` — `mixed` only on
+  totals over legs that disagree) and on screen (the "Greeks: Theta Data
+  (gamma computed)" chip).
 - `surface` — one solved IV per quoted contract. A quote whose contract has
   already settled at the snapshot instant (`t = 0`: past its settlement
   instant — 09:30 ET for AM; the close, 16:00 ET or 13:00 ET on an
@@ -582,10 +613,61 @@ Two capabilities, so partial providers compose:
 
 ```rust
 #[async_trait] pub trait SpotSource        { async fn spot(&self, underlying) -> Result<UnderlyingQuote>; fn health(&self) -> Health; }
+// + HistorySource (spot_at, quotes_at, expirations_at, chain_at, close_on, earliest) for time travel
 #[async_trait] pub trait OptionQuoteSource { async fn quotes(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>>; fn health(&self) -> Health; }
 // OptionQuote { contract, bid, ask, last, mark, iv_hint, greeks_hint, as_of }; Health = Ready | Degraded(reason) | Unavailable(reason)
 ```
 
+- **Theta Data** (`SpotSource + OptionQuoteSource + HistorySource`, since
+  0.8.0) — plain `GET`s to the user's own **Theta Terminal v3**
+  (`[thetadata] base_url`, default `http://127.0.0.1:25503/v3`), which holds
+  the Theta Data login, so Wingspan has **no credential of any kind** for
+  it. Every URL is built from a closed set of fourteen read paths
+  (`Endpoint`) — there is no function that takes a path, and `base_url` may
+  carry no path but `/v3`, so `/v3/terminal/shutdown` cannot be asked.
+  Always `format=json` (the terminal defaults to CSV); dates `YYYYMMDD`,
+  times `HH:MM:SS.SSS` New York; response timestamps are New York wall time
+  with 0–3 fractional digits and no zone (→ UTC with `chrono-tz`); numbers
+  are read leniently (number or numeric string), unknown keys ignored. Spot
+  = `/index/snapshot/price?symbol=SPX` (`as_of` = the row's timestamp, a
+  price ≤ 0 is no data), change = last − the prior session's
+  `/index/history/eod` close (cached per date). The book's quotes are **one
+  whole-expiry `/option/snapshot/quote` per `(root, expiry)`** (SPX = AM
+  monthly, SPXW = PM — two roots), filtered to the requested contracts; `0 x
+  0` is no market, `0 x ask` a real zero bid, mark = mid, `as_of` = each
+  row's timestamp (a weekend snapshot is Friday's last quote, honestly
+  aged). XSP is never asked: it is priced off SPXW (`pricing_proxy`). Any
+  group's hard error fails the whole call, and zero quotes is `NoData`, so
+  the ladder falls through rather than publishing a half-priced book.
+  Expirations: `/option/list/expirations` for both roots, kept from today
+  on, settlement from the root and kind from the root and weekday (SPX →
+  monthly, SPXW Friday → weekly, Mon–Thu → daily). The chain adds
+  best-effort `/option/snapshot/ohlc` (volume; `last` = the day's last trade
+  when it traded) and `/option/snapshot/open_interest` (cached per root,
+  expiry and market day); their failure never fails the chain. **Greeks are
+  asked only in `greeks = "thetadata"` mode** (in `computed` mode no greeks
+  request is ever made): one whole-expiry `/option/snapshot/greeks/all` per
+  group — on a 471 the client remembers "no Pro" for its life and asks
+  `/greeks/first_order` from then on (a 471 there too stops greeks
+  entirely) — turned into `greeks_hint` (vega ÷ 100, gamma only from `all`).
+  `iv_hint` is **never** set: a seeded IV solve differs in the tenth
+  decimal, and the risk graph must be byte-identical in both greeks modes. A
+  greeks failure never fails the quotes; it degrades health with `greeks
+  are computed by Wingspan: …`. History (time travel): `/index/at_time/price`
+  and one whole-expiry `/option/at_time/quote` per group at T floored to the
+  minute (09:30:00 zero prints re-asked at 09:31), `/option/list/contracts/quote`
+  for what was listed on T's date (`SPX,SPXW`, falling back to one root at a
+  time on 473/475), `/option/history/greeks/*` in `thetadata` mode,
+  `close_on` from the EOD `close` (the "closing traded price" — not
+  necessarily the official settlement); every answer stamped `as_of = T`; a
+  bounded LRU (512 entries, 60,000 rows) of ended minutes, never errors; a 471, a 472 or nothing
+  is `NoHistory` with the instant in New York time. At most 4 requests in
+  flight (Options Standard's limit), 429/571 retried 3× with deterministic
+  backoff, 10 s snapshot / 60 s history / 2 s connect timeouts. Each
+  terminal status is one actionable sentence (`Theta Terminal is not running
+  at …`, `your Theta Data subscription does not include …`, `that is a v2
+  Theta Terminal; Wingspan needs v3`, …). On by default and first in both
+  default ladders (`docs/THETADATA.md`).
 - **Schwab** (`SpotSource + OptionQuoteSource`) — `GET
   https://api.schwabapi.com/marketdata/v1/quotes?symbols=$SPX,SPX%20%20%20270219P07325000,…`
   (OSI symbols, chunked ≤ 50, 429 backoff, a request budget). The token file
@@ -636,10 +718,10 @@ Two capabilities, so partial providers compose:
   the certification host, which answers 502 for every `/market-data` call and
   is therefore permanently `Degraded`; `[tastytrade] delayed` is the user's own
   statement that the account is not entitled to real-time data, because nothing
-  on the wire says so. **Not in the default chain**: it is off by default and
-  reaches the ladder only when `[tastytrade] enabled = true` *and*
-  `"tastytrade"` is named in `[market] spot_sources`/`option_sources`
-  (`docs/TASTYTRADE.md`).
+  on the wire says so. **Off by default, but a rung of the default chain**
+  since 0.8.0 (third, after Theta Data and Schwab): until `[tastytrade]
+  enabled = true` the rung answers `disabled by [tastytrade] enabled = false`
+  and the chain moves on (`docs/TASTYTRADE.md`).
 - **YFinance** (`SpotSource + OptionQuoteSource`) — `bridge/yfinance_bridge.py`
   (a pinned `yfinance` in a venv; `[yfinance] python` configurable) run as a
   subprocess with a JSON request on stdin; it returns `^SPX` spot and the
@@ -716,9 +798,12 @@ Two capabilities, so partial providers compose:
   unquoted leg under its own interpolation/neighbour rules and says so.
 - **Fixture** (both) — a deterministic synthetic surface for tests, the demo
   book and Playwright.
-- **FallbackChain** — a configured order per capability (`spot = ["schwab",
-  "yfinance", "cache"]`, `options = ["schwab", "yfinance", "cache",
-  "statement"]`; `"tastytrade"` is a legal name in either, named first to lead); `MarketSnapshot { as_of, spot_source, option_source,
+- **FallbackChain** — a configured order per capability (defaults since
+  0.8.0: `spot = ["thetadata", "schwab", "tastytrade", "yfinance", "cache"]`,
+  `options = ["thetadata", "schwab", "tastytrade", "yfinance", "cache",
+  "statement"]` — Theta Data → Schwab → tastytrade → Yahoo Finance; a
+  `wingspan.toml` that spells out its own lists keeps them, with a note when
+  `thetadata` is enabled but missing); `MarketSnapshot { as_of, spot_source, option_source,
   degraded: Vec<reason>, spot, quotes, forwards }` in an `arc_swap`, refreshed
   in the background (15 s in RTH, 5 min otherwise, configurable) and broadcast
   on change. Off hours, spot is the prior close and the banner says so. The

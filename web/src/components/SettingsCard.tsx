@@ -25,7 +25,8 @@ import {
   useTradeSource,
   useUpdateSettings,
 } from '../api/queries'
-import type { PickedPath, SettingsPatch } from '../api/types'
+import type { GreeksMode, PickedPath, SettingsPatch } from '../api/types'
+import { baseUrlProblem } from '../lib/thetaUrl'
 import { isTauri } from '../lib/tauri'
 import { useUiSignals } from '../lib/uiSignals'
 import { Card } from './ui'
@@ -55,6 +56,11 @@ interface TastytradeDraft {
   delayed: boolean
   api_version: string
 }
+interface ThetadataDraft {
+  enabled: boolean
+  base_url: string
+  greeks: GreeksMode
+}
 interface YfinanceDraft {
   enabled: boolean
 }
@@ -79,6 +85,7 @@ interface Draft {
   schwab: SchwabDraft
   tastytrade: TastytradeDraft
   yfinance: YfinanceDraft
+  thetadata: ThetadataDraft
   market: MarketDraft
   pricing: PricingDraft
   risk_graph: RiskGraphDraft
@@ -101,6 +108,7 @@ const EMPTY_DRAFT: Draft = {
     api_version: '',
   },
   yfinance: { enabled: false },
+  thetadata: { enabled: false, base_url: '', greeks: 'computed' },
   market: { refresh_secs_open: 0, refresh_secs_closed: 0, pause_when_hidden: false },
   pricing: {
     risk_free_rate: 0,
@@ -118,6 +126,7 @@ function draftFromPatch(settings: SettingsPatch | undefined): Draft {
     schwab: { ...EMPTY_DRAFT.schwab, ...settings.schwab },
     tastytrade: { ...EMPTY_DRAFT.tastytrade, ...settings.tastytrade },
     yfinance: { ...EMPTY_DRAFT.yfinance, ...settings.yfinance },
+    thetadata: { ...EMPTY_DRAFT.thetadata, ...settings.thetadata },
     market: { ...EMPTY_DRAFT.market, ...settings.market },
     pricing: { ...EMPTY_DRAFT.pricing, ...settings.pricing },
     risk_graph: { ...EMPTY_DRAFT.risk_graph, ...settings.risk_graph },
@@ -154,6 +163,12 @@ function buildPatch(draft: Draft, dirty: ReadonlySet<string>): SettingsPatch {
   if (dirty.has('tastytrade.delayed')) tastytrade.delayed = draft.tastytrade.delayed
   if (dirty.has('tastytrade.api_version')) tastytrade.api_version = draft.tastytrade.api_version
   if (Object.keys(tastytrade).length > 0) patch.tastytrade = tastytrade
+
+  const thetadata: NonNullable<SettingsPatch['thetadata']> = {}
+  if (dirty.has('thetadata.enabled')) thetadata.enabled = draft.thetadata.enabled
+  if (dirty.has('thetadata.base_url')) thetadata.base_url = draft.thetadata.base_url.trim()
+  if (dirty.has('thetadata.greeks')) thetadata.greeks = draft.thetadata.greeks
+  if (Object.keys(thetadata).length > 0) patch.thetadata = thetadata
 
   if (dirty.has('yfinance.enabled')) patch.yfinance = { enabled: draft.yfinance.enabled }
 
@@ -375,6 +390,12 @@ export function SettingsCard() {
   const paths = settings.data?.paths
   const tokenStatus = settings.data?.token_status ?? null
   const tastytradeStatus = settings.data?.tastytrade_status ?? null
+  const thetadataStatus = settings.data?.thetadata_status ?? null
+  // Only a touched field is checked: an untouched one is what the server
+  // already accepted (or refused at load, which is not this form's to repeat).
+  const thetaUrlProblem = dirty.has('thetadata.base_url')
+    ? baseUrlProblem(draft.thetadata.base_url)
+    : null
   const sourceStatus = settings.data?.source_status ?? null
   // `path`, not `kind`: a deployer's `[trades] csv_path` is `kind: 'config'`
   // and is still a file with a folder to reveal. The demo book is the one
@@ -472,6 +493,84 @@ export function SettingsCard() {
 
         <fieldset className="m-0 space-y-1.5 border-0 border-t border-line pt-2">
           <legend className="ws-label mb-1 font-semibold text-fg-strong">Market data</legend>
+          {/* Theta Data is first in the hierarchy (Theta Data → Schwab →
+              tastytrade → Yahoo Finance), so its block comes first. It holds
+              no credential: the Theta Terminal keeps the user's login. */}
+          <p className="ws-label font-semibold text-fg-strong">Theta Data</p>
+          <CheckField
+            label="Theta Data enabled"
+            checked={draft.thetadata.enabled}
+            onChange={(v) => {
+              setDraft((d) => ({ ...d, thetadata: { ...d.thetadata, enabled: v } }))
+              touch('thetadata.enabled')
+            }}
+          />
+          <TextField
+            label="Theta Terminal URL"
+            value={draft.thetadata.base_url}
+            width="20rem"
+            placeholder="http://127.0.0.1:25503/v3"
+            onChange={(v) => {
+              setDraft((d) => ({ ...d, thetadata: { ...d.thetadata, base_url: v } }))
+              touch('thetadata.base_url')
+            }}
+          />
+          {thetaUrlProblem ? (
+            <p role="alert" className="m-0 pl-[8.5rem] text-[11px] text-warn">
+              Theta Terminal URL: {thetaUrlProblem}
+            </p>
+          ) : null}
+          <fieldset className="m-0 flex items-center gap-3 border-0 p-0">
+            <legend className="sr-only">Greeks</legend>
+            <span className="ws-label w-32 shrink-0" aria-hidden="true">
+              Greeks
+            </span>
+            {(
+              [
+                ['computed', 'Computed by Wingspan'],
+                ['thetadata', 'From Theta Data'],
+              ] as const
+            ).map(([value, label]) => (
+              <label key={value} className="flex items-center gap-1.5">
+                <input
+                  type="radio"
+                  name="thetadata-greeks"
+                  value={value}
+                  checked={draft.thetadata.greeks === value}
+                  onChange={() => {
+                    setDraft((d) => ({ ...d, thetadata: { ...d.thetadata, greeks: value } }))
+                    touch('thetadata.greeks')
+                  }}
+                />
+                <span className="text-[12px] text-fg">{label}</span>
+              </label>
+            ))}
+          </fieldset>
+          <p className="m-0 pl-[8.5rem] text-[11px] text-muted">
+            From Theta Data: delta, theta and vega — and gamma with Options Pro — for positions,
+            totals, weighted vega, the chain and the Model ticket. Gamma on Options Standard, the
+            risk graph, T+n lines and what-ifs stay computed by Wingspan.
+          </p>
+          {thetadataStatus ? (
+            <>
+              <p
+                data-testid="thetadata-status"
+                className={`m-0 pl-[8.5rem] text-[11px] ${
+                  thetadataStatus.reachable === false ? 'text-warn' : 'text-muted'
+                }`}
+              >
+                {thetadataStatus.detail}
+              </p>
+              {thetadataStatus.greeks_detail ? (
+                <p className="m-0 pl-[8.5rem] text-[11px] text-muted">
+                  {thetadataStatus.greeks_detail}
+                </p>
+              ) : null}
+            </>
+          ) : null}
+          <p className="ws-label mt-2 border-t border-line pt-2 font-semibold text-fg-strong">
+            Schwab
+          </p>
           <ReadOnlyPath
             label="Token file"
             value={paths?.token_path}
@@ -740,7 +839,7 @@ export function SettingsCard() {
           <button
             type="button"
             className="ws-btn"
-            disabled={updateSettings.isPending || dirty.size === 0}
+            disabled={updateSettings.isPending || dirty.size === 0 || thetaUrlProblem !== null}
             onClick={save}
           >
             {updateSettings.isPending ? 'Saving…' : 'Save'}

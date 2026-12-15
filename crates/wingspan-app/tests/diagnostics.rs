@@ -38,7 +38,13 @@ fn fake_interpreter(dir: &Path) -> PathBuf {
     path
 }
 
-fn loaded_with(config: Config) -> Loaded {
+/// Every test here builds the real provider set, and the "Run checks"
+/// passes reach the providers. Theta Data is on by default, so it is turned
+/// off here: nothing may change outcome because a real Theta Terminal
+/// happens to listen on 127.0.0.1:25503. Its own rows are tested against
+/// the fake terminal in `tests/thetadata.rs`.
+fn loaded_with(mut config: Config) -> Loaded {
+    config.thetadata.enabled = false;
     Loaded {
         config,
         sources: ConfigSources::default(),

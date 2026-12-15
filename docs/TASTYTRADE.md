@@ -7,10 +7,13 @@ chain and with the same status pill. Only `GET /market-data/by-type`,
 option chain**) and `POST /oauth/token` are ever called; the grant is minted
 `read`-only and no trading, account or position endpoint exists in this code.
 
-It is **off by default and not in the default fallback chain**. Turning it on
-is two deliberate acts: `[tastytrade] enabled = true`, and naming
-`"tastytrade"` in `[market] spot_sources` / `option_sources`. Upgrading an
-existing install changes nothing until you do both.
+It is **off by default**, but since 0.8.0 it is **rung 3 of the default
+fallback chain** (`thetadata → schwab → tastytrade → yfinance → …`), so on a
+default install `[tastytrade] enabled = true` is the only act that turns it
+on — and even then it only speaks when Theta Data and Schwab above it fail.
+A `wingspan.toml` that spells out its own `[market] spot_sources` /
+`option_sources` keeps that order: there you must also name `"tastytrade"`
+in those lists, or it is never asked.
 
 ## What you need
 
@@ -67,9 +70,11 @@ sandbox = false          # api.cert.tastyworks.com serves no market data
 delayed = false          # only you can tell us; there is no wire marker
 api_version = "20250904" # Accept-Version; empty sends no header
 
-[market]
-spot_sources = ["tastytrade", "schwab", "yfinance", "cache"]
-option_sources = ["tastytrade", "schwab", "yfinance", "cache", "statement"]
+# Optional. The default ladders already name tastytrade (rung 3); write your
+# own only to change the order, e.g. to ask tastytrade before Schwab:
+# [market]
+# spot_sources = ["thetadata", "tastytrade", "schwab", "yfinance", "cache"]
+# option_sources = ["thetadata", "tastytrade", "schwab", "yfinance", "cache", "statement"]
 ```
 
 **One env file may serve both providers.** `[tastytrade] env_file` and
@@ -395,7 +400,7 @@ appear in these rows; never a token, never a secret, never a client-id value.
 
 | what you see | what it means |
 |---|---|
-| `not enabled ([tastytrade] enabled = false)` | the default. Set `enabled = true` **and** name `tastytrade` in `[market] spot_sources`/`option_sources`. |
+| `not enabled ([tastytrade] enabled = false)` | the default. Set `enabled = true`; with the default ladders that is all. A hand-written `[market] spot_sources`/`option_sources` must also name `tastytrade`. |
 | `$TASTYTRADE_CLIENT_SECRET and $TASTYTRADE_REFRESH_TOKEN are not set` | neither the real environment nor any `env_file` supplied them — or they are set but blank. |
 | `[tastytrade] env_file … does not exist` | the picker wrote a path that has since moved. The credentials may still resolve from the real environment or from `[schwab] env_file`. Picking the file again rebuilds the app and the row goes away — the sentence describes the config the running app holds, not the one it booted on. |
 | `tastytrade rejected our credentials (…)`, provider `Unavailable` | an auth-shaped rejection. Check the client secret and the refresh token; if the grant was deleted at `my.tastytrade.com`, create a new one. The cooldown is at its cap — do not retry in a loop. |
