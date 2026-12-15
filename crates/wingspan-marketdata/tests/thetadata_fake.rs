@@ -305,7 +305,7 @@ async fn subscription_tiers_and_mdds_reach_the_user_as_sentences() {
     let err = theta.spot("SPX").await.unwrap_err();
     assert_eq!(
         err.to_string(),
-        "thetadata returned HTTP 471: your Theta Data subscription does not include real-time SPX index data (Indices Standard or Pro)"
+        "thetadata returned HTTP 403: your Theta Data subscription does not include real-time SPX index data (Indices Standard or Pro)"
     );
     // The options are fine.
     assert_eq!(theta.quotes(&book()).await.unwrap().len(), book().len());
@@ -450,7 +450,7 @@ async fn the_probe_does_not_take_no_data_for_a_greeks_tier() {
 
 /// Indices Value has the at-time/history price but no price snapshot (the
 /// vendor's access table; `/index/snapshot/price` is `x-min-subscription:
-/// standard`): live spot is a 471 and comes from the next rung, while time
+/// standard`): live spot is refused and comes from the next rung, while time
 /// travel still has SPX.
 #[tokio::test]
 async fn indices_value_has_no_live_spot_but_has_history() {
@@ -462,7 +462,7 @@ async fn indices_value_has_no_live_spot_but_has_history() {
     let theta = client(&fake, GreeksMode::Computed);
     let err = theta.spot("SPX").await.unwrap_err();
     assert!(
-        matches!(err, MarketDataError::Http { status: 471, .. }),
+        matches!(err, MarketDataError::Http { status: 403, .. }),
         "{err}"
     );
     let index = theta.probe(true).await.index.unwrap();

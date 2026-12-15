@@ -911,6 +911,92 @@ async fn options_standard_downgrades_to_first_order_once_and_for_good() {
     assert_closed_set(&server).await;
 }
 
+/// What a real v3 terminal on Options Standard answers `/greeks/all` with
+/// (2026-12-14): **403**, not the documented 471, a sentence of its own, and
+/// a content type that says JSON. On 0.8.0 this was "a greeks failure", so
+/// `greeks = "thetadata"` never got any greeks at all.
+const REAL_REFUSAL: &str = "Requesting an option endpoint requiring a professional subscription, \
+                            but you only have a STANDARD subscription. Please consider \
+                            upgrading! ( https://www.thetadata.net/subscribe )";
+
+fn real_refusal() -> ResponseTemplate {
+    ResponseTemplate::new(403).set_body_raw(REAL_REFUSAL.as_bytes().to_vec(), "application/json")
+}
+
+#[tokio::test]
+async fn a_real_terminals_403_is_the_options_standard_downgrade() {
+    let server = serve(|r| match path_of(r) {
+        "/option/snapshot/quote" => json(&sep18_quotes()),
+        "/option/snapshot/greeks/all" => real_refusal(),
+        "/option/snapshot/greeks/first_order" => json(&sep18_greeks(false)),
+        _ => text(404, "NO_IMPL"),
+    })
+    .await;
+    let theta = greeks_client(&server);
+    let quotes = theta.quotes(&book()).await.unwrap();
+    let put = quotes
+        .iter()
+        .find(|q| q.contract == contract("SPXW", sep18(), 6425, Right::Put))
+        .unwrap();
+    let hint = put
+        .greeks_hint
+        .expect("first-order greeks after the refusal");
+    assert!(hint.delta.is_some() && hint.theta.is_some() && hint.vega.is_some());
+    assert_eq!(hint.gamma, None, "gamma is Options Pro's");
+    let status = theta.status();
+    assert_eq!(status.greeks_tier, Some(GreeksTier::FirstOrder));
+    assert_eq!(
+        status.greeks_error, None,
+        "a refusal of /all is not an error"
+    );
+    assert_eq!(OptionQuoteSource::health(&theta), Health::Ready);
+
+    // Learnt once: /all is never asked again.
+    theta.quotes(&book()).await.unwrap();
+    assert_eq!(
+        requests_to(&server, Endpoint::OptionSnapshotGreeksAll)
+            .await
+            .len(),
+        1
+    );
+    assert_eq!(
+        requests_to(&server, Endpoint::OptionSnapshotGreeksFirstOrder)
+            .await
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_403_on_both_greeks_endpoints_is_no_greeks_subscription() {
+    let server = serve(|r| match path_of(r) {
+        "/option/snapshot/quote" => json(&sep18_quotes()),
+        "/option/snapshot/greeks/all" | "/option/snapshot/greeks/first_order" => real_refusal(),
+        _ => text(404, "NO_IMPL"),
+    })
+    .await;
+    let theta = greeks_client(&server);
+    let quotes = theta.quotes(&book()).await.unwrap();
+    assert_eq!(quotes.len(), 3, "the quotes are still served");
+    assert!(quotes.iter().all(|q| q.greeks_hint.is_none()));
+    let status = theta.status();
+    assert_eq!(status.greeks_tier, Some(GreeksTier::Unavailable));
+    assert_eq!(
+        status.greeks_error.as_deref(),
+        Some(
+            "thetadata returned HTTP 403: your Theta Data subscription does not include option \
+             greeks (Options Standard or Pro)"
+        )
+    );
+    theta.quotes(&book()).await.unwrap();
+    let greeks_requests = requests(&server)
+        .await
+        .into_iter()
+        .filter(|(p, _)| p.contains("greeks"))
+        .count();
+    assert_eq!(greeks_requests, 2, "never asked again");
+}
+
 #[tokio::test]
 async fn options_pro_gets_gamma_from_greeks_all() {
     let server = book_server(200, 200).await;

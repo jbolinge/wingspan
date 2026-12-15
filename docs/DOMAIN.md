@@ -647,20 +647,23 @@ Two capabilities, so partial providers compose:
   expiry and market day); their failure never fails the chain. **Greeks are
   asked only in `greeks = "thetadata"` mode** (in `computed` mode no greeks
   request is ever made): one whole-expiry `/option/snapshot/greeks/all` per
-  group — on a 471 the client remembers "no Pro" for its life and asks
-  `/greeks/first_order` from then on (a 471 there too stops greeks
-  entirely) — turned into `greeks_hint` (vega ÷ 100, gamma only from `all`).
+  group — on a tier refusal (HTTP 403 from a real terminal; the vendor
+  documents 471, and both are taken) the client remembers "no Pro" for its
+  life and asks `/greeks/first_order` from then on (a refusal there too
+  stops greeks entirely) — turned into `greeks_hint` (vega ÷ 100, gamma only from `all`).
   `iv_hint` is **never** set: a seeded IV solve differs in the tenth
   decimal, and the risk graph must be byte-identical in both greeks modes. A
   greeks failure never fails the quotes; it degrades health with `greeks
   are computed by Wingspan: …`. History (time travel): `/index/at_time/price`
   and one whole-expiry `/option/at_time/quote` per group at T floored to the
-  minute (09:30:00 zero prints re-asked at 09:31), `/option/list/contracts/quote`
+  minute (a request for 09:30 is read at 09:31, spot and options alike: at
+  the bell the index has not printed and the quotes are the overnight
+  session's last), `/option/list/contracts/quote`
   for what was listed on T's date (`SPX,SPXW`, falling back to one root at a
   time on 473/475), `/option/history/greeks/*` in `thetadata` mode,
   `close_on` from the EOD `close` (the "closing traded price" — not
   necessarily the official settlement); every answer stamped `as_of = T`; a
-  bounded LRU (512 entries, 60,000 rows) of ended minutes, never errors; a 471, a 472 or nothing
+  bounded LRU (512 entries, 60,000 rows) of ended minutes, never errors; a refusal (403/471), a 472 or nothing
   is `NoHistory` with the instant in New York time. At most 4 requests in
   flight (Options Standard's limit), 429/571 retried 3× with deterministic
   backoff, 10 s snapshot / 60 s history / 2 s connect timeouts. Each

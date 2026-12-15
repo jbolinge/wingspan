@@ -12,9 +12,13 @@
 //! * **Every answer is stamped `as_of = at`** — the quote *is* the market at
 //!   that instant (the [`HistorySource`] rule). The row's own timestamp (the
 //!   real quote time, at or before `at`) is not used.
-//! * **The open prints late.** At exactly 09:30:00 the index has usually not
-//!   printed and OPRA sends `0 x 0` quotes, so a 09:30 spot — or an options
-//!   group whose every row is `0 x 0` — is asked once more at 09:31.
+//! * **The open is read a minute in.** At exactly 09:30:00 the index has
+//!   not printed (a real terminal answers 472) and an option's "at or
+//!   before" quote is its last one of the overnight session, stamped 09:25 —
+//!   five minutes and one opening older than the first index print. So a
+//!   request for 09:30 is answered from 09:31, spot and options alike
+//!   ([`Minute::traded`]): one consistent moment instead of a 09:31 index
+//!   against 09:25 quotes.
 //! * **The past never changes**, so the parsed answers are kept in the
 //!   client's bounded LRU ([`HistoryCache`](super::HistoryCache)): stepping
 //!   back and forth through the bar costs nothing the second time. An error
@@ -47,7 +51,7 @@ use wingspan_core::market::{Health, OptionQuote, UnderlyingQuote};
 
 use super::live::{GreeksByStrike, GreeksCall};
 use super::wire::{ny_to_utc, utc_to_ny, ContractRows, ListContractRow, PriceRow, QuoteRow};
-use super::{Endpoint, HistoryKey, Query, ThetaData};
+use super::{refused, Endpoint, HistoryKey, Query, ThetaData};
 use crate::error::{MarketDataError, Result};
 use crate::history::HistorySource;
 use crate::provider::THETADATA;
@@ -77,11 +81,16 @@ impl Minute {
         }
     }
 
-    /// The same day, one minute later (the open's retry).
-    fn next(self) -> Self {
-        Self {
-            date: self.date,
-            time: self.time + Duration::minutes(1),
+    /// The minute a request for this one is answered from: itself, except
+    /// the opening bell, which is read at 09:31 (see the module docs).
+    fn traded(self) -> Self {
+        if self.time == OPEN {
+            Self {
+                date: self.date,
+                time: self.time + Duration::minutes(1),
+            }
+        } else {
+            self
         }
     }
 
@@ -92,10 +101,6 @@ impl Minute {
             self.date.format("%Y-%m-%d"),
             self.time.format("%H:%M")
         )
-    }
-
-    fn is_open(self) -> bool {
-        self.time == OPEN
     }
 
     /// The instant this minute ends.
@@ -119,16 +124,27 @@ impl ThetaData {
         }
     }
 
-    /// A 471 in history is "not in your subscription" at that minute (it may
-    /// only be that the date is before the subscription's first one); every
-    /// other error passes through.
+    /// A tier refusal (403; 471 in the vendor's documentation) in history is
+    /// "not in your subscription" at that minute — on a real terminal it is
+    /// what a date before the subscription's first one answers; every other
+    /// error passes through.
     fn history_error(endpoint: Endpoint, err: MarketDataError, when: Minute) -> MarketDataError {
         match err {
-            MarketDataError::Http { status: 471, .. } => Self::no_history(format!(
-                "{} at {} is not in your Theta Data subscription",
-                endpoint.subscription_need(),
-                when.said()
-            )),
+            err if refused(&err) => {
+                let what = match endpoint {
+                    Endpoint::IndexAtTimePrice | Endpoint::IndexHistoryEod => "SPX index history",
+                    Endpoint::OptionHistoryGreeksFirstOrder | Endpoint::OptionHistoryGreeksAll => {
+                        "option greeks history"
+                    }
+                    Endpoint::OptionListContractsQuote => "the option contract list",
+                    _ => "option quote history",
+                };
+                Self::no_history(format!(
+                    "your Theta Data subscription does not cover {what} at {} — the date may \
+                     be before the subscription's first one",
+                    when.said()
+                ))
+            }
             other => other,
         }
     }
@@ -218,36 +234,6 @@ impl ThetaData {
         Ok(entries)
     }
 
-    /// The group at `when`, and the minute it was really taken at: at
-    /// exactly 09:30 an answer with no market in it is asked again at 09:31.
-    async fn at_time_group(
-        &self,
-        root: &str,
-        expiry: NaiveDate,
-        when: Minute,
-    ) -> Result<(QuoteEntries, Minute)> {
-        let entries = self.at_time_entries(root, expiry, when).await?;
-        if when.is_open() && !Self::has_market(&entries) {
-            let later = when.next();
-            match self.at_time_entries(root, expiry, later).await {
-                Ok(retry) if !retry.is_empty() => return Ok((retry, later)),
-                Err(err) if entries.is_empty() => return Err(err),
-                _ => {}
-            }
-        }
-        Ok((entries, when))
-    }
-
-    /// Whether any row of the answer has a bid or an ask.
-    fn has_market(entries: &[ContractRows<QuoteRow>]) -> bool {
-        let positive = |v: Option<Decimal>| v.is_some_and(|d| d > Decimal::ZERO);
-        entries.iter().any(|e| {
-            e.data
-                .last()
-                .is_some_and(|row| positive(row.bid) || positive(row.ask))
-        })
-    }
-
     /// Theta Data's greeks for one group at one minute (`thetadata` mode
     /// only; `computed` asks nothing). Kept per minute like the quotes, but
     /// only a non-empty answer.
@@ -278,24 +264,19 @@ impl ThetaData {
         greeks
     }
 
-    /// One group, quotes and greeks together, as `(entries, greeks)`.
+    /// One group, quotes and greeks together, as `(entries, greeks)`, read
+    /// at the minute `when` is answered from ([`Minute::traded`]).
     async fn group_at(
         &self,
         root: &str,
         expiry: NaiveDate,
         when: Minute,
     ) -> Result<(QuoteEntries, GreeksByStrike)> {
-        let quotes = self.at_time_group(root, expiry, when);
+        let when = when.traded();
+        let quotes = self.at_time_entries(root, expiry, when);
         let greeks = self.greeks_at(root, expiry, when);
         let (quotes, greeks) = futures::join!(quotes, greeks);
-        let (entries, used) = quotes?;
-        // The open's retry moved the quotes a minute on: so do the greeks.
-        let greeks = if used == when {
-            greeks
-        } else {
-            self.greeks_at(root, expiry, used).await
-        };
-        Ok((entries, greeks))
+        Ok((quotes?, greeks))
     }
 
     fn entry_in(entry: &ContractRows<QuoteRow>, root: &str, expiry: NaiveDate) -> bool {
@@ -407,11 +388,8 @@ impl ThetaData {
 
     async fn spot_at_inner(&self, underlying: &str, at: DateTime<Utc>) -> Result<UnderlyingQuote> {
         let when = Minute::of(at);
-        let mut last = Self::positive_price(&self.price_rows(underlying, when).await?);
-        if last.is_none() && when.is_open() {
-            // The first print lands just after the bell.
-            last = Self::positive_price(&self.price_rows(underlying, when.next()).await?);
-        }
+        // The first print lands just after the bell: 09:30 is read at 09:31.
+        let last = Self::positive_price(&self.price_rows(underlying, when.traded()).await?);
         let Some(last) = last else {
             return Err(Self::no_history(format!(
                 "no {underlying} index level at {}",
