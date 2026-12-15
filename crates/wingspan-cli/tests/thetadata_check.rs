@@ -161,7 +161,7 @@ async fn a_standard_terminal_passes_every_required_endpoint() {
     // Options Standard has no gamma: the optional `greeks all` fails with the
     // subscription sentence, and that is not a failed run.
     let all = line_with(text, "greeks all (Options Pro)");
-    assert!(all.starts_with("FAIL  471 "), "{all}");
+    assert!(all.starts_with("FAIL  403 "), "{all}");
     assert!(
         text.contains("your Theta Data subscription does not include gamma"),
         "{text}"
@@ -254,7 +254,7 @@ async fn an_options_pro_terminal_also_gives_gamma() {
     );
     assert!(text.contains("Result: PASS — "), "{text}");
     assert!(
-        text.trim_end().ends_with("0 of 12 optional checks failed"),
+        text.trim_end().ends_with("0 of 14 optional checks failed"),
         "{text}"
     );
     let contract = text
@@ -286,7 +286,7 @@ async fn a_value_terminal_fails_the_greeks_check_and_exits_nonzero() {
     assert_eq!(run.code, 1, "{}", run.stdout);
     let text = &run.stdout;
     let line = line_with(text, "greeks first order, SPXW");
-    assert!(line.starts_with("FAIL  471 "), "{line}");
+    assert!(line.starts_with("FAIL  403 "), "{line}");
     assert!(
         text.contains(
             "your Theta Data subscription does not include option greeks (Options Standard or Pro)"
@@ -324,7 +324,7 @@ async fn no_indices_subscription_fails_the_spot_and_skips_what_needs_it() {
     assert_eq!(run.code, 1, "{}", run.stdout);
     let text = &run.stdout;
     let spot = line_with(text, "SPX live price");
-    assert!(spot.starts_with("FAIL  471 "), "{spot}");
+    assert!(spot.starts_with("FAIL  403 "), "{spot}");
     assert!(
         text.contains("does not include real-time SPX index data (Indices Standard or Pro)"),
         "{text}"
@@ -518,11 +518,12 @@ async fn the_check_only_asks_for_read_endpoints_and_always_as_json() {
     }
     // The index at 10:00, 12:00, 16:00 and 09:30 on the previous day and
     // before Indices Pro's first date; the options at the same three times,
-    // under the AM root, at 09:30, and before Options Standard's first date.
+    // under the AM root, at 09:30, before Options Standard's first date, and
+    // once more for the single-contract timing check.
     // (Today's-session checks are skipped here: the CLI runs on the real
     // clock while the fake's latest print is from its own frozen Monday.)
     assert_eq!(fake.requests_to(Endpoint::IndexAtTimePrice).len(), 5);
-    assert_eq!(fake.requests_to(Endpoint::OptionAtTimeQuote).len(), 6);
+    assert_eq!(fake.requests_to(Endpoint::OptionAtTimeQuote).len(), 7);
     assert!(
         line_with(&run.stdout, "SPX earlier today").starts_with("SKIP"),
         "{}",

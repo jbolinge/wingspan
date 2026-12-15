@@ -20,7 +20,7 @@
 //! * **greeks** — only when `[thetadata] greeks = "thetadata"`: one
 //!   whole-expiry `/option/snapshot/greeks/all` per group, falling back for
 //!   the life of the client to `/greeks/first_order` the first time `all`
-//!   answers 471 (Options Standard has no gamma). In `computed` mode **no
+//!   refuses it (Options Standard has no gamma; HTTP 403 on a real terminal, 471 in the vendor's documentation — see [`is_tier_refusal`]). In `computed` mode **no
 //!   greeks request is ever made**;
 //! * **the past** — see `history.rs` (at-time quotes, the contract list of a
 //!   date, historical greeks).
@@ -42,7 +42,7 @@
 //!   Data's `implied_vol` only decides whether a greeks row is usable.
 //!
 //! Errors are sentences the user reads verbatim: "Theta Terminal is not
-//! running at …" for a refused connection, the subscription a 471 means is
+//! running at …" for a refused connection, the subscription a refusal (403/471) means is
 //! missing, and so on (the table is [`ThetaData::status_error`]). 429 and 571
 //! are retried with the shared deterministic backoff, under an in-client
 //! semaphore ([`DEFAULT_MAX_IN_FLIGHT`], Options Standard's four), and
@@ -115,6 +115,23 @@ pub const HISTORY_CACHE_ROWS: usize = 60_000;
 /// The detail of a refused connection starts with this.
 const NOT_RUNNING: &str = "Theta Terminal is not running at ";
 
+/// Whether an HTTP status is the terminal refusing a request because the
+/// subscription's tier does not cover it. The vendor's documentation says
+/// 471; a real v3 terminal (seen 2026-12-14) answers **403**, with a sentence
+/// of its own ("Requesting an option endpoint requiring a professional
+/// subscription, but you only have a STANDARD subscription…"), for an
+/// endpoint above the tier and for a date before the tier's first one alike.
+/// Both statuses mean the same thing everywhere in this client.
+#[must_use]
+pub const fn is_tier_refusal(status: u16) -> bool {
+    matches!(status, 403 | 471)
+}
+
+/// [`is_tier_refusal`] of an error.
+pub(crate) fn refused(err: &MarketDataError) -> bool {
+    matches!(err, MarketDataError::Http { status, .. } if is_tier_refusal(*status))
+}
+
 // ------------------------------------------------------------- settings
 
 /// `[thetadata] greeks`: whose displayed greeks the user wants.
@@ -164,9 +181,9 @@ impl std::str::FromStr for GreeksMode {
 pub enum GreeksTier {
     /// `/greeks/all` answered: Options Pro — gamma from Theta Data.
     All,
-    /// `/greeks/all` was 471, `first_order` answered: Options Standard.
+    /// `/greeks/all` was refused, `first_order` answered: Options Standard.
     FirstOrder,
-    /// `first_order` was 471 too: no greeks subscription (sticky).
+    /// `first_order` was refused too: no greeks subscription (sticky).
     Unavailable,
 }
 
@@ -339,8 +356,8 @@ pub struct ThetaDataStatus {
     /// Last options failure (quotes, listing, chain, history); cleared by an
     /// options success.
     pub options_error: Option<String>,
-    /// Why greeks are not Theta Data's (first_order 471, timeout, 5xx,
-    /// decode); cleared by a greeks success. Never set by a `/greeks/all` 471.
+    /// Why greeks are not Theta Data's (first_order refused, timeout, 5xx,
+    /// decode); cleared by a greeks success. Never set by a refused `/greeks/all`.
     pub greeks_error: Option<String>,
     pub last_success: Option<DateTime<Utc>>,
     /// The last failed request could not connect at all.
@@ -550,9 +567,9 @@ pub struct ThetaData {
     /// Serializes the read-modify-write of `status`.
     status_edit: Mutex<()>,
     /// Held while the sticky greeks tier is being learnt, so concurrent
-    /// groups spend one `/greeks/all` 471 between them, not one each.
+    /// groups spend one refused `/greeks/all` between them, not one each.
     tier_gate: tokio::sync::Mutex<()>,
-    /// Outright failures (not 471) of a tier-learning `/greeks/all`; a group
+    /// Outright failures (not a refusal) of a tier-learning `/greeks/all`; a group
     /// that waited at `tier_gate` while one happened does not repeat it.
     tier_failures: AtomicU64,
     /// Prior-session closes, per date. Only `Some` answers are kept.
@@ -889,7 +906,7 @@ impl ThetaData {
             ),
             410 => "that is a v2 Theta Terminal; Wingspan needs v3".to_string(),
             470 => format!("the Theta Terminal reported a general error: {body}"),
-            471 => format!(
+            403 | 471 => format!(
                 "your Theta Data subscription does not include {}",
                 endpoint.subscription_need()
             ),
@@ -1151,7 +1168,7 @@ impl ThetaData {
                 ),
             },
             Err(err) => {
-                let detail = if matches!(err, MarketDataError::Http { status: 471, .. }) {
+                let detail = if refused(&err) {
                     format!(
                         "{} — spot comes from the next rung",
                         Self::check_sentence(&err)
@@ -1169,7 +1186,8 @@ impl ThetaData {
     /// *after* today (today's 0DTE drops out of the snapshots once its
     /// session ends — RESEARCH §5 — and an evening check would then ask a
     /// contract that has no data). Only a non-empty 2xx proves an endpoint
-    /// is in the subscription and only a 471 proves it is not: a 472 or an
+    /// is in the subscription and only a refusal (403, or the documented
+    /// 471) proves it is not: a 472 or an
     /// empty answer proves nothing, so it never counts as a pass.
     async fn probe_greeks(&self, spot: Option<Decimal>) -> SubscriptionCheck {
         let not_ok = |detail: String| SubscriptionCheck { ok: false, detail };
@@ -1252,7 +1270,7 @@ impl ThetaData {
     async fn probe_greeks_endpoint(&self, endpoint: Endpoint, query: Query) -> GreeksProbe {
         match self.exchange(endpoint, &query, PROBE_TIMEOUT).await {
             Err(err) => GreeksProbe::Error(err),
-            Ok(ex) if ex.status == 471 => GreeksProbe::Refused,
+            Ok(ex) if is_tier_refusal(ex.status) => GreeksProbe::Refused,
             Ok(ex) => match self.json_answer(endpoint, &ex) {
                 Ok(rows) if rows.is_empty() => GreeksProbe::NoData,
                 Ok(_) => GreeksProbe::Granted,
@@ -1266,7 +1284,7 @@ impl ThetaData {
 enum GreeksProbe {
     /// A 2xx with rows: the endpoint is in the subscription.
     Granted,
-    /// 471: it is not.
+    /// 403 or 471: it is not.
     Refused,
     /// 472 or an empty answer: nothing either way.
     NoData,
@@ -1390,6 +1408,14 @@ mod tests {
             "thetadata returned HTTP 471: your Theta Data subscription does not include \
              option quotes (Options Value or better)"
         );
+        // What a real terminal sends for the same thing.
+        assert_eq!(
+            sentence(403),
+            "thetadata returned HTTP 403: your Theta Data subscription does not include \
+             option quotes (Options Value or better)"
+        );
+        assert!(is_tier_refusal(403) && is_tier_refusal(471));
+        assert!(!is_tier_refusal(472) && !is_tier_refusal(401) && !is_tier_refusal(404));
         assert!(sentence(473).ends_with("refused the request's parameters: BODY TEXT"));
         assert!(sentence(474).ends_with("Theta Terminal has lost its connection to Theta Data"));
         assert!(sentence(475).ends_with("could not parse the request: BODY TEXT"));

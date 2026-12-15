@@ -4,10 +4,12 @@
 //! Everything is synthesized from the fixture at the instant asked for
 //! (`fixture.history_spot(T')`, `fixture.quote_at_spot(c, S, T')`), so a
 //! test computes its expectation from the same surface. The vendor's own
-//! rules are kept: a request for a future instant, a non-trading day or a
-//! date before the tier's first one is 472; at exactly 09:30:00 the index has
-//! not printed (`price 0.0`) and every option row is `0 x 0`; an AM-settled
-//! contract has no data on its own expiry date.
+//! rules are kept, as a real terminal showed them (2026-12-14): a request
+//! for a future instant or a non-trading day is 472; a date before the
+//! tier's first one is 472 for the index and a 403 refusal for options; at
+//! exactly 09:30:00 the index has not printed (472) and an option's quote is
+//! its last pre-open one, stamped 09:25; an AM-settled contract has no data
+//! on its own expiry date.
 
 use std::collections::BTreeSet;
 
@@ -19,8 +21,8 @@ use wingspan_core::calendar::{is_trading_day, market_date, open_instant};
 use wingspan_core::contract::{settlement_for_root, OptionContract, Right, Settlement};
 
 use super::{
-    contract_entry, first_date_indices, first_date_options, greeks_row, no_data, quote_row, render,
-    round_cents, FakeState, Params,
+    before_first_date_options, contract_entry, first_date_indices, first_date_options, greeks_row,
+    no_data, quote_row, render, round_cents, FakeState, Params,
 };
 use crate::thetadata::wire::ny_to_utc;
 use crate::thetadata::Endpoint;
@@ -95,14 +97,11 @@ fn index_at_time(state: &FakeState, params: &Params) -> Answer {
     let mut rows = Vec::new();
     for day in days(start, end) {
         let at = instant(day, tau);
-        if !is_trading_day(day) || day < first || at > now {
+        // At the bell itself the index has not printed yet: no row.
+        if !is_trading_day(day) || day < first || at > now || tau == OPEN {
             continue;
         }
-        let price = if tau == OPEN {
-            0.0
-        } else {
-            round_cents(state.fixture().history_spot(at))
-        };
+        let price = round_cents(state.fixture().history_spot(at));
         rows.push(json!({
             "sequence": 0, "condition": 0, "size": 0, "exchange": 5,
             "price": price,
@@ -119,7 +118,10 @@ fn index_at_time(state: &FakeState, params: &Params) -> Answer {
 fn list_contracts(state: &FakeState, params: &Params) -> Answer {
     let date = params.date("date")?;
     let now = state.now();
-    if date > market_date(now) || date < first_date_options(state.options_tier()) {
+    if date < first_date_options(state.options_tier()) {
+        return Err(before_first_date_options(state.options_tier()));
+    }
+    if date > market_date(now) {
         return Err(no_data());
     }
     let fixture = state.fixture();
@@ -201,21 +203,27 @@ fn at_time_quote(state: &FakeState, params: &Params) -> Answer {
     let (start, end) = day_range(params)?;
     let tau = params.time("time_of_day")?;
     let first = first_date_options(state.options_tier());
+    if start < first {
+        return Err(before_first_date_options(state.options_tier()));
+    }
     let now = state.now();
     let mut entries: Vec<(OptionContract, Vec<Value>)> = Vec::new();
     for day in days(start, end) {
         let at = instant(day, tau);
-        if !is_trading_day(day) || day < first || at > now {
+        if !is_trading_day(day) || at > now {
             continue;
         }
         let spot = state.fixture().history_spot(at);
+        // "At or before": at the bell the latest quote is the last one of
+        // the overnight session, five minutes old.
+        let stamped = if tau == OPEN {
+            at - Duration::minutes(5)
+        } else {
+            at
+        };
         for contract in contracts_at(state, params, &root, expiry, at)? {
-            let mut q = state.fixture().quote_at_spot(&contract, spot, at);
-            if tau == OPEN {
-                q.bid = None;
-                q.ask = None;
-            }
-            let row = quote_row(&q, at);
+            let q = state.fixture().quote_at_spot(&contract, spot, at);
+            let row = quote_row(&q, stamped);
             match entries.iter_mut().find(|(c, _)| *c == contract) {
                 Some((_, data)) => data.push(row),
                 None => entries.push((contract, vec![row])),
@@ -243,7 +251,10 @@ fn history_greeks(state: &FakeState, params: &Params, all: bool) -> Answer {
     let to = params.time("end_time")?;
     let first = first_date_options(state.options_tier());
     let now = state.now();
-    if !is_trading_day(day) || day < first {
+    if day < first {
+        return Err(before_first_date_options(state.options_tier()));
+    }
+    if !is_trading_day(day) {
         return Err(no_data());
     }
     let mut entries: Vec<(OptionContract, Vec<Value>)> = Vec::new();

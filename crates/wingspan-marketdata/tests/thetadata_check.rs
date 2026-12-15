@@ -75,18 +75,21 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
             "option quotes at 12:00 on 2026-08-28, SPXW 2026-09-04",
             "option quotes at 16:00 on 2026-08-28, SPXW 2026-09-04",
             "historical greeks at 12:00 on 2026-08-28, SPXW 2026-09-04",
-            // 19–27, optional: the rest of the provider's wire paths and the
+            // 19–29, optional: the rest of the provider's wire paths and the
             // known unknowns a pasted report can settle.
             "historical greeks all (Options Pro) at 12:00 on 2026-08-28, SPXW 2026-09-04",
             "option quotes, SPX 2026-09-18 (AM monthly)",
             "option quotes at 12:00 on 2026-08-28, SPX 2026-09-18 (AM monthly)",
-            "SPX at 09:30:00 on 2026-08-28 (the open)",
+            "SPX at 09:30:00 on 2026-08-28 (the open, recorded)",
             "option quotes at 09:30:00 on 2026-08-28 (the open), SPXW 2026-09-04",
             "SPX at 11:59 on 2026-08-31 (today's session)",
             "option quotes at 11:59 on 2026-08-31 (today's session), SPXW 2026-09-07",
             "SPX at 12:00 on 2016-12-30, before Indices Pro's first date (recorded)",
             "option quotes at 12:00 on 2015-12-31, before Options Standard's first date, \
              SPXW 2016-01-08 (recorded)",
+            "one contract's quote at 12:00 on 2026-08-28 (timing), SPXW 2026-09-04 7750 call",
+            "one contract's historical greeks at 12:00 on 2026-08-28 (timing), SPXW 2026-09-04 \
+             7750 call",
         ]
     );
     for (i, check) in report.checks.iter().enumerate() {
@@ -98,9 +101,29 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
                     | Endpoint::OptionSnapshotGreeksAll
             );
         assert_eq!(check.required, !optional, "{}", check.name);
-        if check.name.ends_with("(recorded)") {
-            // The fake has nothing before the tier's first date: a 472,
+        if check.name.ends_with("recorded)") && check.name.starts_with("option quotes") {
+            // Options before the tier's first date: a real terminal refuses
+            // with a 403 and a sentence of its own, and so does the fake —
             // recorded as answered, in the terminal's own words too.
+            assert_eq!(check.outcome, CheckOutcome::Pass, "{check:#?}");
+            assert_eq!(check.status, Some(403));
+            assert_eq!(
+                check.detail.as_deref(),
+                Some(
+                    "recorded: thetadata returned HTTP 403: your Theta Data subscription does \
+                     not include historical option quotes (Options Value or better)"
+                )
+            );
+            assert!(
+                check.answer.as_deref().is_some_and(|a| a.starts_with(
+                    "HTTP 403, application/json: Requesting options history requiring a \
+                     PROFESSIONAL subscription, but you only have a STANDARD subscription"
+                )),
+                "{check:#?}"
+            );
+        } else if check.name.ends_with("recorded)") {
+            // The index before its first date, and at the bell itself: a
+            // 472, recorded as answered.
             assert_eq!(check.outcome, CheckOutcome::Pass, "{check:#?}");
             assert_eq!(check.status, Some(472));
             assert_eq!(
@@ -118,16 +141,20 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
             Endpoint::OptionSnapshotGreeksAll | Endpoint::OptionHistoryGreeksAll
         ) {
             assert_eq!(check.outcome, CheckOutcome::Fail);
-            assert_eq!(check.status, Some(471));
+            assert_eq!(check.status, Some(403));
             assert!(
                 check.detail.as_deref().is_some_and(|d| d.starts_with(
-                    "thetadata returned HTTP 471: your Theta Data subscription does not include"
+                    "thetadata returned HTTP 403: your Theta Data subscription does not include"
                 )),
                 "{check:#?}"
             );
             assert_eq!(
                 check.answer.as_deref(),
-                Some("HTTP 471, text/plain: PERMISSION")
+                Some(
+                    "HTTP 403, application/json: Requesting an option endpoint requiring a \
+                     professional subscription, but you only have a STANDARD subscription. \
+                     Please consider upgrading! ( https://www.thetadata.net/subscribe )"
+                )
             );
         } else {
             assert_eq!(check.outcome, CheckOutcome::Pass, "{check:#?}");
@@ -173,21 +200,42 @@ async fn the_optional_checks_show_what_the_known_unknowns_turn_on() {
         ..FakeTerminalConfig::default()
     })
     .await;
-    // The open: the fake (like the vendor's own sample) has no print at
-    // 09:30:00 and every quote 0 x 0 — the premise of the 09:31 re-ask.
+    // The open: the fake (like a real terminal) has no index print at
+    // 09:30:00, and the quotes are the overnight session's last — the
+    // premise of reading 09:30 at 09:31.
     assert_eq!(
         check(&report, "SPX at 09:30:00").detail.as_deref(),
-        Some("the row says price 0 stamped 2026-08-28 09:30:00")
+        Some("recorded: thetadata answered HTTP 472 with no rows: no data for this request")
     );
-    let open = check(&report, "option quotes at 09:30:00")
-        .detail
-        .clone()
-        .unwrap();
-    let n = check(&report, "option quotes at 09:30:00").rows;
+    let open = check(&report, "option quotes at 09:30:00");
+    let n = open.rows;
     assert_eq!(
-        open,
-        format!("{n} contracts, 1 data row each; {n} quoted 0 x 0")
+        open.detail.clone().unwrap(),
+        format!("{n} contracts, 1 data row each; 0 quoted 0 x 0")
     );
+    assert!(
+        open.sample
+            .as_deref()
+            .unwrap()
+            .contains("\"timestamp\":\"2026-08-28T09:25:00.000\""),
+        "{:?}",
+        open.sample
+    );
+    // The timing checks ask for one contract, not the expiry.
+    let one = check(&report, "one contract's quote at 12:00");
+    assert_eq!(
+        one.query,
+        "symbol=SPXW&expiration=20260904&start_date=20260828&end_date=20260828&\
+         time_of_day=12:00:00.000&strike=7750.000&right=call&format=json"
+    );
+    assert_eq!((one.outcome, one.rows), (CheckOutcome::Pass, 1));
+    let one = check(&report, "one contract's historical greeks at 12:00");
+    assert_eq!(
+        one.query,
+        "symbol=SPXW&expiration=20260904&strike=7750.000&right=call&date=20260828&\
+         interval=1m&start_time=12:00:00.000&end_time=12:00:00.000&format=json"
+    );
+    assert_eq!((one.outcome, one.rows), (CheckOutcome::Pass, 1));
     assert!(check(&report, "option quotes at 12:00 on 2026-08-28, SPXW")
         .detail
         .as_deref()
@@ -488,7 +536,7 @@ async fn no_terminal_is_one_sentence_and_every_other_check_skipped() {
     let report = client(&url, GreeksMode::Computed).self_check().await;
     assert!(!report.passed());
     assert_eq!(report.mdds, None);
-    assert_eq!(report.checks.len(), 27);
+    assert_eq!(report.checks.len(), 29);
     assert_eq!(report.checks[0].status, None);
     assert_eq!(
         report.checks[0].detail.as_deref(),

@@ -21,9 +21,16 @@
 //! * CSV when `format` is absent or `csv` (the terminal's default — a client
 //!   that forgets `format=json` decodes garbage here);
 //! * the status codes of the vendor's error table with plain-text bodies:
-//!   472 for no data, 471 for a tier the configured subscription lacks, 474
-//!   while MDDS is not connected, 473 for a malformed parameter, 410 for a
-//!   `/v2` path, 404 for anything else. `/v3/terminal/shutdown` answers like
+//!   472 for no data, 474 while MDDS is not connected, 473 for a malformed
+//!   parameter, 410 for a `/v2` path, 404 for anything else;
+//! * **403 for a tier the configured subscription lacks**, with the
+//!   sentence a real terminal sends (seen 2026-12-14: `Requesting an option
+//!   endpoint requiring a professional subscription, but you only have a
+//!   STANDARD subscription. …`, content type `application/json` although the
+//!   body is a sentence) — not the 471 of the vendor's documentation. An
+//!   option history request for a date before the tier's first one is a 403
+//!   too (`Requesting options history requiring a PROFESSIONAL
+//!   subscription, …`); an index one is a plain 472. `/v3/terminal/shutdown` answers like
 //!   the real one (it would kill it) and is logged with no endpoint, so a
 //!   test can prove the client never asks for it.
 //!
@@ -532,7 +539,7 @@ impl FakeState {
             // The vendor's Index Data access table: VALUE has "Price" (the
             // at-time/history endpoint) but not "Price Snapshot", and the
             // spec marks /index/snapshot/price `x-min-subscription:
-            // standard`. So on Indices Value the live spot is a 471.
+            // standard`. So on Indices Value the live spot is refused.
             Endpoint::IndexSnapshotPrice => indices >= IndicesTier::Standard,
             Endpoint::IndexAtTimePrice => indices >= IndicesTier::Value,
             Endpoint::OptionSnapshotGreeksFirstOrder | Endpoint::OptionHistoryGreeksFirstOrder => {
@@ -543,6 +550,31 @@ impl FakeState {
             }
             _ => true,
         }
+    }
+
+    /// The terminal's 403 for an endpoint above the configured tier.
+    fn refusal(&self, endpoint: Endpoint) -> ResponseTemplate {
+        let (options, indices) = {
+            let inner = self.inner();
+            (inner.options_tier, inner.indices_tier)
+        };
+        let (family, need, have) = match endpoint {
+            Endpoint::IndexSnapshotPrice => ("index", "standard", indices.as_str()),
+            Endpoint::IndexAtTimePrice | Endpoint::IndexHistoryEod => {
+                ("index", "value", indices.as_str())
+            }
+            Endpoint::OptionSnapshotGreeksAll | Endpoint::OptionHistoryGreeksAll => {
+                ("option", "professional", options.as_str())
+            }
+            _ => ("option", "standard", options.as_str()),
+        };
+        let have = if have == "none" { "free" } else { have };
+        tier_refusal(&format!(
+            "Requesting an {family} endpoint requiring a {need} subscription, but you only \
+             have a {} subscription. Please consider upgrading! \
+             ( https://www.thetadata.net/subscribe )",
+            have.to_ascii_uppercase()
+        ))
     }
 
     // ------------------------------------------------------------ dispatch
@@ -625,7 +657,7 @@ impl FakeState {
             return (text(474, "DISCONNECTED"), delay);
         }
         if !self.allowed(endpoint) {
-            return (text(471, "PERMISSION"), delay);
+            return (self.refusal(endpoint), delay);
         }
         let answer = match endpoint {
             Endpoint::IndexSnapshotPrice => self.index_price(params),
@@ -959,6 +991,24 @@ fn invalid(why: &str) -> ResponseTemplate {
 /// 472 NO_DATA.
 pub(crate) fn no_data() -> ResponseTemplate {
     text(472, "NO_DATA")
+}
+
+/// A subscription refusal as a real terminal sends it: 403, a sentence, and
+/// a content type that says JSON.
+fn tier_refusal(sentence: &str) -> ResponseTemplate {
+    ResponseTemplate::new(403).set_body_raw(sentence.as_bytes().to_vec(), "application/json")
+}
+
+/// What an option history request for a date before the tier's first one
+/// gets (the wording up to "subscription )." is a real terminal's; the tail
+/// was cut off in the capture).
+pub(crate) fn before_first_date_options(tier: OptionsTier) -> ResponseTemplate {
+    tier_refusal(&format!(
+        "Requesting options history requiring a PROFESSIONAL subscription, but you only have \
+         a {} subscription ( https://thetadata.net/docs/Articles/Getting-Started/Subscriptions.html#options-data ). \
+         Please consider upgrading!",
+        tier.as_str().to_ascii_uppercase()
+    ))
 }
 
 /// The first date the Options tier serves history for.

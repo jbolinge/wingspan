@@ -226,8 +226,12 @@ async fn the_spot_query_and_the_day_change_come_from_the_index_endpoints() {
 
 // ---------------------------------------------------------- the 09:30 rule
 
+// At the bell itself a real terminal has no index print (472) and an option's
+// "at or before" quote is the overnight session's last, stamped 09:25. So
+// 09:30 is read at 09:31, spot and options alike: one moment, one request.
+
 #[tokio::test]
-async fn a_spot_at_the_open_is_asked_again_a_minute_later() {
+async fn a_spot_at_the_open_is_read_a_minute_in() {
     let fake = FakeThetaTerminal::start().await;
     let td = client(&fake, GreeksMode::Computed);
     // 09:30:00 New York in January.
@@ -235,29 +239,67 @@ async fn a_spot_at_the_open_is_asked_again_a_minute_later() {
     let spot = td.spot_at("SPX", at).await.unwrap();
 
     let queries = raw_queries(&fake, Endpoint::IndexAtTimePrice);
-    assert_eq!(queries.len(), 2, "{queries:?}");
-    assert!(queries[0].contains("time_of_day=09:30:00.000"));
-    assert!(queries[1].contains("time_of_day=09:31:00.000"));
-    // The fake's 09:30 print is 0.0; the answer is the 09:31 level, stamped at.
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert!(queries[0].contains("time_of_day=09:31:00.000"));
+    // The answer is the 09:31 level, stamped with the instant asked for.
     assert_eq!(spot.last, level(&fake, utc(2026, 1, 15, 14, 31, 0)));
     assert_eq!(spot.as_of, at);
 }
 
 #[tokio::test]
-async fn option_quotes_at_the_open_are_asked_again_a_minute_later() {
+async fn option_quotes_at_the_open_are_read_a_minute_in_with_their_greeks() {
     let fake = FakeThetaTerminal::start().await;
-    let td = client(&fake, GreeksMode::Computed);
+    let td = client(&fake, GreeksMode::ThetaData);
     let at = utc(2026, 1, 15, 14, 30, 0);
     let c = spxw(feb20(), dec!(7750), Right::Put);
     let quotes = td.quotes_at(std::slice::from_ref(&c), at).await.unwrap();
 
     let queries = raw_queries(&fake, Endpoint::OptionAtTimeQuote);
-    assert_eq!(queries.len(), 2, "{queries:?}");
-    assert!(queries[0].contains("time_of_day=09:30:00.000"));
-    assert!(queries[1].contains("time_of_day=09:31:00.000"));
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    assert!(queries[0].contains("time_of_day=09:31:00.000"));
+    // The greeks ride at the same minute as the quotes.
+    for endpoint in [
+        Endpoint::OptionHistoryGreeksAll,
+        Endpoint::OptionHistoryGreeksFirstOrder,
+    ] {
+        for query in raw_queries(&fake, endpoint) {
+            assert!(query.contains("start_time=09:31:00.000"), "{query}");
+        }
+    }
     let later = utc(2026, 1, 15, 14, 31, 0);
-    assert_eq!(quotes[0], expected(&fixture_quote(&fake, &c, later), at));
+    let want = expected(&fixture_quote(&fake, &c, later), at);
+    assert_eq!((quotes[0].bid, quotes[0].ask), (want.bid, want.ask));
+    assert_eq!(quotes[0].as_of, at);
     assert!(quotes[0].bid.is_some() || quotes[0].ask.is_some());
+    assert!(quotes[0].greeks_hint.is_some());
+}
+
+#[tokio::test]
+async fn the_fake_answers_the_bell_itself_like_a_real_terminal() {
+    // What `thetadata-check` saw on 2026-12-14: no index print at 09:30:00,
+    // and option quotes that are the 09:25 ones.
+    let fake = FakeThetaTerminal::start().await;
+    let get = |path: &str, query: &str| {
+        let url = format!("{}{path}?{query}", fake.base_url());
+        async move { reqwest::get(url).await.unwrap() }
+    };
+    let index = get(
+        "/index/at_time/price",
+        "symbol=SPX&start_date=20260115&end_date=20260115&time_of_day=09:30:00.000&format=json",
+    )
+    .await;
+    assert_eq!(index.status().as_u16(), 472);
+    let quotes = get(
+        "/option/at_time/quote",
+        "symbol=SPXW&expiration=20260220&start_date=20260115&end_date=20260115\
+         &time_of_day=09:30:00.000&strike=7750.000&right=put&format=json",
+    )
+    .await;
+    assert_eq!(quotes.status().as_u16(), 200);
+    let body: serde_json::Value = quotes.json().await.unwrap();
+    let row = &body["response"][0]["data"][0];
+    assert_eq!(row["timestamp"], "2026-01-15T09:25:00.000");
+    assert!(row["ask"].as_f64().unwrap() > 0.0);
 }
 
 #[tokio::test]
@@ -620,15 +662,21 @@ async fn an_empty_answer_is_not_cached_either() {
 async fn a_472_is_no_history_naming_the_instant_in_new_york_time() {
     let fake = FakeThetaTerminal::start().await;
     let td = client(&fake, GreeksMode::Computed);
-    // Before Options Standard's first date (2016-01-01): the fake says 472.
+    // Before Options Standard's first date (2016-01-01) a real terminal
+    // refuses with a 403 ("Requesting options history requiring a
+    // PROFESSIONAL subscription, …"), and so does the fake.
     let at = utc(2015, 6, 1, 14, 0, 0);
     let c = spxw(day(2015, 6, 19), dec!(2100), Right::Put);
     let err = td.quotes_at(&[c], at).await.unwrap_err();
     assert!(err.is_no_history(), "{err}");
     assert_eq!(
         err.to_string(),
-        "thetadata: no historical data: no option quotes at 2015-06-01 10:00 New York time"
+        "thetadata: no historical data: your Theta Data subscription does not cover option \
+         quote history at 2015-06-01 10:00 New York time — the date may be before the \
+         subscription's first one"
     );
+    // A refused date is not a fault of the terminal: the health stays as it was.
+    assert_eq!(td.status().options_error, None);
 
     // Before Indices Standard's first date (2022-01-01).
     let err = td
@@ -655,7 +703,7 @@ async fn a_200_with_no_rows_reads_the_same_as_a_472() {
 }
 
 #[tokio::test]
-async fn a_471_on_the_index_names_the_subscription() {
+async fn a_refusal_on_the_index_names_the_subscription() {
     let fake = FakeThetaTerminal::start().await;
     fake.set_indices_tier(IndicesTier::None);
     let td = client(&fake, GreeksMode::Computed);
@@ -663,23 +711,30 @@ async fn a_471_on_the_index_names_the_subscription() {
     assert!(err.is_no_history(), "{err}");
     assert_eq!(
         err.to_string(),
-        "thetadata: no historical data: historical SPX index data (Indices Value or better) \
-         at 2026-01-15 10:00 New York time is not in your Theta Data subscription"
+        "thetadata: no historical data: your Theta Data subscription does not cover SPX \
+         index history at 2026-01-15 10:00 New York time — the date may be before the \
+         subscription's first one"
     );
 }
 
+/// The vendor documents 471 for a refusal; a real terminal sends 403. Both
+/// are "no history", in the same words.
 #[tokio::test]
-async fn a_471_on_option_quotes_is_no_history_too() {
-    let fake = FakeThetaTerminal::start().await;
-    fake.fail(Endpoint::OptionAtTimeQuote, Failure::Status(471));
-    let td = client(&fake, GreeksMode::Computed);
-    let c = spxw(feb20(), dec!(7750), Right::Put);
-    let err = td.quotes_at(&[c], winter()).await.unwrap_err();
-    assert_eq!(
-        err.to_string(),
-        "thetadata: no historical data: historical option quotes (Options Value or better) \
-         at 2026-01-15 10:00 New York time is not in your Theta Data subscription"
-    );
+async fn a_403_or_a_471_on_option_quotes_is_no_history_too() {
+    for status in [403, 471] {
+        let fake = FakeThetaTerminal::start().await;
+        fake.fail(Endpoint::OptionAtTimeQuote, Failure::Status(status));
+        let td = client(&fake, GreeksMode::Computed);
+        let c = spxw(feb20(), dec!(7750), Right::Put);
+        let err = td.quotes_at(&[c], winter()).await.unwrap_err();
+        assert!(err.is_no_history(), "{status}: {err}");
+        assert_eq!(
+            err.to_string(),
+            "thetadata: no historical data: your Theta Data subscription does not cover \
+             option quote history at 2026-01-15 10:00 New York time — the date may be before \
+             the subscription's first one"
+        );
+    }
 }
 
 #[tokio::test]

@@ -25,13 +25,17 @@
 //! SPXW expiration at least a week after it, `E'` the first SPXW expiration
 //! at least a week after `P` among the contracts listed on `P`.
 //!
-//! After the eighteen core checks (fifteen of them required) come nine
+//! After the eighteen core checks (fifteen of them required) come eleven
 //! optional ones, for the wire paths the provider also takes and for the
 //! known unknowns a pasted report can settle: historical `greeks/all`; the
 //! `SPX` (AM monthly) root live and at a past minute; the 09:30:00 open, for
 //! the index and the options; today's session at its last whole minute; and
 //! two requests from before any Standard subscription's first date, which
-//! are *recorded* (any HTTP answer passes; what it was is the point). Every
+//! are *recorded* (any HTTP answer passes; what it was is the point); and
+//! two single-contract history requests whose point is their *time* (a
+//! whole expiry at a past minute takes a real terminal about nine seconds —
+//! whether one contract is quicker decides how time travel should ask).
+//! Every
 //! answer that is not a 2xx carries the terminal's own words — status,
 //! content type and body — and a passing check says what its rows look like
 //! (contracts, data rows per contract, `0 x 0` quotes, the index print).
@@ -174,7 +178,7 @@ impl SelfCheckReport {
     }
 }
 
-/// The dates and expirations checks 19–27 are asked about.
+/// The dates and expirations checks 19–29 are asked about.
 struct Session {
     /// The session the check is about (the latest SPX print's date).
     today: NaiveDate,
@@ -186,6 +190,9 @@ struct Session {
     /// The same for the SPX (AM monthly) root.
     monthly: Option<NaiveDate>,
     monthly_then: Option<NaiveDate>,
+    /// The 25-point strike nearest the SPX level (the timing checks' one
+    /// contract).
+    strike: Option<Decimal>,
 }
 
 /// A check plus the rows it got (empty unless it passed).
@@ -611,7 +618,7 @@ impl ThetaData {
             ));
         }
 
-        // 19–27: optional — the rest of what the provider sends, and the
+        // 19–29: optional — the rest of what the provider sends, and the
         // known unknowns a pasted report can settle.
         let monthly_then = listed
             .iter()
@@ -628,6 +635,10 @@ impl ThetaData {
                 expiry_then,
                 monthly,
                 monthly_then,
+                strike: spot_level.map(|spot| {
+                    let step = Decimal::from(25);
+                    ((spot / step).round() * step).normalize()
+                }),
             },
         )
         .await;
@@ -707,8 +718,8 @@ impl ThetaData {
         names
     }
 
-    /// Checks 19–27, generically named (for a terminal that did not answer).
-    fn unknown_names() -> [(&'static str, Endpoint, bool); 9] {
+    /// Checks 19–29, generically named (for a terminal that did not answer).
+    fn unknown_names() -> [(&'static str, Endpoint, bool); 11] {
         [
             (
                 "historical greeks all (Options Pro) at 12:00 on the prior session, SPXW",
@@ -726,7 +737,7 @@ impl ThetaData {
                 false,
             ),
             (
-                "SPX at 09:30:00 on the prior session (the open)",
+                "SPX at 09:30:00 on the prior session (the open, recorded)",
                 Endpoint::IndexAtTimePrice,
                 false,
             ),
@@ -755,10 +766,20 @@ impl ThetaData {
                 Endpoint::OptionAtTimeQuote,
                 false,
             ),
+            (
+                "one contract's quote at 12:00 on the prior session (timing), SPXW",
+                Endpoint::OptionAtTimeQuote,
+                false,
+            ),
+            (
+                "one contract's historical greeks at 12:00 on the prior session (timing), SPXW",
+                Endpoint::OptionHistoryGreeksFirstOrder,
+                false,
+            ),
         ]
     }
 
-    /// Checks 19–27. All optional; a missing input is a SKIP with its reason.
+    /// Checks 19–29. All optional; a missing input is a SKIP with its reason.
     async fn check_unknowns(&self, report: &mut SelfCheckReport, s: Session) {
         let Session {
             today,
@@ -768,6 +789,7 @@ impl ThetaData {
             expiry_then,
             monthly,
             monthly_then,
+            strike,
         } = s;
         let at_time = |root: &str, expiry: NaiveDate, date: NaiveDate, time: NaiveTime| {
             Query::new()
@@ -851,16 +873,17 @@ impl ThetaData {
             ),
         });
 
-        // 22–23. Exactly the open: does the index print, are quotes 0 x 0?
+        // 22–23. Exactly the open. The index has not printed at the bell (a
+        // real terminal answers 472, which is why Wingspan reads 09:30 at
+        // 09:31), so its answer is recorded rather than graded; the quotes
+        // are the overnight session's last.
         report.checks.push(
-            self.ask(
-                format!("SPX at 09:30:00 on {prior} (the open)"),
+            self.record(
+                format!("SPX at 09:30:00 on {prior} (the open, recorded)"),
                 Endpoint::IndexAtTimePrice,
                 index_at(prior, open_bell()),
-                false,
             )
-            .await
-            .check,
+            .await,
         );
         report.checks.push(match expiry_then {
             Some(e) => {
@@ -964,6 +987,64 @@ impl ThetaData {
             )
             .await,
         );
+
+        // 28–29. One contract at a past minute: how long, against the whole
+        // expiry of checks 16 and 18? (The elapsed column is the answer.)
+        let quote_name = "one contract's quote at 12:00";
+        let greeks_name = "one contract's historical greeks at 12:00";
+        match (expiry_then, strike) {
+            (Some(e), Some(k)) => {
+                report.checks.push(
+                    self.ask(
+                        format!("{quote_name} on {prior} (timing), SPXW {e} {k} call"),
+                        Endpoint::OptionAtTimeQuote,
+                        at_time(WEEKLY, e, prior, at(12))
+                            .strike(k)
+                            .right(Right::Call),
+                        false,
+                    )
+                    .await
+                    .check,
+                );
+                report.checks.push(
+                    self.ask(
+                        format!("{greeks_name} on {prior} (timing), SPXW {e} {k} call"),
+                        Endpoint::OptionHistoryGreeksFirstOrder,
+                        Query::new()
+                            .symbol(WEEKLY)
+                            .expiration(e)
+                            .strike(k)
+                            .right(Right::Call)
+                            .date("date", prior)
+                            .param("interval", "1m")
+                            .time("start_time", at(12))
+                            .time("end_time", at(12)),
+                        false,
+                    )
+                    .await
+                    .check,
+                );
+            }
+            (e, _) => {
+                let reason = if e.is_none() {
+                    no_e_then.as_str()
+                } else {
+                    "no SPX level to pick a strike"
+                };
+                report.checks.push(skipped(
+                    format!("{quote_name} on {prior} (timing), SPXW"),
+                    Endpoint::OptionAtTimeQuote,
+                    false,
+                    reason,
+                ));
+                report.checks.push(skipped(
+                    format!("{greeks_name} on {prior} (timing), SPXW"),
+                    Endpoint::OptionHistoryGreeksFirstOrder,
+                    false,
+                    reason,
+                ));
+            }
+        }
     }
 
     /// Checks 6–10, without their `, SPXW E` suffix.

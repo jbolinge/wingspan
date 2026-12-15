@@ -24,8 +24,8 @@ use super::wire::{
     PriceRow, QuoteRow,
 };
 use super::{
-    lock, CachedOpenInterest, Endpoint, GreeksMode, GreeksTier, OpenInterest, Query, ThetaData,
-    IV_ERROR_MAX, VEGA_DIVISOR,
+    lock, refused, CachedOpenInterest, Endpoint, GreeksMode, GreeksTier, OpenInterest, Query,
+    ThetaData, IV_ERROR_MAX, VEGA_DIVISOR,
 };
 use crate::error::{MarketDataError, Result};
 use crate::provider::THETADATA;
@@ -217,20 +217,21 @@ impl ThetaData {
     ///
     /// `computed` mode → an empty map and **no request**. Otherwise the
     /// sticky tier decides: unknown or `all` → ask `/greeks/all` first (a
-    /// 471 there is the expected answer on Options Standard: remember
+    /// refusal — 403, or the documented 471 — is the expected answer on
+    /// Options Standard: remember
     /// `first_order` for the life of the client — not an error); then
-    /// `/greeks/first_order`, whose own 471 means no greeks subscription at
+    /// `/greeks/first_order`, whose own refusal means no greeks subscription at
     /// all (`unavailable`, never asked again). Any other failure (timeout,
     /// 5xx, decode) sets the greeks error and returns nothing, to be retried
     /// next call; a success clears it. Never fails the caller: the quotes are
     /// served without hints.
     ///
     /// Only **live** (`Snapshot`) answers teach the sticky tier. A history
-    /// 471 may only mean the date is before the subscription's first one
+    /// refusal may only mean the date is before the subscription's first one
     /// (RESEARCH §8.11), so there it is "use first_order for this call" and
     /// nothing more — a time-travel step must not take live gamma away.
     ///
-    /// While the tier is being learnt the groups take turns (one `/all` 471
+    /// While the tier is being learnt the groups take turns (one refused `/all`
     /// between them, not one each). If the turn before this one failed
     /// outright (timeout, 5xx), the waiting groups do not each repeat it —
     /// that would stall the book's quotes by one timeout per expiry — they
@@ -265,7 +266,7 @@ impl ThetaData {
         }
         let learn = matches!(call, GreeksCall::Snapshot);
         // Learning the tier: one request at a time, so concurrent groups
-        // spend a single `/all` 471 between them.
+        // spend a single refused `/all` between them.
         let failures_before = self.tier_failures.load(Ordering::SeqCst);
         let gate = if self.greeks_tier().is_none() {
             Some(self.tier_gate.lock().await)
@@ -297,7 +298,7 @@ impl ThetaData {
                 self.record_greeks(tier, None);
                 Self::greeks_map(&entries, call, root, expiry, true)
             }
-            Err(MarketDataError::Http { status: 471, .. }) => {
+            Err(err) if refused(&err) => {
                 // Live, not an error: the subscription is Options Standard.
                 // In history it says only that this date's `/all` is not
                 // ours, so first_order answers this call and the tier stays.
@@ -337,7 +338,7 @@ impl ThetaData {
                 );
                 Self::greeks_map(&entries, call, root, expiry, false)
             }
-            Err(err @ MarketDataError::Http { status: 471, .. }) => {
+            Err(err) if refused(&err) => {
                 // On the live path this is the subscription: never ask
                 // again. In history it may only mean the date is before the
                 // subscription's first one (RESEARCH §8.11), so the live

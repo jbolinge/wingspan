@@ -99,7 +99,7 @@ terminal defaults to CSV). Times are **America/New_York**, dates `YYYYMMDD`.
 | purpose | endpoint | query | min tier |
 |---|---|---|---|
 | terminal health | `/terminal/mdds/status` | — | free |
-| SPX now | `/index/snapshot/price` | `symbol=SPX` | Indices Standard (Value has no price snapshot: 471, so spot comes from the next rung) |
+| SPX now | `/index/snapshot/price` | `symbol=SPX` | Indices Standard (Value has no price snapshot: refused, so spot comes from the next rung) |
 | SPX close of a day (day change, PM settlement) | `/index/history/eod` | `symbol=SPX&start_date=D&end_date=D` | free |
 | SPX at a past minute | `/index/at_time/price` | `symbol=SPX&start_date=D&end_date=D&time_of_day=HH:MM:SS.000` | Indices Value |
 | expirations | `/option/list/expirations` | `symbol=SPX`, `symbol=SPXW` | free |
@@ -195,8 +195,16 @@ Always Wingspan's own, whatever the setting:
 - **XSP**: the SPXW contract's Theta Data greeks × 0.1 (the same
   proxy-and-scale Wingspan applies to its own greeks).
 
-Greeks are unsupported by the vendor outside regular trading hours; outside
-them, expect the chip to say `computed` for rows Theta Data could not solve.
+**Outside the regular session, prefer `computed`.** After the close Theta
+Data keeps serving greeks, but it solves them from the options' last quotes
+(SPX options quote until 17:00 New York) against the index's last print
+(about 16:04), so they drift from the market by however far the futures
+moved in between: on 2026-12-14 at 19:56 an at-the-money call read 0.515
+from Theta Data and 0.561 from Wingspan, which takes the forward from the
+option prices themselves. During the session the index print is current, so
+the two should agree closely (not yet confirmed by a session-hours run of
+`thetadata-check`). Rows Theta Data could not solve are computed, and the
+chip says so.
 
 ## Subscriptions
 
@@ -205,15 +213,24 @@ them, expect the chip to say `computed` for rows Theta Data could not solve.
 | **Options Value** | quotes, volume, OI, time travel from 2020-01-01 (1-minute). No greeks: every greek is computed, Settings says why. 2 requests at once account-wide. |
 | **Options Standard** *(designed for)* | + delta, theta, vega from Theta Data (gamma computed); tick history from 2016-01-01. 4 at once. |
 | **Options Pro** | + gamma from Theta Data; history from 2012-06-01. 8 at once (Wingspan still uses 4). |
-| **Indices Value** | **no live SPX from Theta Data**: Value has the at-time/history price but not the price snapshot (the vendor's access table; `/index/snapshot/price` needs Standard), so every refresh's spot is a 471 and comes from the next rung (Schwab, …), as with no Indices at all. Time travel still has SPX: 1-minute history from 2023-01-01. |
+| **Indices Value** | **no live SPX from Theta Data**: Value has the at-time/history price but not the price snapshot (the vendor's access table; `/index/snapshot/price` needs Standard), so every refresh's spot is refused and comes from the next rung (Schwab, …), as with no Indices at all. Time travel still has SPX: 1-minute history from 2023-01-01. |
 | **Indices Standard** *(designed for)* | real-time SPX; history from 2022-01-01. |
 | **Indices Pro** | history from 2017-01-01. |
 | **no Indices** | spot comes from the next rung (Schwab, …); options still come from Theta Data. Each refresh spends one request finding that out. |
 
 Greeks are discovered, not configured: Wingspan asks `greeks/all` first;
-on a 471 (not in your subscription) it remembers Options Standard and asks
-`greeks/first_order` from then on; a 471 there too and it stops asking for
-greeks entirely until restart. A greeks failure never fails the quotes.
+when the terminal refuses it (not in your subscription) it remembers Options
+Standard and asks `greeks/first_order` from then on; refused there too and
+it stops asking for greeks entirely until restart. A greeks failure never
+fails the quotes.
+
+**A refusal is HTTP 403.** The vendor's documentation gives 471 for "not in
+your subscription"; a real v3 terminal answers 403 with a sentence
+(`Requesting an option endpoint requiring a professional subscription, but
+you only have a STANDARD subscription. …`), for an endpoint above your tier
+and for an option date before your tier's first one alike. Wingspan takes
+both statuses to mean the same thing. (0.8.0 only knew 471, so on a real
+terminal its `greeks = "thetadata"` never got any greeks; fixed in 0.8.1.)
 
 ## Time travel
 
@@ -227,8 +244,15 @@ bar is live. Moving to a past instant T:
   12:00 is shown as 12:00;
 - what was listed is asked per day (`list/contracts/quote`), so the chain at
   T shows that day's expirations;
-- at exactly **09:30:00** the index has not printed and OPRA quotes are
-  often `0 × 0`; Wingspan re-asks at 09:31 rather than show zeros;
+- a request for exactly **09:30** is read at **09:31**, spot and options
+  alike. At the bell itself the index has not printed (the terminal answers
+  "no data") and an option's last quote is the overnight session's, stamped
+  09:25 — so 09:30 would pair a later index with quotes from before the
+  open. The answer is still shown as 09:30;
+- **a past day is slow the first time**: a whole expiry at a past minute
+  takes a real terminal about nine seconds (today's session: a tenth of a
+  second), so the first move to a past instant waits roughly that long per
+  round of four expiries; coming back to it is instant (the cache below);
 - a leg that expired before T settles at that day's EOD `close` (PM) — note
   this is Theta Data's "closing traded price", not necessarily the official
   Cboe settlement;
@@ -254,7 +278,7 @@ Wingspan turns each into one sentence (`thetadata returned HTTP {status}:
 | `Theta Terminal is not running at {url}` | nothing listening | start the terminal, or fix `base_url` |
 | `the Theta Terminal does not know {path} — update the Theta Terminal` (404) | an old terminal | update it |
 | `that is a v2 Theta Terminal; Wingspan needs v3` (410) | v2 terminal | install v3 |
-| `your Theta Data subscription does not include …` (471) | tier | see **Subscriptions** |
+| `your Theta Data subscription does not include …` (403; 471 in the vendor's documentation) | tier | see **Subscriptions** |
 | *(no message)* (472) | no data for that request | normal: Wingspan treats it as "nothing there" |
 | `the Theta Terminal refused the request's parameters: …` (473), `could not parse the request` (475) | a bug in Wingspan | please report it with `thetadata-check` output |
 | `Theta Terminal has lost its connection to Theta Data` (474) | the terminal's upstream link | wait, or restart the terminal |
@@ -280,7 +304,7 @@ the terminal is a valid setup.
 | degraded | an endpoint failed (the sentence above), or — in `thetadata` greeks mode — greeks could not be had (`greeks are computed by Wingspan: …`) |
 | unavailable | the terminal does not answer at all |
 
-On Options Standard the expected 471 from `greeks/all` is **not** a
+On Options Standard the expected refusal of `greeks/all` is **not** a
 degradation; Settings just says `delta, theta and vega from Theta Data; gamma
 computed by Wingspan (Options Standard)`.
 
@@ -303,13 +327,14 @@ by Wingspan`.
 
 A self-test against your real terminal, for the first run and for bug
 reports. It asks every endpoint above at least once — with both option roots
-(`SPXW`, and `SPX` for the AM monthlies), the 09:30 open, today's session and
-a date before the subscription's first one — and prints, per request, the
+(`SPXW`, and `SPX` for the AM monthlies), the 09:30 open, today's session, a
+date before the subscription's first one, and one contract alone at a past
+minute (for its timing) — and prints, per request, the
 outcome (`PASS`/`FAIL`/`SKIP`), HTTP status, time, row count, the exact path
 and query sent, what the rows look like (contracts and data rows per
 contract, how many quotes were `0 × 0`, the index print and its stamp), the
-terminal's own words on any non-2xx answer (`terminal said: HTTP 471,
-text/plain: …` — status, content type and up to 200 characters of body),
+terminal's own words on any non-2xx answer (`terminal said: HTTP 403,
+application/json: …` — status, content type and up to 200 characters of body),
 and one parsed sample row (cut at 1,500 characters, enough for a whole
 `greeks/all` row); then the units cross-check table; then a result line. It
 prints no secrets (there are none to print), so the output is safe to paste.
@@ -359,17 +384,22 @@ The checks, in order (required unless marked optional):
 | 19 | `historical greeks all (Options Pro) at 12:00 on P, SPXW E'` *(optional)* | `/option/history/greeks/all` |
 | 20 | `option quotes, SPX M (AM monthly)` *(optional)* — `M` the first SPX expiration a week out | `/option/snapshot/quote` |
 | 21 | `option quotes at 12:00 on P, SPX M' (AM monthly)` *(optional)* | `/option/at_time/quote` |
-| 22 | `SPX at 09:30:00 on P (the open)` *(optional)* | `/index/at_time/price` |
+| 22 | `SPX at 09:30:00 on P (the open, recorded)` *(optional)* | `/index/at_time/price` |
 | 23 | `option quotes at 09:30:00 on P (the open), SPXW E'` *(optional)* | `/option/at_time/quote` |
 | 24 | `SPX at HH:MM on today (today's session)` *(optional; skipped with no session today or before 09:31)* — the last whole minute before now, at most the close | `/index/at_time/price` |
 | 25 | `option quotes at HH:MM on today (today's session), SPXW E` *(optional; as 24)* | `/option/at_time/quote` |
 | 26 | `SPX at 12:00 on 2016-12-30, before Indices Pro's first date (recorded)` *(optional)* | `/index/at_time/price` |
 | 27 | `option quotes at 12:00 on 2015-12-31, before Options Standard's first date, SPXW 2016-01-08 (recorded)` *(optional)* | `/option/at_time/quote` |
+| 28 | `one contract's quote at 12:00 on P (timing), SPXW E' K call` *(optional)* — `K` the 25-point strike nearest SPX | `/option/at_time/quote` with `strike`, `right` |
+| 29 | `one contract's historical greeks at 12:00 on P (timing), SPXW E' K call` *(optional)* | `/option/history/greeks/first_order` with `strike`, `right` |
 
 A 2xx with at least one row passes; a 472 or an empty answer fails with `no
-data for this request`. The two *recorded* checks (26, 27) pass on any HTTP
-answer — what the terminal says about a date before your subscription is the
-point, and it is printed. A check whose input is missing (no SPXW expiration
+data for this request`. The three *recorded* checks (22, 26, 27) pass on any
+HTTP answer — what the terminal says at the bell, and about a date before
+your subscription, is the point, and it is printed. Checks 28 and 29 are
+about their elapsed time: set against the whole expiry of checks 16 and 18,
+they say whether asking for a book's few contracts one at a time would make
+time travel faster than asking for whole expiries. A check whose input is missing (no SPXW expiration
 listed, no contract list for `P`) is `SKIP` with the reason; if the status
 endpoint gets no HTTP answer at all, every other check is skipped with `the
 terminal did not answer`.
@@ -382,51 +412,56 @@ prints both. What it printed against the fake terminal (Options Standard,
 abridged):
 
 ```
-Theta Data self-check against http://127.0.0.1:40213/v3 at 2026-12-14 18:43 New York time
+Theta Data self-check against http://127.0.0.1:33341/v3 at 2026-12-14 20:08 New York time
 No secrets below; safe to paste.
 
 PASS  200      5 ms       1 row   terminal status — CONNECTED
       GET /terminal/mdds/status
 PASS  200      3 ms       1 row   SPX live price
       GET /index/snapshot/price?symbol=SPX&format=json
-      the row says price 7712.35 stamped 2026-12-14 16:00:00
-      sample: {"ext":0,"price":7712.35,"symbol":"SPX","timestamp":"2026-12-14T16:00:00.000"}
+      the row says price 7698.08 stamped 2026-12-14 16:00:00
+      sample: {"ext":0,"price":7698.08,"symbol":"SPX","timestamp":"2026-12-14T16:00:00.000"}
 …
-FAIL  471      2 ms       0 rows  greeks all (Options Pro), SPXW 2026-12-21
+FAIL  403      2 ms       0 rows  greeks all (Options Pro), SPXW 2026-12-21
       GET /option/snapshot/greeks/all?symbol=SPXW&expiration=20261221&format=json
-      thetadata returned HTTP 471: your Theta Data subscription does not include gamma and the other second-order greeks (Options Pro)
-      terminal said: HTTP 471, text/plain: PERMISSION
+      thetadata returned HTTP 403: your Theta Data subscription does not include gamma and the other second-order greeks (Options Pro)
+      terminal said: HTTP 403, application/json: Requesting an option endpoint requiring a professional subscription, but you only have a STANDARD subscription. Please consider upgrading! ( https://www.thetadata.net/subscribe )
 …
-PASS  200      1 ms       1 row   SPX at 09:30:00 on 2026-12-11 (the open)
+PASS  472      2 ms       0 rows  SPX at 09:30:00 on 2026-12-11 (the open, recorded)
       GET /index/at_time/price?symbol=SPX&start_date=20261211&end_date=20261211&time_of_day=09:30:00.000&format=json
-      the row says price 0 stamped 2026-12-11 09:30:00
-      sample: {"condition":0,"exchange":5,"ext":0,"price":0.0,"sequence":0,"size":0,"timestamp":"2026-12-11T09:30:00.000"}
-PASS  200     55 ms     374 rows  option quotes at 09:30:00 on 2026-12-11 (the open), SPXW 2026-12-18
-      GET /option/at_time/quote?symbol=SPXW&expiration=20261218&start_date=20261211&end_date=20261211&time_of_day=09:30:00.000&format=json
-      374 contracts, 1 data row each; 374 quoted 0 x 0
-      sample: {"contract":{"expiration":"2026-12-18","right":"CALL","strike":5875.0,"symbol":"SPXW"},"data":[{"ask":0.0,…}]}
-…
-PASS  472      1 ms       0 rows  SPX at 12:00 on 2016-12-30, before Indices Pro's first date (recorded)
-      GET /index/at_time/price?symbol=SPX&start_date=20161230&end_date=20161230&time_of_day=12:00:00.000&format=json
       recorded: thetadata answered HTTP 472 with no rows: no data for this request
       terminal said: HTTP 472, text/plain: NO_DATA
+PASS  200     57 ms     372 rows  option quotes at 09:30:00 on 2026-12-11 (the open), SPXW 2026-12-18
+      GET /option/at_time/quote?symbol=SPXW&expiration=20261218&start_date=20261211&end_date=20261211&time_of_day=09:30:00.000&format=json
+      372 contracts, 1 data row each; 0 quoted 0 x 0
+      sample: {"contract":{"expiration":"2026-12-18","right":"CALL","strike":5850.0,"symbol":"SPXW"},"data":[{"ask":1942.65,"ask_condition":50,"ask_exchange":5,"ask_size":10,"bid":1927.15,"bid_condition":50,"bid_exchange":5,"bid_s…
 …
+PASS  403      1 ms       0 rows  option quotes at 12:00 on 2015-12-31, before Options Standard's first date, SPXW 2016-01-08 (recorded)
+      GET /option/at_time/quote?symbol=SPXW&expiration=20160108&start_date=20151231&end_date=20151231&time_of_day=12:00:00.000&format=json
+      recorded: thetadata returned HTTP 403: your Theta Data subscription does not include historical option quotes (Options Value or better)
+      terminal said: HTTP 403, application/json: Requesting options history requiring a PROFESSIONAL subscription, but you only have a STANDARD subscription ( https://thetadata.net/docs/Articles/Getting-Started/Subscriptions.html#options-data ). Ple…
+PASS  200      3 ms       1 row   one contract's quote at 12:00 on 2026-12-11 (timing), SPXW 2026-12-18 7700 call
+      GET /option/at_time/quote?symbol=SPXW&expiration=20261218&start_date=20261211&end_date=20261211&time_of_day=12:00:00.000&strike=7700.000&right=call&format=json
+PASS  200      3 ms       1 row   one contract's historical greeks at 12:00 on 2026-12-11 (timing), SPXW 2026-12-18 7700 call
+      GET /option/history/greeks/first_order?symbol=SPXW&expiration=20261218&strike=7700.000&right=call&date=20261211&interval=1m&start_time=12:00:00.000&end_time=12:00:00.000&format=json
 
 Greeks unit cross-check (Wingspan units: per index point, per calendar day, per vol point)
   contract              greek   Theta Data raw   Theta Data   Wingspan    ratio
-  SPXW261221C7710       delta           0.5181       0.5181     0.5180    1.000
-  SPXW261221C7710       gamma                —            —     0.0020        —
-  SPXW261221C7710       theta          -5.8958      -5.8958    -6.1099    0.965
-  SPXW261221C7710       vega          425.5281       4.2553     4.2555    1.000
-  SPXW261221P7710       delta          -0.4816      -0.4816    -0.4817    1.000
+  SPXW261221C7700       delta           0.5094       0.5094     0.5094    1.000
+  SPXW261221C7700       gamma                —            —     0.0020        —
+  SPXW261221C7700       theta          -5.8656      -5.8656    -6.0802    0.965
+  SPXW261221C7700       vega          425.0628       4.2506     4.2508    1.000
   …
 A ratio near 100 or 0.01 on vega, or near 365 on theta, means a unit is wrong.
 
-Result: PASS — 15 of 15 required checks passed; 2 of 12 optional checks failed
+Result: PASS — 15 of 15 required checks passed; 2 of 14 optional checks failed
 ```
 
 (Theta is a few percent apart even on the fake: Theta Data's is the
-instantaneous rate per day, Wingspan's is one calendar day's actual decay.)
+instantaneous rate per day, Wingspan's is one calendar day's actual decay.
+Run after the close, a real terminal shows delta and theta ratios of 0.85 to
+1.10 instead — see **Displayed greeks** for why; vega stays at 1.01. A unit
+mistake would be a ratio of 100, 0.01 or 365, not ten percent.)
 
 `wingspan-cli doctor` also has a **Theta Data** section (base URL, greeks,
 terminal, index data, greeks data, the ladders, time travel); only `doctor
@@ -456,67 +491,68 @@ AM monthly on its own expiry date — is not served. The fake is a
 dev tool; it is never in the shipped app or CLI (`scripts/check_no_transport.sh`
 proves neither links `wiremock`).
 
-## Known unknowns
+## What a real terminal settled, and what is still unknown
 
-Researched from the vendor's documentation and OpenAPI spec only; these
-cannot be settled without a live terminal. `thetadata-check` settles most of
-them from one pasted run — each item says what in its output to read — but
-not all: what it cannot settle is said so.
+Wingspan's Theta Data client was written from the vendor's documentation and
+OpenAPI spec. A `thetadata-check` run against a real v3 terminal (Options
+Standard, after the close on 2026-12-14) settled most of what those left
+open; 0.8.1 is the release that follows it.
 
-1. Response timestamps are New York time — implied by the vendor's samples,
-   never stated. Wingspan assumes it. *Check:* the `SPX live price` stamp
-   (and check 24's) against the header's New York time.
-2. "No data" may be 472 or a 200 with an empty `response`; both are treated
-   alike. *Check:* any `answered HTTP … with no rows` line says which.
-3. The exact wording and content type of error bodies (Wingspan quotes at
-   most 200 characters of them). *Check:* every `terminal said:` line (at
-   least `greeks all` on Options Standard, and the recorded checks).
-4. Whether Options Standard may ask for a whole expiry (no `strike`) on
-   every endpoint used. Assumed yes ("Option Chain Snapshots" is listed
-   under Standard). *Check:* checks 6–10 and 15–23 are all whole-expiry.
-5. Which underlying price SPX/SPXW greeks use, and whether they need the
-   Indices subscription. *Check:* the greeks samples' `underlying_price`
-   against `SPX live price`. Whether they *need* Indices is settled only on
-   an account without it — not by a run on the user's own.
-6. Theta per calendar day (inferred by recomputing vendor samples), and the
-   put delta sign on the Black–Scholes endpoints (seen only in a binomial
-   sample). This is why `greeks` defaults to `"computed"`. *Check:* the
-   cross-check table.
-7. `at_time`: literally "at or before T"; how far back it looks when a
-   contract has not quoted yet that day; whether an unquoted contract is
-   omitted, a zero row, or turns the whole request into 472. Wingspan treats
-   a missing contract as "no quote". *Check, in part:* the at-time samples'
-   `timestamp` (≤ the asked minute?), and checks 15–17/23 contract and
-   `0 × 0` counts against the live listing; the look-back distance is not
-   measured.
-8. `index/at_time/price` at exactly 09:30:00.000 (the vendor sample asks
-   09:30:01 — Wingspan re-asks 09:31), and whether the EOD `close` is the
-   official Cboe close. *Check:* checks 22–23 (`the row says price …`, `… quoted
-   0 × 0`). The EOD close against Cboe's official close is a comparison you
-   make by hand (`SPX close on P`).
-9. Whether `history/greeks/*` with `start_time == end_time` yields exactly
-   one row (Wingspan takes the row at T, or the last before it). *Check:*
-   `… data row(s) each` on checks 18–19.
-10. Whether `history`/`at_time` endpoints serve today's session. *Check:*
-    checks 24–25 (run it during or after a session, not on a weekend).
-11. What a request before the subscription's first date returns. Wingspan
-    treats 471 and 472 there both as "no historical data". *Check:* the two
-    recorded checks (26–27) and their `terminal said:` lines.
-12. Whether `/option/list/contracts` accepts `symbol=SPX,SPXW` in v3 (the spec
-    allows it). On a 473/475 Wingspan asks the two roots separately.
-    *Check:* check 14 (it says when it fell back).
-13. Whether times without milliseconds are accepted — Wingspan always sends
-    `.000`, so this never matters to it; **not settled by the check**.
-14. gzip/compression, and whether a 429 carries `Retry-After` (honoured if
-    present, capped at 60 s). **Not settled by the check**: it does not
-    record response headers, and a 429 cannot be provoked on purpose.
-15. Whether the terminal grades permission before data: a 472 on
-    `greeks/all` for a contract with no data could hide a 471. Diagnostics'
-    probe therefore treats 472/empty as "could not be told", never as
-    Options Pro, and asks the first SPXW expiration *after* today (today's
-    0DTE leaves the snapshots after its session). **Not settled by the
-    check.**
-16. Whether `/index/history/eod` answers for the current session before
-    its 17:15 report, and with what. Wingspan never asks for today's close
-    before 17:15 New York (it would be kept for good); **not settled by the
-    check**.
+**Settled:**
+
+1. **Timestamps are New York time.** The index's last print was stamped
+   16:04:47, the options' 16:59 (their session ends at 17:00), the EOD
+   report 17:15, open interest 06:30.
+2. **"No data" is HTTP 472** (`No data found for your request`, content type
+   `application/json` although the body is a sentence). A 200 with an empty
+   `response` is still read the same way.
+3. **A subscription refusal is HTTP 403, not the documented 471**, with a
+   sentence of its own; see **Subscriptions**. This one was a bug in 0.8.0.
+4. **Options Standard may ask for a whole expiry** (no `strike`) on every
+   endpoint Wingspan uses, live and historical.
+5. **Greeks use the SPX index print** (`underlying_price` is the snapshot's
+   price, with its own `underlying_timestamp`) — stale after 16:04, which is
+   what the after-hours note under **Displayed greeks** is about.
+6. **Units: vega is per 1.00 of vol (÷ 100), theta per calendar day, a put's
+   delta is negative.** The cross-check ratios were 1.01 on vega and 0.85 to
+   1.10 on delta and theta, the spread being the after-hours effect above.
+7. **`at_time` is "at or before"**: a 10:00 request returned a quote stamped
+   09:59:56, and a 09:30:00 one the overnight session's last quote, stamped
+   09:25:02. No contract came back `0 × 0`.
+8. **The index has no print at exactly 09:30:00** (472). Wingspan reads
+   09:30 at 09:31.
+9. **`history/greeks/*` with `start_time == end_time` gives one row per
+   contract.**
+10. **The history endpoints serve today's session**, and fast (0.1 s for a
+    whole expiry, against about 9 s for a past day).
+11. **Before the subscription's first date:** an option request is the 403
+    refusal (`Requesting options history requiring a PROFESSIONAL
+    subscription, …`); an index request is a plain 472. Both are "no
+    historical data" to Wingspan.
+12. **`/option/list/contracts/quote` accepts `symbol=SPX,SPXW`** (30,818
+    contracts in a quarter of a second).
+
+**Still unknown:**
+
+- Whether one contract at a past minute is much quicker than its whole
+  expiry (about 9 s). *Check:* the elapsed time of checks 28–29 against 16
+  and 18. If it is, time travel should ask a small book contract by
+  contract.
+- How the greeks compare during the session (the run above was after the
+  close). *Check:* the cross-check table of a run between 09:35 and 16:00.
+- Whether the EOD `close` is the official Cboe close — a comparison you make
+  by hand (`SPX close on P`).
+- How far back `at_time` looks for a contract that has not quoted yet that
+  day, and whether such a contract is omitted or comes back `0 × 0`.
+- gzip/compression, and whether a 429 carries `Retry-After` (honoured if
+  present, capped at 60 s): the check does not record response headers, and
+  a 429 cannot be provoked on purpose.
+- Whether the terminal grades permission before data: a 472 on `greeks/all`
+  for a contract with no data could hide a refusal. Diagnostics' probe
+  therefore treats 472/empty as "could not be told", never as Options Pro,
+  and asks the first SPXW expiration *after* today.
+- Whether `/index/history/eod` answers for the current session before its
+  17:15 report, and with what. Wingspan never asks for today's close before
+  17:15 New York (it would be kept for good).
+- Whether times without milliseconds are accepted — Wingspan always sends
+  `.000`, so this never matters to it.
