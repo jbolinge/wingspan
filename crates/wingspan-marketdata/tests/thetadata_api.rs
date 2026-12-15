@@ -1040,6 +1040,40 @@ async fn the_client_never_leaves_the_closed_set_of_read_paths() {
 }
 
 #[tokio::test]
+async fn a_redirect_is_never_followed() {
+    // Whoever answers at the base URL chooses the `Location`; following it
+    // would take a GET outside the closed set — to the path that stops the
+    // terminal, here.
+    let server = serve(|r| match path_of(r) {
+        "/terminal/shutdown" => text(200, "OK"),
+        _ => ResponseTemplate::new(302).insert_header("location", "/v3/terminal/shutdown"),
+    })
+    .await;
+    let theta = greeks_client(&server);
+    let err = theta.spot("SPX").await.unwrap_err();
+    match &err {
+        MarketDataError::Http { status, detail, .. } => {
+            assert_eq!(*status, 302);
+            assert!(
+                detail.ends_with(
+                    "answered with a redirect, which Wingspan does not follow — [thetadata] \
+                     base_url must be the Theta Terminal's own address"
+                ),
+                "{detail}"
+            );
+        }
+        other => panic!("expected an HTTP error, got {other:?}"),
+    }
+    assert!(theta.quotes(&book()).await.is_err());
+    let listed = theta.expirations("SPX").await;
+    assert!(listed.is_err(), "{listed:?}");
+    let _ = theta.probe(true).await;
+    let seen = requests(&server).await;
+    assert!(!seen.is_empty());
+    assert_closed_set(&server).await;
+}
+
+#[tokio::test]
 async fn health_does_no_io() {
     let server = serve(|_| text(500, "boom")).await;
     let theta = client(&server);

@@ -538,7 +538,10 @@ struct CachedOpenInterest {
 #[derive(Debug)]
 pub struct ThetaData {
     config: ThetaDataConfig,
-    http: reqwest::Client,
+    /// `None` only if the HTTP client could not be built (see
+    /// [`ThetaData::with_clock`]); every request then fails as a transport
+    /// error and the ladder moves on.
+    http: Option<reqwest::Client>,
     clock: Arc<dyn Clock>,
     /// At most `max_in_flight` requests at the terminal at once; a permit is
     /// released while a 429/571 backoff sleeps.
@@ -598,11 +601,21 @@ impl ThetaData {
 
     #[must_use]
     pub fn with_clock(config: ThetaDataConfig, clock: Arc<dyn Clock>) -> Self {
+        // Two things the defaults would get wrong for a terminal on this
+        // machine. A redirect is never followed: the `Location` is the
+        // answering host's to choose, so following one would leave the closed
+        // set of read paths (`/v3/terminal/shutdown` is a GET). And no system
+        // proxy: `http_proxy` in the desktop's environment would send the
+        // loopback request out to a proxy that cannot reach the terminal.
+        // If the builder fails, the client stays unbuilt rather than falling
+        // back to a default one that would follow redirects.
         let http = reqwest::Client::builder()
             .connect_timeout(config.connect_timeout)
             .user_agent(concat!("wingspan/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .build()
-            .unwrap_or_default();
+            .ok();
         let max_in_flight = config.max_in_flight.max(1);
         Self {
             status: ArcSwap::from_pointee(ThetaDataStatus::empty(&config)),
@@ -795,12 +808,18 @@ impl ThetaData {
         timeout: Duration,
     ) -> Result<Exchange> {
         let url = self.url(endpoint, query);
+        let Some(http) = self.http.as_ref() else {
+            return Err(MarketDataError::Transport {
+                provider: THETADATA,
+                detail: "Wingspan could not set up its HTTP client for the Theta Terminal"
+                    .to_string(),
+            });
+        };
         let mut attempts = 0u32;
         loop {
             attempts += 1;
             let permit = self.semaphore.acquire().await.ok();
-            let response = self
-                .http
+            let response = http
                 .get(&url)
                 .timeout(timeout)
                 .send()
@@ -843,10 +862,7 @@ impl ThetaData {
     }
 
     /// The sentence for a non-2xx answer (472 is not an error and never
-    /// reaches here from the row readers). A method, not an associated
-    /// function, so `history.rs` reaches it the same way as the rest of the
-    /// request core.
-    #[allow(clippy::unused_self)]
+    /// reaches here from the row readers).
     pub(crate) fn status_error(
         &self,
         endpoint: Endpoint,
@@ -862,6 +878,11 @@ impl ThetaData {
                     attempts,
                 }
             }
+            300..=399 => format!(
+                "{} answered with a redirect, which Wingspan does not follow — [thetadata] \
+                 base_url must be the Theta Terminal's own address",
+                self.config.base_url
+            ),
             404 => format!(
                 "the Theta Terminal does not know {} — update the Theta Terminal",
                 endpoint.path()

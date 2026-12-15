@@ -15,7 +15,10 @@ header — the only setting that points anywhere is the terminal's address.
 Only the fourteen read endpoints listed under **Endpoints** are ever
 requested. The client builds every URL from a closed list of paths; there is
 no code that could ask the terminal for anything else — in particular never
-`/v3/terminal/shutdown`, which would stop the terminal.
+`/v3/terminal/shutdown`, which would stop the terminal. A redirect is never
+followed (its target would be the answering host's choice, not the list's),
+and the requests never go through a system proxy (`http_proxy` and friends
+are ignored for this provider — the terminal is on this machine).
 
 It is **on by default and first in the default fallback chain**: spot is
 `thetadata → schwab → tastytrade → yfinance → cache`, options are
@@ -261,6 +264,7 @@ Wingspan turns each into one sentence (`thetadata returned HTTP {status}:
 | `the Theta Terminal hit an internal error: …` (572), `general error` (470) | vendor side | retry later |
 | `thetadata rate-limited us; gave up after 4 attempt(s)` (429) | queue overflow | transient |
 | `expected JSON from …` | something else answered at that address | fix `base_url` |
+| `… answered with a redirect, which Wingspan does not follow …` (3xx) | something else answered at that address | fix `base_url` |
 
 Diagnostics' **terminal** row (Run checks) reads the MDDS status:
 `CONNECTED` is fine; `UNVERIFIED` means the terminal's login was refused or
