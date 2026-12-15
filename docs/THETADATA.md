@@ -119,7 +119,9 @@ How the answers map onto Wingspan:
   the previous trading day's EOD `close` (no change shown if that is
   missing). A price of 0 is "no value".
 - **Quotes**: one whole-expiry request per `(root, expiry)` your book holds,
-  never one per contract. SPX (AM monthly) and SPXW (PM) are separate roots.
+  never one per contract (live, a whole expiry answers in a tenth of a
+  second; **Time travel** does the opposite, for the reason given there).
+  SPX (AM monthly) and SPXW (PM) are separate roots.
   `bid`/`ask` → bid/ask; `0 × 0` → no quote; mark = mid (Wingspan's usual
   rule). The row's `timestamp` is the quote's `as_of`, so a weekend snapshot
   honestly shows Friday's last quote.
@@ -201,10 +203,10 @@ Data keeps serving greeks, but it solves them from the options' last quotes
 (about 16:04), so they drift from the market by however far the futures
 moved in between: on 2026-12-14 at 19:56 an at-the-money call read 0.515
 from Theta Data and 0.561 from Wingspan, which takes the forward from the
-option prices themselves. During the session the index print is current, so
-the two should agree closely (not yet confirmed by a session-hours run of
-`thetadata-check`). Rows Theta Data could not solve are computed, and the
-chip says so.
+option prices themselves. During the session the index print is current and
+the two agree: on 2026-12-15 at 09:41 an at-the-money call and put read
+within 0.3 % of each other on delta, 1 % on theta and 2 % on vega. Rows
+Theta Data could not solve are computed, and the chip says so.
 
 ## Subscriptions
 
@@ -232,6 +234,24 @@ and for an option date before your tier's first one alike. Wingspan takes
 both statuses to mean the same thing. (0.8.0 only knew 471, so on a real
 terminal its `greeks = "thetadata"` never got any greeks; fixed in 0.8.1.)
 
+**The terminal logs every refusal** (`WARN: Got PERMISSION_DENIED error:
+Requesting an option endpoint requiring a professional subscription, …`).
+On Options Standard, expect these lines and nothing more:
+
+- one each time Wingspan starts, or its Theta Data settings change, with
+  `greeks = "thetadata"` — the single `greeks/all` request that finds out
+  whether gamma is yours (the API has no "what is my subscription"
+  endpoint; asking is the only way to know). Every later request goes to
+  `greeks/first_order`;
+- one per **Run checks** in Diagnostics (the same question, asked fresh);
+- three per `wingspan-cli thetadata-check` run: checks 10, 19 and 27 ask
+  for something Standard does not have on purpose, to record the answer.
+
+They are the question being answered, not a fault, and a refused request
+costs nothing. Time travel does not add to them: once the tier is known it
+asks `first_order` only, and if you travel before any live greeks were
+fetched, one refused request settles it for every step after.
+
 ## Time travel
 
 Theta Data is Wingspan's history source, so with it enabled the date/time
@@ -239,7 +259,7 @@ bar is live. Moving to a past instant T:
 
 - the instant is floored to the minute (the vendor warns sub-minute
   `time_of_day` requests are slow); the request asks "the last quote at or
-  before T" for each whole expiry the book held then;
+  before T" for each contract the book held then;
 - every answer is stamped `as_of = T` — a quote from 11:59:58 asked for
   12:00 is shown as 12:00;
 - what was listed is asked per day (`list/contracts/quote`), so the chain at
@@ -249,19 +269,29 @@ bar is live. Moving to a past instant T:
   "no data") and an option's last quote is the overnight session's, stamped
   09:25 — so 09:30 would pair a later index with quotes from before the
   open. The answer is still shown as 09:30;
-- **a past day is slow the first time**: a whole expiry at a past minute
-  takes a real terminal about nine seconds (today's session: a tenth of a
-  second), so the first move to a past instant waits roughly that long per
-  round of four expiries; coming back to it is instant (the cache below);
+- **the book's legs are asked for one contract at a time** (`strike`,
+  `right`), the opposite of live. At a past minute a real terminal takes
+  4–9 s for a whole expiry however few of its contracts are wanted (today's
+  session: a tenth of a second), but ~50 ms for one contract's quote and
+  ~0.7 s for its greeks. Until 0.8.2 Wingspan asked for whole expiries, and
+  a two-trade book in five expiries took 12 s a step; it is now a few dozen
+  quick requests, four at a time. A group of more than 40 contracts in one
+  expiry is still one whole-expiry request (more than 6 for the greeks,
+  whose single-contract request is slower), and so is one whose whole
+  expiry is already cached;
+- **a chain (Model tab) at a past instant is the whole expiry**, so opening
+  one waits those 4–9 s the first time; coming back to it is instant (the
+  cache below), and so are the book's legs in that expiry;
 - a leg that expired before T settles at that day's EOD `close` (PM) — note
   this is Theta Data's "closing traded price", not necessarily the official
   Cboe settlement;
 - a date before your subscription's first date (table above), a weekend or
   a holiday says `thetadata: no historical data: …` with the New York time
   it asked for, and the bar stays where it was;
-- answers are cached (at most 512 entries and 60,000 rows in all — an
-  entry is a whole expiry, so the row bound is the one that usually bites,
-  keeping the cache to a few tens of MB; least recently used out), so moving
+- answers are cached (at most 4,096 entries and 60,000 rows in all — an
+  entry is one contract's answer or a whole expiry, and for whole expiries
+  the row bound is the one that bites, keeping the cache to a few tens of
+  MB; least recently used out), so moving
   back and forth over recent steps is cheap; only a minute that has ended is cached, and errors and
   empty answers never are (nor today's contract list);
 - "Data from the previous day isn't available from 00:00 ET to 01:45 ET"
@@ -398,8 +428,9 @@ data for this request`. The three *recorded* checks (22, 26, 27) pass on any
 HTTP answer — what the terminal says at the bell, and about a date before
 your subscription, is the point, and it is printed. Checks 28 and 29 are
 about their elapsed time: set against the whole expiry of checks 16 and 18,
-they say whether asking for a book's few contracts one at a time would make
-time travel faster than asking for whole expiries. A check whose input is missing (no SPXW expiration
+they are the measurement behind time travel asking for a book's contracts
+one at a time (49 ms and 665 ms against 3.8 s and 3.9 s on the run that
+decided it); if your terminal's ratio is very different, say so. A check whose input is missing (no SPXW expiration
 listed, no contract list for `P`) is `SKIP` with the reason; if the status
 endpoint gets no HTTP answer at all, every other check is skipped with `the
 terminal did not answer`.
@@ -494,9 +525,10 @@ proves neither links `wiremock`).
 ## What a real terminal settled, and what is still unknown
 
 Wingspan's Theta Data client was written from the vendor's documentation and
-OpenAPI spec. A `thetadata-check` run against a real v3 terminal (Options
-Standard, after the close on 2026-12-14) settled most of what those left
-open; 0.8.1 is the release that follows it.
+OpenAPI spec. Two `thetadata-check` runs against a real v3 terminal (Options
+Standard with Indices Pro: after the close on 2026-12-14, and at 09:41 the
+next morning) settled most of what those left open; 0.8.1 and 0.8.2 are the
+releases that follow them.
 
 **Settled:**
 
@@ -514,8 +546,10 @@ open; 0.8.1 is the release that follows it.
    price, with its own `underlying_timestamp`) — stale after 16:04, which is
    what the after-hours note under **Displayed greeks** is about.
 6. **Units: vega is per 1.00 of vol (÷ 100), theta per calendar day, a put's
-   delta is negative.** The cross-check ratios were 1.01 on vega and 0.85 to
-   1.10 on delta and theta, the spread being the after-hours effect above.
+   delta is negative.** After the close the cross-check ratios were 1.01 on
+   vega and 0.85 to 1.10 on delta and theta, the spread being the
+   after-hours effect above; during the session they were 0.997 to 1.003 on
+   delta, 0.997 to 1.009 on theta and 0.982 on vega.
 7. **`at_time` is "at or before"**: a 10:00 request returned a quote stamped
    09:59:56, and a 09:30:00 one the overnight session's last quote, stamped
    09:25:02. No contract came back `0 × 0`.
@@ -524,22 +558,29 @@ open; 0.8.1 is the release that follows it.
 9. **`history/greeks/*` with `start_time == end_time` gives one row per
    contract.**
 10. **The history endpoints serve today's session**, and fast (0.1 s for a
-    whole expiry, against about 9 s for a past day).
+    whole expiry, against 4–9 s for a past day).
 11. **Before the subscription's first date:** an option request is the 403
     refusal (`Requesting options history requiring a PROFESSIONAL
     subscription, …`); an index request is a plain 472. Both are "no
     historical data" to Wingspan.
 12. **`/option/list/contracts/quote` accepts `symbol=SPX,SPXW`** (30,818
-    contracts in a quarter of a second).
+    contracts in a quarter of a second; a second on the other run).
+13. **One contract at a past minute is far quicker than its whole expiry**:
+    49 ms for the quote and 665 ms for the greeks, against 3.8 s and 3.9 s
+    (5.6 s for the 1,092-contract SPX monthly). Time travel asks a book's
+    legs one by one since 0.8.2.
+14. **The terminal's log says how many requests the account may run at
+    once** (`Max concurrent requests: 8` with Options Standard and Indices
+    Pro — the higher tier counts). Wingspan keeps to 4 whatever it says:
+    other programs may be using the same terminal.
+15. **A refusal is logged by the terminal as `PERMISSION_DENIED`**; which
+    requests of Wingspan's cause one is listed under **Subscriptions**.
 
 **Still unknown:**
 
-- Whether one contract at a past minute is much quicker than its whole
-  expiry (about 9 s). *Check:* the elapsed time of checks 28–29 against 16
-  and 18. If it is, time travel should ask a small book contract by
-  contract.
-- How the greeks compare during the session (the run above was after the
-  close). *Check:* the cross-check table of a run between 09:35 and 16:00.
+- Whether one contract's historical greeks stay near 0.7 s when several are
+  asked at once, and on a second asking (the figure is one request). It
+  decides how many contracts of one expiry are worth asking singly.
 - Whether the EOD `close` is the official Cboe close — a comparison you make
   by hand (`SPX close on P`).
 - How far back `at_time` looks for a contract that has not quoted yet that

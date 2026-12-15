@@ -655,15 +655,20 @@ Two capabilities, so partial providers compose:
   decimal, and the risk graph must be byte-identical in both greeks modes. A
   greeks failure never fails the quotes; it degrades health with `greeks
   are computed by Wingspan: …`. History (time travel): `/index/at_time/price`
-  and one whole-expiry `/option/at_time/quote` per group at T floored to the
-  minute (a request for 09:30 is read at 09:31, spot and options alike: at
+  and `/option/at_time/quote` at T floored to the minute — **one request
+  per contract** of the as-of book (`strike`, `right`: at a past minute a
+  real terminal takes 4–9 s for a whole expiry and ~50 ms for one contract),
+  one whole-expiry request for a group of more than 40 contracts or one
+  already cached, and always the whole expiry for a chain (a request for 09:30 is read at 09:31, spot and options alike: at
   the bell the index has not printed and the quotes are the overnight
   session's last), `/option/list/contracts/quote`
   for what was listed on T's date (`SPX,SPXW`, falling back to one root at a
-  time on 473/475), `/option/history/greeks/*` in `thetadata` mode,
+  time on 473/475), `/option/history/greeks/*` in `thetadata` mode (per
+  contract up to 6 a group, else whole; history never changes the live
+  greeks tier),
   `close_on` from the EOD `close` (the "closing traded price" — not
   necessarily the official settlement); every answer stamped `as_of = T`; a
-  bounded LRU (512 entries, 60,000 rows) of ended minutes, never errors; a refusal (403/471), a 472 or nothing
+  bounded LRU (4,096 entries, 60,000 rows) of ended minutes, never errors; a refusal (403/471), a 472 or nothing
   is `NoHistory` with the instant in New York time. At most 4 requests in
   flight (Options Standard's limit), 429/571 retried 3× with deterministic
   backoff, 10 s snapshot / 60 s history / 2 s connect timeouts. Each

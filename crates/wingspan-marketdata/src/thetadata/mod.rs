@@ -58,7 +58,7 @@ pub(crate) mod wire;
 
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,7 @@ use crate::provider::THETADATA;
 pub use check::{CheckOutcome, EndpointCheck, GreekComparison, GreeksCrossCheck, SelfCheckReport};
 pub use endpoint::Endpoint;
 pub(crate) use endpoint::Query;
+pub use history::{GREEKS_SINGLY_MAX, QUOTES_SINGLY_MAX};
 pub use url::normalize_base_url;
 
 /// The terminal's documented default address.
@@ -103,13 +104,17 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 pub const MAX_RETRIES: u32 = 3;
 pub const BACKOFF_BASE: Duration = Duration::from_millis(500);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(4);
-/// Entries the history cache keeps (`history.rs`).
-pub const HISTORY_CACHE_ENTRIES: usize = 512;
+/// Entries the history cache keeps (`history.rs`). An entry is one answer:
+/// a whole expiry, or — for a book's own legs, which are asked for one
+/// contract at a time — a single contract's quote or greeks, so a step
+/// through the bar is a few dozen small entries.
+pub const HISTORY_CACHE_ENTRIES: usize = 4096;
 /// Rows (contracts, index prints, expirations) the history cache keeps in
-/// all. An entry is a whole expiry — a near SPXW expiry is 1–2 thousand
-/// contracts at a few hundred bytes each — so the entry count alone would
-/// let a long time-travel session hold 100+ MB; this keeps it to roughly
-/// 10–20 MB, which is still a few dozen whole-book steps.
+/// all. A whole-expiry entry is 1–2 thousand contracts at a few hundred
+/// bytes each for a near SPXW expiry, so the entry count alone would let a
+/// long time-travel session hold 100+ MB; this keeps it to roughly
+/// 10–20 MB, which is still a few dozen whole chains (or every
+/// single-contract answer the entry bound allows).
 pub const HISTORY_CACHE_ROWS: usize = 60_000;
 
 /// The detail of a refused connection starts with this.
@@ -433,8 +438,23 @@ pub struct ThetaDataProbe {
 
 // ---------------------------------------------------------------- cache
 
-/// A key of the history cache: `(endpoint, symbol, expiration, date, time)`.
-pub(crate) type HistoryKey = (Endpoint, String, Option<NaiveDate>, NaiveDate, NaiveTime);
+/// One contract of an expiry, by normalized strike and right — the part of a
+/// history key (and of a greeks request) that narrows a whole expiry to one
+/// contract.
+pub(crate) type Leg = (Decimal, Right);
+
+/// A key of the history cache: `(endpoint, symbol, expiration, leg, date,
+/// time)`. `leg` is `None` for a whole-expiry answer (and for the index and
+/// the listing) and the contract for a single-contract one, so the two never
+/// answer for each other.
+pub(crate) type HistoryKey = (
+    Endpoint,
+    String,
+    Option<NaiveDate>,
+    Option<Leg>,
+    NaiveDate,
+    NaiveTime,
+);
 
 /// The bounded LRU `history.rs` keeps the past in — the past never changes,
 /// so stepping back and forth through it must not refetch.
@@ -522,6 +542,11 @@ impl HistoryCache {
         self.entries.insert(key, (self.tick, rows, value));
     }
 
+    /// Whether `key` is held, without marking it used.
+    pub(crate) fn contains(&self, key: &HistoryKey) -> bool {
+        self.entries.contains_key(key)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -572,6 +597,11 @@ pub struct ThetaData {
     /// Outright failures (not a refusal) of a tier-learning `/greeks/all`; a group
     /// that waited at `tier_gate` while one happened does not repeat it.
     tier_failures: AtomicU64,
+    /// History's own memo, used only while the live tier is unknown: a
+    /// history `/greeks/all` was refused and `/greeks/first_order` answered
+    /// the same request with rows, so history skips `/all`
+    /// ([`ThetaData::greeks_for`]). Never read by the live path.
+    history_first_order: AtomicBool,
     /// Prior-session closes, per date. Only `Some` answers are kept.
     eod: Mutex<BTreeMap<NaiveDate, Decimal>>,
     /// Open interest per `(root, expiry)` and the market day it is for.
@@ -647,6 +677,7 @@ impl ThetaData {
             status_edit: Mutex::new(()),
             tier_gate: tokio::sync::Mutex::new(()),
             tier_failures: AtomicU64::new(0),
+            history_first_order: AtomicBool::new(false),
             eod: Mutex::new(BTreeMap::new()),
             open_interest: Mutex::new(HashMap::new()),
         }
@@ -1457,6 +1488,7 @@ mod tests {
                 Endpoint::OptionAtTimeQuote,
                 "SPXW".into(),
                 Some(day),
+                None,
                 day,
                 NaiveTime::from_hms_opt(10, n, 0).unwrap(),
             )
@@ -1486,6 +1518,7 @@ mod tests {
                 Endpoint::OptionAtTimeQuote,
                 "SPXW".into(),
                 Some(day),
+                None,
                 day,
                 NaiveTime::from_hms_opt(10, n, 0).unwrap(),
             )

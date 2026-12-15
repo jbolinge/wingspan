@@ -24,7 +24,7 @@ use super::wire::{
     PriceRow, QuoteRow,
 };
 use super::{
-    lock, refused, CachedOpenInterest, Endpoint, GreeksMode, GreeksTier, OpenInterest, Query,
+    lock, refused, CachedOpenInterest, Endpoint, GreeksMode, GreeksTier, Leg, OpenInterest, Query,
     ThetaData, IV_ERROR_MAX, VEGA_DIVISOR,
 };
 use crate::error::{MarketDataError, Result};
@@ -226,14 +226,24 @@ impl ThetaData {
     /// next call; a success clears it. Never fails the caller: the quotes are
     /// served without hints.
     ///
-    /// Only **live** (`Snapshot`) answers teach the sticky tier. A history
-    /// refusal may only mean the date is before the subscription's first one
-    /// (RESEARCH §8.11), so there it is "use first_order for this call" and
-    /// nothing more — a time-travel step must not take live gamma away.
+    /// **History never touches the sticky tier.** A history refusal may only
+    /// mean the date is before the subscription's first one (RESEARCH
+    /// §8.11), and a time-travel step must not take live gamma away over
+    /// that. What history may learn is its own, smaller thing: while the live
+    /// tier is still unknown, a `/greeks/all` refusal followed by
+    /// `/greeks/first_order` answering *with rows for the same request*
+    /// proves the date is covered and `/all` is not ours, so later history
+    /// requests skip `/all` (`history_first_order`) — until a live answer
+    /// says otherwise. Without it a client that travelled before its first
+    /// live greeks would spend a refused `/all` on every request of every
+    /// step.
     ///
-    /// While the tier is being learnt the groups take turns (one refused `/all`
-    /// between them, not one each). If the turn before this one failed
-    /// outright (timeout, 5xx), the waiting groups do not each repeat it —
+    /// `only` narrows the request to one contract of the expiry (the history
+    /// half asks a book's legs one by one); `None` is the whole expiry.
+    ///
+    /// While the tier is being learnt the requests take turns (one refused
+    /// `/all` between them, not one each). If the turn before this one failed
+    /// outright (timeout, 5xx), the waiting ones do not each repeat it —
     /// that would stall the book's quotes by one timeout per expiry — they
     /// go without greeks this call, and the next refresh asks again.
     pub(crate) async fn greeks_for(
@@ -241,6 +251,7 @@ impl ThetaData {
         call: GreeksCall,
         root: &str,
         expiry: NaiveDate,
+        only: Option<Leg>,
     ) -> GreeksByStrike {
         if self.config.greeks == GreeksMode::Computed {
             return GreeksByStrike::new();
@@ -255,60 +266,74 @@ impl ThetaData {
                 Endpoint::OptionHistoryGreeksFirstOrder,
             ),
         };
-        match self.greeks_tier() {
-            Some(GreeksTier::Unavailable) => return GreeksByStrike::new(),
-            Some(GreeksTier::FirstOrder) => {
-                return self
-                    .greeks_first_order(first_order, call, root, expiry)
-                    .await;
+        let live = matches!(call, GreeksCall::Snapshot);
+        // Which endpoint this call starts at, from what is known so far.
+        let known = || match self.greeks_tier() {
+            Some(GreeksTier::Unavailable) => Some(None),
+            Some(GreeksTier::FirstOrder) => Some(Some(first_order)),
+            Some(GreeksTier::All) => Some(Some(all)),
+            None if !live && self.history_first_order.load(Ordering::SeqCst) => {
+                Some(Some(first_order))
             }
-            Some(GreeksTier::All) | None => {}
-        }
-        let learn = matches!(call, GreeksCall::Snapshot);
-        // Learning the tier: one request at a time, so concurrent groups
+            None => None,
+        };
+        let mut start = known();
+        // Learning the tier: one request at a time, so concurrent requests
         // spend a single refused `/all` between them.
         let failures_before = self.tier_failures.load(Ordering::SeqCst);
-        let gate = if self.greeks_tier().is_none() {
-            Some(self.tier_gate.lock().await)
+        let gate = if start.is_none() {
+            let gate = self.tier_gate.lock().await;
+            if self.tier_failures.load(Ordering::SeqCst) != failures_before {
+                // The request ahead of us asked `/all` while we waited and it
+                // failed outright; asking again now would only wait it out
+                // again.
+                return GreeksByStrike::new();
+            }
+            start = known();
+            Some(gate)
         } else {
             None
         };
-        if gate.is_some() && self.tier_failures.load(Ordering::SeqCst) != failures_before {
-            // The group ahead of us asked `/all` while we waited and it
-            // failed outright; asking again now would only wait it out again.
-            return GreeksByStrike::new();
-        }
-        match self.greeks_tier() {
-            Some(GreeksTier::Unavailable) => return GreeksByStrike::new(),
-            Some(GreeksTier::FirstOrder) => {
+        match start {
+            Some(None) => return GreeksByStrike::new(),
+            Some(Some(endpoint)) if endpoint == first_order => {
                 drop(gate);
                 return self
-                    .greeks_first_order(first_order, call, root, expiry)
+                    .greeks_first_order(first_order, call, root, expiry, only, false)
                     .await;
             }
-            Some(GreeksTier::All) | None => {}
+            _ => {}
         }
         let answer = self
-            .contract_rows::<GreeksRow>(all, Self::greeks_query(call, root, expiry))
+            .contract_rows::<GreeksRow>(all, Self::greeks_query(call, root, expiry, only))
             .await;
         match answer {
             Ok(entries) => {
                 // An empty answer proves nothing about the tier.
-                let tier = (learn && !entries.is_empty()).then_some(GreeksTier::All);
+                let tier = (live && !entries.is_empty()).then_some(GreeksTier::All);
                 self.record_greeks(tier, None);
                 Self::greeks_map(&entries, call, root, expiry, true)
             }
-            Err(err) if refused(&err) => {
+            Err(err) if refused(&err) && live => {
                 // Live, not an error: the subscription is Options Standard.
-                // In history it says only that this date's `/all` is not
-                // ours, so first_order answers this call and the tier stays.
                 // The first-order answer records its own outcome.
-                if learn {
-                    self.record_greeks(Some(GreeksTier::FirstOrder), None);
-                }
+                self.record_greeks(Some(GreeksTier::FirstOrder), None);
                 drop(gate);
-                self.greeks_first_order(first_order, call, root, expiry)
+                self.greeks_first_order(first_order, call, root, expiry, only, false)
                     .await
+            }
+            Err(err) if refused(&err) => {
+                // In history it says only that this date's `/all` is not
+                // ours, so first_order answers this call and the live tier
+                // stays. The turn is kept until it has answered: if it
+                // proves `/all` is simply not in the subscription, the
+                // requests waiting behind this one go straight to
+                // first_order instead of each spending a refused `/all`.
+                let greeks = self
+                    .greeks_first_order(first_order, call, root, expiry, only, true)
+                    .await;
+                drop(gate);
+                greeks
             }
             Err(err) => {
                 tracing::debug!(%err, "thetadata greeks (all) failed");
@@ -319,19 +344,27 @@ impl ThetaData {
         }
     }
 
+    /// `all_refused`: this request's `/greeks/all` was just refused, so rows
+    /// here prove that history can skip `/all` (see
+    /// [`ThetaData::greeks_for`]).
     async fn greeks_first_order(
         &self,
         endpoint: Endpoint,
         call: GreeksCall,
         root: &str,
         expiry: NaiveDate,
+        only: Option<Leg>,
+        all_refused: bool,
     ) -> GreeksByStrike {
         match self
-            .contract_rows::<GreeksRow>(endpoint, Self::greeks_query(call, root, expiry))
+            .contract_rows::<GreeksRow>(endpoint, Self::greeks_query(call, root, expiry, only))
             .await
         {
             Ok(entries) => {
                 let learn = matches!(call, GreeksCall::Snapshot);
+                if all_refused && !learn && !entries.is_empty() {
+                    self.history_first_order.store(true, Ordering::SeqCst);
+                }
                 self.record_greeks(
                     (learn && !entries.is_empty()).then_some(GreeksTier::FirstOrder),
                     None,
@@ -355,8 +388,12 @@ impl ThetaData {
         }
     }
 
-    fn greeks_query(call: GreeksCall, root: &str, expiry: NaiveDate) -> Query {
+    fn greeks_query(call: GreeksCall, root: &str, expiry: NaiveDate, only: Option<Leg>) -> Query {
         let query = Query::new().symbol(root).expiration(expiry);
+        let query = match only {
+            Some((strike, right)) => query.strike(strike).right(right),
+            None => query,
+        };
         match call {
             GreeksCall::Snapshot => query,
             GreeksCall::History { date, at } => query
@@ -434,7 +471,7 @@ impl ThetaData {
             Endpoint::OptionSnapshotQuote,
             Query::new().symbol(root).expiration(expiry),
         );
-        let greeks = self.greeks_for(GreeksCall::Snapshot, root, expiry);
+        let greeks = self.greeks_for(GreeksCall::Snapshot, root, expiry, None);
         let (entries, greeks) = futures::join!(quotes, greeks);
         let entries = entries?;
         let mut out = Vec::new();
@@ -617,7 +654,7 @@ impl ThetaData {
         );
         let volume = self.volume_for(root, expiry.expiry);
         let open_interest = self.open_interest_for(root, expiry.expiry);
-        let greeks = self.greeks_for(GreeksCall::Snapshot, root, expiry.expiry);
+        let greeks = self.greeks_for(GreeksCall::Snapshot, root, expiry.expiry, None);
         let (entries, volume, open_interest, greeks) =
             futures::join!(quotes, volume, open_interest, greeks);
         let entries = entries?;
