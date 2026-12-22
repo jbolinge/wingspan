@@ -1341,6 +1341,7 @@ mod tests {
             },
             quotes,
             forwards: BTreeMap::new(),
+            product_spots: Vec::new(),
         };
         let market = Market::from_snapshot(&snapshot, params).unwrap();
         let v = market.valuation();

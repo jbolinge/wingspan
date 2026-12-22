@@ -181,6 +181,16 @@ pub enum Warning {
     SheetDuplicateColumn { column: String },
     /// The header row was found below row 1 (a title block above it).
     SheetHeaderOffset { row: u64 },
+    /// One trade held options on more than one underlying group; its legs on
+    /// `underlying` became a trade of their own.
+    TradeSplitByUnderlying {
+        /// The id of the split-off trade.
+        trade_id: String,
+        /// The name the source gave the trade.
+        trade: String,
+        /// The split-off group (`AAPL`).
+        underlying: String,
+    },
 }
 
 impl Warning {
@@ -220,6 +230,7 @@ impl Warning {
             Warning::SheetPnlDisagreement { .. } => "sheet_pnl_disagreement",
             Warning::SheetDuplicateColumn { .. } => "sheet_duplicate_column",
             Warning::SheetHeaderOffset { .. } => "sheet_header_offset",
+            Warning::TradeSplitByUnderlying { .. } => "trade_split_by_underlying",
         }
     }
 
@@ -231,7 +242,8 @@ impl Warning {
             | Warning::SheetValueDisagrees { .. }
             | Warning::SheetPnlDisagreement { .. }
             | Warning::SheetDuplicateColumn { .. }
-            | Warning::SheetHeaderOffset { .. } => Severity::Info,
+            | Warning::SheetHeaderOffset { .. }
+            | Warning::TradeSplitByUnderlying { .. } => Severity::Info,
             Warning::ReconciliationMismatch { .. }
             | Warning::StatementParseFailed { .. }
             | Warning::StatementColumnMissing { .. }
@@ -252,7 +264,8 @@ impl Warning {
             | Warning::ExpiredLegUnknownSettlement { trade_id, .. }
             | Warning::DuplicateOrderInTrade { trade_id, .. }
             | Warning::HintNotSatisfied { trade_id, .. }
-            | Warning::DuplicateTradeId { trade_id, .. } => Some(trade_id),
+            | Warning::DuplicateTradeId { trade_id, .. }
+            | Warning::TradeSplitByUnderlying { trade_id, .. } => Some(trade_id),
             _ => None,
         }
     }
@@ -454,6 +467,11 @@ impl Warning {
             Warning::SheetHeaderOffset { row } => {
                 format!("the header row is row {row}, not row 1")
             }
+            Warning::TradeSplitByUnderlying {
+                trade, underlying, ..
+            } => format!(
+                "{trade:?} holds options on more than one underlying; its {underlying} legs are listed as \"{trade} ({underlying})\""
+            ),
         }
     }
 
@@ -523,7 +541,7 @@ mod tests {
     fn sheet_warnings_serialise_as_the_flat_api_shape() {
         let w = Warning::SheetRowSkipped {
             row: 7,
-            reason: "not an SPX or XSP option".into(),
+            reason: "not a supported option symbol".into(),
         };
         let v: serde_json::Value = serde_json::to_value(&w).unwrap();
         assert_eq!(v["code"], "sheet_row_skipped");

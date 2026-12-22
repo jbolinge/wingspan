@@ -7,6 +7,7 @@
 
 use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 
+use crate::calendar::is_holiday;
 use crate::contract::Settlement;
 use crate::error::ParseError;
 
@@ -47,12 +48,27 @@ pub fn expand_year(y: i32) -> i32 {
     }
 }
 
-/// Whether `date` is the third Friday of its month — the standard monthly
-/// expiration. A **display** fact only (the order formatter labels a
-/// non-standard XSP expiration `(Weeklys)`); settlement never comes from it.
+/// Whether `date` is the third Friday of its month. See
+/// [`is_monthly_expiry`] for the expiration rule.
 #[must_use]
 pub fn is_third_friday(date: NaiveDate) -> bool {
     date.weekday() == Weekday::Fri && (15..=21).contains(&date.day())
+}
+
+/// Whether `date` is a standard monthly expiration: the third Friday of its
+/// month, or the Thursday before it when the exchange is shut that Friday
+/// (Good Friday, Juneteenth). A **display** fact only (the order formatter
+/// labels every other expiration of a single-root underlying `(Weeklys)`);
+/// settlement never comes from it.
+#[must_use]
+pub fn is_monthly_expiry(date: NaiveDate) -> bool {
+    match date.weekday() {
+        Weekday::Fri => is_third_friday(date) && !is_holiday(date),
+        Weekday::Thu => date
+            .succ_opt()
+            .is_some_and(|friday| is_third_friday(friday) && is_holiday(friday)),
+        _ => false,
+    }
 }
 
 /// An expiry as written in an order string: the date plus, when TOS says so,
@@ -140,6 +156,20 @@ mod tests {
         assert!(!is_third_friday(d(2026, 12, 25)));
         assert!(!is_third_friday(d(2026, 12, 17)));
         assert!(!is_third_friday(d(2026, 10, 23)));
+    }
+
+    #[test]
+    fn a_monthly_moves_to_thursday_when_its_friday_is_a_holiday() {
+        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        assert!(is_monthly_expiry(d(2026, 12, 18)));
+        assert!(!is_monthly_expiry(d(2026, 12, 17)));
+        // Juneteenth 2026 is the third Friday of June.
+        assert!(is_monthly_expiry(d(2026, 6, 18)));
+        assert!(!is_monthly_expiry(d(2026, 6, 19)));
+        // Good Friday 2025 was the third Friday of April.
+        assert!(is_monthly_expiry(d(2025, 4, 17)));
+        // A holiday Friday that is not the third one moves a weekly.
+        assert!(!is_monthly_expiry(d(2026, 7, 2)));
     }
 
     #[test]

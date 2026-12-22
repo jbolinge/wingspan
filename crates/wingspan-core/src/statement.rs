@@ -1342,6 +1342,7 @@ Options
 Symbol,Option Code,Exp,Strike,Type,Qty,Trade Price,Mark,Mark Value
 SPX,SPX270219P6800,19 FEB 27,6800,PUT,+1,89.62,.725,$72.50
 XYZ,XYZ270219P50,19 FEB 27,50,PUT,+1,1.00,1.00,$100.00
+VIX,VIX270217P20,17 FEB 27,20,PUT,+1,1.00,1.00,$100.00
 ,OVERALL TOTALS,,,,,,,\"$72.50\"
 Account Summary
 Net Liquidating Value,\"$79,150.00\"
@@ -1433,9 +1434,10 @@ Crypto Trading Fees YTD,N/A
         assert!(skipped
             .iter()
             .any(|m| m.contains("Cash Balance") && m.contains("CHICKEN")));
-        // XYZ has no settlement rule, so the position is skipped, not guessed.
-        assert_eq!(s.option_positions.len(), 1);
-        assert!(skipped.iter().any(|m| m.contains("XYZ270219P50")));
+        // XYZ is an equity root: PM-settled, read like any other. VIX has no
+        // settlement rule here, so the position is skipped, not guessed.
+        assert_eq!(s.option_positions.len(), 2);
+        assert!(skipped.iter().any(|m| m.contains("VIX270217P20")));
     }
 
     #[test]

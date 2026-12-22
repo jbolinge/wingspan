@@ -46,7 +46,7 @@ pub use chain::{chain_analytics, chain_analytics_with, ContractAnalytics};
 pub use displayed::{GreekFlags, GreekOrigin, GreekOrigins, ProviderGreeks};
 pub use forward::ForwardCurve;
 pub use greeks::{GreekBumps, Greeks};
-pub use market::Market;
+pub use market::{Market, ProductMarket};
 pub use position::PositionLeg;
 pub use risk_graph::{GraphDate, GraphKind, PriceRange, RiskGraph};
 pub use surface::VolSurface;

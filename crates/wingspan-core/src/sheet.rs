@@ -543,9 +543,8 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
             }
         }
 
-        // The root names the underlying (`SPX`/`SPXW` -> SPX, `XSP` -> XSP),
-        // so an XSP hedge row parses into an XSP contract the pricing layer
-        // then values through its SPX proxy.
+        // The root names the underlying (`SPX`/`SPXW` -> SPX, `XSP` -> XSP,
+        // `AAPL` -> AAPL).
         let contract = match OptionContract::from_tos_code_any(occ_cell, 100) {
             Ok(c) => c,
             Err(tos_err) => {
@@ -559,7 +558,7 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
                 } else {
                     warnings.push(Warning::SheetRowSkipped {
                         row,
-                        reason: format!("not an SPX or XSP option: {tos_err}"),
+                        reason: format!("not a supported option symbol: {tos_err}"),
                     });
                     continue;
                 }

@@ -5,10 +5,13 @@
 //! that a borrowed [`Valuation`] can be handed to the greeks, weighted-vega
 //! and risk-graph functions.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
-use wingspan_core::market::MarketSnapshot;
+use wingspan_core::contract::index_proxy;
+use wingspan_core::market::{MarketSnapshot, OptionQuote};
 
 use crate::displayed::{
     displayed_contract_greeks, displayed_position_greeks, GreekFlags, GreekOrigins, ProviderGreeks,
@@ -21,6 +24,62 @@ use crate::time::DayCount;
 use crate::valuation::{SettledMarks, Valuation};
 use crate::weighted_vega::{self, WeightedVega};
 use crate::{PricingError, PricingParams, PricingWarning, ACT_365};
+
+/// The own market of a product quoted as a fraction of the snapshot's index
+/// (XSP in an SPX snapshot): its curve and surface, in the product's units.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProductMarket {
+    /// Index points per product point: 10 for XSP.
+    pub ratio: f64,
+    /// Calibrated on the product's own ATM pairs, then the index's carry for
+    /// an expiry with no usable one.
+    pub forwards: ForwardCurve,
+    /// Solved from the product's own quotes only.
+    pub surface: VolSurface,
+}
+
+impl ProductMarket {
+    /// Calibrate and solve `symbol`'s own quotes at `index_spot / ratio`.
+    ///
+    /// The product's own print is deliberately not the spot: it is defined as
+    /// a fraction of the index, the two prints carry different timestamps, and
+    /// the gap would enter as false basis and move the strike kinks off
+    /// `ratio × K`. Parity on the product's own pair still puts the *forward*
+    /// where its options say it is.
+    fn solve(
+        now: DateTime<Utc>,
+        symbol: &str,
+        index_spot: f64,
+        ratio: f64,
+        quotes: &[&OptionQuote],
+        index: &ForwardCurve,
+        day_count: &dyn DayCount,
+    ) -> (Self, Vec<PricingWarning>) {
+        let spot = index_spot / ratio;
+        let mut own = ForwardCurve {
+            points: BTreeMap::new(),
+            ..*index
+        };
+        let mut warnings = own.fill_by_parity(now, symbol, spot, quotes.iter().copied(), day_count);
+        let forwards = own.or_carry_from(index, ratio);
+        // An expiry the index calibrated is not on a fallback carry.
+        warnings.retain(|w| match w {
+            PricingWarning::ForwardFallback { expiry, .. } => !forwards.points.contains_key(expiry),
+            _ => true,
+        });
+        let (surface, iv_warnings) =
+            VolSurface::solve_each(now, spot, quotes.iter().copied(), &forwards, day_count);
+        warnings.extend(iv_warnings);
+        (
+            Self {
+                ratio,
+                forwards,
+                surface,
+            },
+            warnings,
+        )
+    }
+}
 
 /// A snapshot with its forwards calibrated and its IVs solved.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +98,10 @@ pub struct Market {
     pub settled: SettledMarks,
     /// Everything that went less than perfectly, in order.
     pub warnings: Vec<PricingWarning>,
+    /// The own markets of the snapshot's proxied products, by underlying
+    /// (`XSP`); empty when the snapshot has no quotes on one, and then every
+    /// number is the proxy's.
+    pub products: BTreeMap<String, ProductMarket>,
 }
 
 impl Market {
@@ -64,6 +127,44 @@ impl Market {
         let (forwards, mut warnings) = ForwardCurve::calibrate(snapshot, &params, day_count);
         let (surface, iv_warnings) = VolSurface::solve(snapshot, &forwards, day_count);
         warnings.extend(iv_warnings);
+
+        let mut by_product: BTreeMap<&str, (f64, Vec<&OptionQuote>)> = BTreeMap::new();
+        for quote in &snapshot.quotes {
+            let underlying = quote.contract.underlying.as_str();
+            if let Some((base, ratio)) = index_proxy(underlying) {
+                if base == snapshot.spot.symbol {
+                    by_product
+                        .entry(underlying)
+                        .or_insert_with(|| (f64::from(ratio), Vec::new()))
+                        .1
+                        .push(quote);
+                }
+            }
+        }
+        let mut products = BTreeMap::new();
+        for (symbol, (ratio, quotes)) in by_product {
+            let (product, product_warnings) = ProductMarket::solve(
+                snapshot.as_of,
+                symbol,
+                spot,
+                ratio,
+                &quotes,
+                &forwards,
+                day_count,
+            );
+            for warning in product_warnings {
+                // One warning per expiry, whichever product noticed it first.
+                if !warnings.contains(&warning)
+                    && !matches!(&warning, PricingWarning::ForwardFallback { expiry, .. }
+                        if warnings.iter().any(|w| matches!(w,
+                            PricingWarning::ForwardFallback { expiry: e, .. } if e == expiry)))
+                {
+                    warnings.push(warning);
+                }
+            }
+            products.insert(symbol.to_string(), product);
+        }
+
         Ok(Self {
             as_of: snapshot.as_of,
             spot,
@@ -72,6 +173,7 @@ impl Market {
             surface,
             settled: SettledMarks::from_quotes(snapshot.as_of, &snapshot.quotes),
             warnings,
+            products,
         })
     }
 
@@ -86,6 +188,7 @@ impl Market {
             &self.params,
         )
         .with_settlements(&self.settled)
+        .with_products(&self.products)
     }
 
     /// Everything the API's `Leg` object needs from the models.
@@ -188,6 +291,7 @@ mod tests {
             },
             quotes: vec![],
             forwards: BTreeMap::new(),
+            product_spots: Vec::new(),
         }
     }
 

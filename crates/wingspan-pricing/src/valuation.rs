@@ -14,10 +14,19 @@
 //! implementation today, and a sticky-delta implementation slots in without
 //! touching the engine.
 //!
-//! ## Pricing proxies (XSP)
+//! ## XSP on its own quotes
 //!
-//! The surface only ever holds quoted contracts, and nothing quotes XSP. So
-//! every lookup here first resolves the contract's
+//! An XSP contract with a solved quote of its own
+//! ([`own_product`](Valuation::own_product)) is priced in its own market: its own vol, its
+//! own forward, at the price axis ÷ 10. The axis stays SPX points for every
+//! contract, so XSP greeks are SPX-point exposure and its expiration kink
+//! sits at `10 × K` either way, and at the snapshot spot its value equals its
+//! own mark.
+//!
+//! ## Pricing proxies (XSP without a quote)
+//!
+//! Any other XSP contract — all of them when no provider quotes XSP — is
+//! priced through SPX. Every lookup resolves the contract's
 //! [`pricing_proxy`](OptionContract::pricing_proxy) — an XSP contract is the
 //! SPXW contract at ten times the strike, scale `0.1` — and evaluates on the
 //! proxy: [`value`](Valuation::value), [`value_now`](Valuation::value_now)
@@ -44,11 +53,14 @@
 //! instant of a contract still live now) is valued at intrinsic at the
 //! price being asked about.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Duration, Utc};
 use rust_decimal::prelude::ToPrimitive;
-use wingspan_core::contract::OptionContract;
+use wingspan_core::contract::{index_proxy, OptionContract};
 
 use crate::forward::ForwardCurve;
+use crate::market::ProductMarket;
 use crate::position::PositionLeg;
 use crate::surface::{IvSource, VolSurface};
 use crate::time::{expiry_utc, DayCount, ACT_365};
@@ -104,8 +116,8 @@ pub trait SettlementSource: std::fmt::Debug + Send + Sync {
 }
 
 /// Settlement marks taken from quotes stamped at or after their contract's
-/// settlement instant, keyed by the **quoted** contract (an XSP contract is
-/// looked up through its SPXW proxy and scaled).
+/// settlement instant, keyed by the **quoted** contract (an XSP contract with
+/// no such quote of its own is looked up through its SPXW proxy and scaled).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SettledMarks(std::collections::BTreeMap<OptionContract, f64>);
 
@@ -171,6 +183,9 @@ pub struct Valuation<'a> {
     /// What a contract already settled at `now` is worth; `None` values every
     /// such contract at intrinsic at [`Valuation::spot`].
     pub settlements: Option<&'a dyn SettlementSource>,
+    /// The own markets of proxied products, by underlying; `None` prices
+    /// every such contract through its proxy.
+    pub products: Option<&'a BTreeMap<String, ProductMarket>>,
 }
 
 impl<'a> Valuation<'a> {
@@ -192,7 +207,32 @@ impl<'a> Valuation<'a> {
             day_count: &ACT_365,
             dynamics: &STICKY_STRIKE,
             settlements: None,
+            products: None,
         }
+    }
+
+    /// Price proxied products (XSP) off their own quotes where they have them.
+    #[must_use]
+    pub fn with_products(self, products: &'a BTreeMap<String, ProductMarket>) -> Self {
+        Self {
+            products: Some(products),
+            ..self
+        }
+    }
+
+    /// The product market pricing `contract` from its own solved quote; `None`
+    /// means it is priced through its proxy, or is not a proxied product.
+    ///
+    /// Only an **exact** solved point counts. A contract whose own quote is
+    /// missing or did not solve — or that has already settled — uses the
+    /// proxy, whose surface also holds the SPX legs, rather than a neighbour
+    /// on the product's much sparser one.
+    #[must_use]
+    pub fn own_product(&self, contract: &OptionContract) -> Option<&'a ProductMarket> {
+        index_proxy(&contract.underlying)?;
+        self.products?
+            .get(&contract.underlying)
+            .filter(|p| p.surface.get(contract).is_some())
     }
 
     /// Value contracts already settled at `now` from `settlements`.
@@ -243,10 +283,16 @@ impl<'a> Valuation<'a> {
         crate::time::year_fraction_to_expiry(self.day_count, at, contract)
     }
 
-    /// The contract's solved vol and where it came from — its pricing
-    /// proxy's, unscaled.
+    /// The contract's solved vol and where it came from — its own when it
+    /// has one, else its pricing proxy's, unscaled.
     #[must_use]
     pub fn base_iv(&self, contract: &OptionContract) -> (f64, IvSource) {
+        if let Some(point) = self
+            .own_product(contract)
+            .and_then(|p| p.surface.get(contract))
+        {
+            return (point.iv, point.source);
+        }
         let (proxy, _) = contract.pricing_proxy();
         self.surface
             .iv_for(&proxy)
@@ -254,9 +300,13 @@ impl<'a> Valuation<'a> {
     }
 
     /// The mark the contract's IV was solved from — the dashboard's P&L input.
-    /// For a proxied contract (XSP) it is the proxy's mark × scale.
+    /// For a proxied contract (XSP) with no quote of its own it is the proxy's
+    /// mark × scale.
     #[must_use]
     pub fn mark(&self, contract: &OptionContract) -> Option<f64> {
+        if let Some(product) = self.own_product(contract) {
+            return product.surface.mark(contract);
+        }
         let (proxy, scale) = contract.pricing_proxy();
         self.surface.mark(&proxy).map(|m| m * scale)
     }
@@ -265,6 +315,17 @@ impl<'a> Valuation<'a> {
     /// (in decimal vol: `0.01` is one vol point), clamped to the solver bounds.
     #[must_use]
     pub fn vol_at(&self, contract: &OptionContract, spot: f64, t: f64, vol_shift: f64) -> f64 {
+        if let Some(product) = self.own_product(contract) {
+            // The dynamics see one consistent set of units: the product's.
+            let dynamic = self.dynamics.vol(&VolContext {
+                contract,
+                base_iv: self.base_iv(contract).0,
+                base_spot: self.spot / product.ratio,
+                spot: spot / product.ratio,
+                t,
+            });
+            return clamp_vol(dynamic + vol_shift);
+        }
         let (proxy, _) = contract.pricing_proxy();
         let (base_iv, _) = self.base_iv(&proxy);
         let dynamic = self.dynamics.vol(&VolContext {
@@ -285,7 +346,8 @@ impl<'a> Valuation<'a> {
     /// `spot`, `at` and `vol_shift` say.
     ///
     /// `spot` is always the SPX (proxy) spot; a proxied contract (XSP) is
-    /// valued as its proxy × scale, in its own price units.
+    /// valued in its own price units: off its own market at `spot / ratio`
+    /// when it has a quote, else as its proxy × scale.
     #[must_use]
     pub fn value(
         &self,
@@ -303,6 +365,15 @@ impl<'a> Valuation<'a> {
         let t = self.t_at(proxy, at);
         if t <= 0.0 {
             return bsm::intrinsic(proxy.right, spot, strike) * scale;
+        }
+        if let Some(product) = self.own_product(contract) {
+            let strike = contract.strike.to_f64().unwrap_or_default();
+            let vol = self.vol_at(contract, spot, t, vol_shift);
+            let forward = product
+                .forwards
+                .forward(contract.expiry, spot / product.ratio, t);
+            let discount = product.forwards.discount(t);
+            return bsm::price(contract.right, forward, strike, discount, vol, t);
         }
         let vol = self.vol_at(proxy, spot, t, vol_shift);
         let forward = self.forwards.forward(proxy.expiry, spot, t);
@@ -353,7 +424,9 @@ impl<'a> Valuation<'a> {
     pub fn vol_warnings(&self, legs: &[PositionLeg]) -> Vec<PricingWarning> {
         let mut warnings = Vec::new();
         for leg in legs {
-            if self.t_at(&leg.contract, self.now) <= 0.0 {
+            if self.t_at(&leg.contract, self.now) <= 0.0
+                || self.own_product(&leg.contract).is_some()
+            {
                 continue;
             }
             let contract = leg.contract.to_tos_code();

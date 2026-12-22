@@ -307,7 +307,7 @@ pub fn parse_with_warnings(line: &str) -> Result<(Order, Vec<Warning>), ParseErr
 /// the roots as `SPX 100 (Weeklys) 30 JUN 27/21 MAY 27 [AM] …`, the weekly
 /// token once for the order and the flag on the AM-settled date alone, so
 /// the unflagged date is the weekly PM root and the flagged one `SPX`/AM.
-/// An underlying with a single PM-settled root (`XSP`, see
+/// An underlying with a single PM-settled root (`XSP`, any stock; see
 /// [`has_single_pm_root`]) has nothing to infer: `XSP 100 (Weeklys) …` and
 /// `XSP 100 …` are both root `XSP`, PM, with no warning, and an `[AM]` flag
 /// on it is a parse error.

@@ -9,12 +9,23 @@
 //! # XSP, and pricing proxies
 //!
 //! XSP (Cboe Mini-SPX) is one tenth of SPX: root `XSP` (there is no `XSPW`),
-//! always PM-settled, multiplier 100. Nothing quotes XSP contracts in this
-//! version. An XSP contract is *priced as* the SPXW contract at ten times
-//! the strike with every price scaled by 0.1 and the same vol — exact by
-//! BSM homogeneity, `price(S/10, K) = price(S, 10K)/10`. That pair is the
-//! contract's [`pricing_proxy`](OptionContract::pricing_proxy); the
-//! [`index_proxy`] table is the extension point.
+//! always PM-settled, multiplier 100. An XSP contract with a quote of its own
+//! is priced off that quote (`wingspan-pricing`'s product market). One without
+//! is *priced as* the SPXW contract at ten times the strike with every price
+//! scaled by 0.1 and the same vol — exact by BSM homogeneity,
+//! `price(S/10, K) = price(S, 10K)/10`. That pair is the contract's
+//! [`pricing_proxy`](OptionContract::pricing_proxy); the [`index_proxy`]
+//! table is the extension point. Either way XSP belongs to the `SPX`
+//! *group* ([`group_of`]): one price axis, one spot.
+//!
+//! # Any optionable symbol
+//!
+//! The `ROOTS` table lists the index roots. Every other well-formed symbol that is
+//! not reserved is an **equity root**: underlying = root, PM-settled,
+//! multiplier 100. Symbols whose contracts settle by rules Wingspan does not
+//! model (VIX, OEX, futures, …) are reserved and refused by name rather than
+//! mispriced; adjusted roots (`AAPL1`) carry a digit and are refused by
+//! shape. [`normalize_symbol`] is the only entry rule for typed symbols.
 
 use std::borrow::Cow;
 
@@ -139,7 +150,8 @@ impl OptionContract {
 
     /// [`from_tos_code`](Self::from_tos_code) with the underlying taken from
     /// the root via [`underlying_of_root`] (`SPX`/`SPXW` -> SPX, `XSP` ->
-    /// XSP). A root no rule knows is `Err("unknown option root …")`.
+    /// XSP, `AAPL` -> AAPL). A root no rule accepts is
+    /// `Err("unknown option root …")`.
     pub fn from_tos_code_any(code: &str, multiplier: u32) -> Result<Self, String> {
         let trimmed = code.trim();
         let root = trimmed
@@ -147,8 +159,11 @@ impl OptionContract {
             .next()
             .unwrap_or_default();
         match underlying_of_root(root) {
-            Some(underlying) => Self::from_tos_code(code, underlying, multiplier),
-            None => Err(format!("unknown option root {root:?} in {trimmed:?}")),
+            Some(underlying) => Self::from_tos_code(code, &underlying, multiplier),
+            None => Err(format!(
+                "unknown option root {root:?} in {trimmed:?}{}",
+                refusal_suffix(root)
+            )),
         }
     }
 
@@ -161,8 +176,11 @@ impl OptionContract {
         }
         let root = code.get(..6).unwrap_or(code).trim();
         match underlying_of_root(root) {
-            Some(underlying) => Self::from_osi(code, underlying, multiplier),
-            None => Err(format!("unknown option root {root:?} in OSI code {code:?}")),
+            Some(underlying) => Self::from_osi(code, &underlying, multiplier),
+            None => Err(format!(
+                "unknown option root {root:?} in OSI code {code:?}{}",
+                refusal_suffix(root)
+            )),
         }
     }
 
@@ -284,36 +302,197 @@ impl OptionContract {
     }
 }
 
-/// `(underlying, OPRA root, settlement)` — every root the app knows. The
-/// extension point for underlyings beyond SPX and XSP.
+/// The underlying a fresh install opens on.
+pub const DEFAULT_UNDERLYING: &str = "SPX";
+
+/// Why a typed symbol was refused. Both variants carry the whole sentence.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SymbolError {
+    /// Not shaped like a symbol.
+    #[error("{0}")]
+    Malformed(String),
+    /// A real symbol whose options Wingspan does not model.
+    #[error("{0}")]
+    Unsupported(String),
+}
+
+/// `(underlying, OPRA root, settlement)` — every index root the app knows,
+/// each underlying's AM root (if any) before its PM one. Any other valid
+/// symbol is an equity root (see [`settlement_for_root`]).
 const ROOTS: &[(&str, &str, Settlement)] = &[
     ("SPX", "SPX", Settlement::Am),
     ("SPX", "SPXW", Settlement::Pm),
     ("XSP", "XSP", Settlement::Pm),
+    ("NDX", "NDX", Settlement::Am),
+    ("NDX", "NDXP", Settlement::Pm),
+    ("RUT", "RUT", Settlement::Am),
+    ("RUT", "RUTW", Settlement::Pm),
 ];
 
 /// `(product, base, ratio)`: `product` is priced as `base` at `ratio` ×
 /// the strike with prices ÷ `ratio`.
 const INDEX_PROXIES: &[(&str, &str, u32)] = &[("XSP", "SPX", 10)];
 
-/// Settlement rule table per underlying/root — the extension point for
-/// underlyings beyond SPX.
+/// Cash-settled index roots whose settlement rules differ from the ones
+/// modeled here, and index-root look-alikes that are not listed products.
+const RESERVED_INDEX: &[&str] = &[
+    "VIX", "VIXW", "OEX", "XEO", "DJX", "MRUT", "XND", "XSPW", "XSPA", "XSPAM", "SPXPM", "SPXQ",
+    "NDXA", "RUTQ",
+];
+
+/// Micro futures. `ES` and `NQ` are not here: without the slash they are
+/// ordinary stock-shaped symbols (ES is a listed stock).
+const RESERVED_FUTURES: &[&str] = &["MES", "MNQ", "MYM", "M2K"];
+
+/// Share classes: `(OPRA root and underlying, base, class)`.
+const SHARE_CLASSES: &[(&str, &str, &str)] = &[("BRKB", "BRK", "B"), ("BFB", "BF", "B")];
+
+fn not_modeled(symbol: &str) -> String {
+    format!(
+        "{symbol} options are not supported: their settlement rules differ from what Wingspan models"
+    )
+}
+
+fn is_future(symbol: &str) -> String {
+    format!("{symbol} is a futures symbol; Wingspan models stock and index options")
+}
+
+/// The reason a root is refused by name, as a parenthesised suffix; empty for
+/// one refused only by its shape.
+fn refusal_suffix(root: &str) -> String {
+    if RESERVED_INDEX.contains(&root) {
+        format!(" ({})", not_modeled(root))
+    } else if RESERVED_FUTURES.contains(&root) {
+        format!(" ({})", is_future(root))
+    } else {
+        String::new()
+    }
+}
+
+fn is_symbol_shaped(symbol: &str) -> bool {
+    (1..=6).contains(&symbol.len()) && symbol.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// A valid symbol that is neither an index root nor reserved: an equity.
+fn is_equity(symbol: &str) -> bool {
+    is_symbol_shaped(symbol)
+        && !RESERVED_INDEX.contains(&symbol)
+        && !RESERVED_FUTURES.contains(&symbol)
+        && !ROOTS.iter().any(|(_, root, _)| *root == symbol)
+}
+
+/// The underlying a typed symbol names: trimmed, uppercased, one leading `$`
+/// or `^` dropped, a share-class separator removed (`BRK.B`, `BRK/B`,
+/// `BRK-B` -> `BRKB`), and a weekly index root mapped to its index (`SPXW`
+/// -> `SPX`). `XSP` stays `XSP`; [`group_of`] gives its group.
+///
+/// The result always matches `^[A-Z]{1,6}$`, so it is safe in a URL and in a
+/// file name.
+pub fn normalize_symbol(raw: &str) -> Result<String, SymbolError> {
+    let typed = raw.trim();
+    let upper = typed.to_ascii_uppercase();
+    let mut symbol = upper.strip_prefix(['$', '^']).unwrap_or(&upper).to_string();
+    let malformed = || {
+        // Echo only the head of a pasted novel.
+        let head: String = typed.chars().take(24).collect();
+        SymbolError::Malformed(format!(
+            "{head:?} is not a symbol: use 1 to 6 letters, like AAPL"
+        ))
+    };
+    if let Some(future) = symbol.strip_prefix('/') {
+        let shaped = !future.is_empty()
+            && future.len() <= 8
+            && future.bytes().all(|b| b.is_ascii_alphanumeric());
+        return Err(if shaped {
+            SymbolError::Unsupported(is_future(future))
+        } else {
+            malformed()
+        });
+    }
+    // `BRK.B`: one separator before a final single letter.
+    let bytes = symbol.as_bytes();
+    if bytes.len() >= 3
+        && matches!(bytes[bytes.len() - 2], b'.' | b'/' | b'-')
+        && bytes[bytes.len() - 1].is_ascii_uppercase()
+    {
+        symbol.remove(symbol.len() - 2);
+    }
+    // `M2K` carries a digit; refuse it by name before the shape check.
+    if RESERVED_FUTURES.contains(&symbol.as_str()) {
+        return Err(SymbolError::Unsupported(is_future(&symbol)));
+    }
+    if !is_symbol_shaped(&symbol) {
+        return Err(malformed());
+    }
+    underlying_of_root(&symbol).ok_or_else(|| SymbolError::Unsupported(not_modeled(&symbol)))
+}
+
+/// The group an underlying belongs to: the index a proxied product is a
+/// fraction of (`XSP` -> `SPX`), else itself. One group is one price axis.
+#[must_use]
+pub fn group_of(underlying: &str) -> &str {
+    match index_proxy(underlying) {
+        Some((base, _)) => base,
+        None => underlying,
+    }
+}
+
+/// Every underlying of `group`, the base first: `SPX` -> `[SPX, XSP]`,
+/// `AAPL` -> `[AAPL]`.
+#[must_use]
+pub fn products_of(group: &str) -> Vec<String> {
+    let base = group_of(group);
+    std::iter::once(base)
+        .chain(
+            INDEX_PROXIES
+                .iter()
+                .filter(|(_, b, _)| *b == base)
+                .map(|(product, _, _)| *product),
+        )
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether the underlying is a cash index (`SPX`, `XSP`, `NDX`, `RUT`) rather
+/// than a stock or ETF.
+#[must_use]
+pub fn is_index(underlying: &str) -> bool {
+    ROOTS.iter().any(|(u, _, _)| *u == underlying)
+}
+
+/// The base and class of a share-class symbol: `BRKB` -> `Some(("BRK",
+/// "B"))`, `AAPL` -> `None`. Providers spell the class differently (`BRK.B`,
+/// `BRK/B`, `BRK-B`), the OPRA root is the joined form.
+#[must_use]
+pub fn share_class(underlying: &str) -> Option<(&'static str, &'static str)> {
+    SHARE_CLASSES
+        .iter()
+        .find(|(symbol, _, _)| *symbol == underlying)
+        .map(|(_, base, class)| (*base, *class))
+}
+
+/// The settlement of `root` as a root of `underlying`: the index table's row,
+/// else PM when the two are the same equity symbol, else `None` (a root that
+/// is not this underlying's, or a reserved or malformed one).
 #[must_use]
 pub fn settlement_for_root(underlying: &str, root: &str) -> Option<Settlement> {
     ROOTS
         .iter()
         .find(|(u, r, _)| *u == underlying && *r == root)
         .map(|(_, _, s)| *s)
+        .or_else(|| (underlying == root && is_equity(root)).then_some(Settlement::Pm))
 }
 
 /// The underlying an OPRA root belongs to: `SPX`|`SPXW` -> `SPX`, `XSP` ->
-/// `XSP`, anything else `None`.
+/// `XSP`, `NDXP` -> `NDX`, `AAPL` -> `AAPL`; `None` for a reserved root
+/// (`VIX`, `MES`) or one that is not a plain symbol (`AAPL1`).
 #[must_use]
-pub fn underlying_of_root(root: &str) -> Option<&'static str> {
+pub fn underlying_of_root(root: &str) -> Option<String> {
     ROOTS
         .iter()
         .find(|(_, r, _)| *r == root)
-        .map(|(u, _, _)| *u)
+        .map(|(u, _, _)| (*u).to_string())
+        .or_else(|| is_equity(root).then(|| root.to_string()))
 }
 
 /// Index products quoted as a fixed fraction of another index: `XSP` ->
@@ -340,23 +519,24 @@ impl Right {
     }
 }
 
-/// The weekly/PM-settled OPRA root for an underlying (`SPX` -> `SPXW`).
-/// `XSP` has no separate weekly root — every XSP contract is on `XSP`,
-/// PM-settled — so it is its own (see [`has_single_pm_root`]).
+/// The weekly/PM-settled OPRA root for an underlying: `SPX` -> `SPXW`, `NDX`
+/// -> `NDXP`, `RUT` -> `RUTW`. `XSP` and every equity list everything on one
+/// PM-settled root, so each is its own (see [`has_single_pm_root`]).
 ///
 /// Used when an order string carries `(Weeklys)`; never inferred from the
 /// expiry date.
 #[must_use]
 pub fn weekly_root(underlying: &str) -> String {
-    if has_single_pm_root(underlying) {
-        underlying.to_string()
-    } else {
-        format!("{underlying}W")
-    }
+    ROOTS
+        .iter()
+        .find(|(u, _, s)| *u == underlying && *s == Settlement::Pm)
+        .map_or(underlying, |(_, root, _)| root)
+        .to_string()
 }
 
 /// Whether the underlying lists everything on one PM-settled root named
-/// after itself (`XSP`): no AM root, no separate weekly root.
+/// after itself (`XSP` and every equity): no AM root, no separate weekly
+/// root.
 #[must_use]
 pub fn has_single_pm_root(underlying: &str) -> bool {
     settlement_for_root(underlying, underlying) == Some(Settlement::Pm)
@@ -482,9 +662,9 @@ mod tests {
 
     #[test]
     fn root_and_proxy_tables() {
-        assert_eq!(underlying_of_root("SPX"), Some("SPX"));
-        assert_eq!(underlying_of_root("SPXW"), Some("SPX"));
-        assert_eq!(underlying_of_root("XSP"), Some("XSP"));
+        assert_eq!(underlying_of_root("SPX").as_deref(), Some("SPX"));
+        assert_eq!(underlying_of_root("SPXW").as_deref(), Some("SPX"));
+        assert_eq!(underlying_of_root("XSP").as_deref(), Some("XSP"));
         assert_eq!(underlying_of_root("XSPW"), None);
         assert_eq!(underlying_of_root("MES"), None);
         assert_eq!(index_proxy("XSP"), Some(("SPX", 10)));
@@ -496,7 +676,162 @@ mod tests {
         assert_eq!(inferred_settlement("XSP"), Settlement::Pm);
         assert!(has_single_pm_root("XSP"));
         assert!(!has_single_pm_root("SPX"));
-        assert!(!has_single_pm_root("XYZ"));
+        // Any other plain symbol is an equity root, so it has one PM root too.
+        assert!(has_single_pm_root("XYZ"));
+    }
+
+    #[test]
+    fn symbols_normalize_to_their_underlying() {
+        for (raw, want) in [
+            ("spx", "SPX"),
+            ("SPXW", "SPX"),
+            ("^SPX", "SPX"),
+            ("$xsp", "XSP"),
+            ("NDXP", "NDX"),
+            ("RUTW", "RUT"),
+            (" aapl ", "AAPL"),
+            ("BRK.B", "BRKB"),
+            ("brk/b", "BRKB"),
+            ("BRK-B", "BRKB"),
+            ("BRKB", "BRKB"),
+            ("ES", "ES"),
+            ("NQ", "NQ"),
+            ("F", "F"),
+            ("GOOGL", "GOOGL"),
+        ] {
+            assert_eq!(normalize_symbol(raw).as_deref(), Ok(want), "{raw:?}");
+        }
+        for raw in RESERVED_INDEX {
+            assert_eq!(
+                normalize_symbol(raw),
+                Err(SymbolError::Unsupported(format!(
+                    "{raw} options are not supported: their settlement rules differ from what \
+                     Wingspan models"
+                )))
+            );
+        }
+        for (raw, name) in [
+            ("MES", "MES"),
+            ("m2k", "M2K"),
+            ("/MES", "MES"),
+            ("/ES", "ES"),
+        ] {
+            assert_eq!(
+                normalize_symbol(raw),
+                Err(SymbolError::Unsupported(format!(
+                    "{name} is a futures symbol; Wingspan models stock and index options"
+                ))),
+                "{raw:?}"
+            );
+        }
+        for raw in [
+            "", "  ", "$", "/", "AAPL1", "TOOLONG", "A B", "../x", ".B", "A.BC", "AA..B", "é",
+            "$$SPX", "ﬁ",
+        ] {
+            assert!(
+                matches!(normalize_symbol(raw), Err(SymbolError::Malformed(_))),
+                "{raw:?}: {:?}",
+                normalize_symbol(raw)
+            );
+        }
+        assert_eq!(
+            normalize_symbol("AAPL1").unwrap_err().to_string(),
+            "\"AAPL1\" is not a symbol: use 1 to 6 letters, like AAPL"
+        );
+    }
+
+    #[test]
+    fn groups_products_and_share_classes() {
+        assert_eq!(group_of("SPX"), "SPX");
+        assert_eq!(group_of("XSP"), "SPX");
+        assert_eq!(group_of("AAPL"), "AAPL");
+        assert_eq!(products_of("SPX"), ["SPX", "XSP"]);
+        assert_eq!(products_of("NDX"), ["NDX"]);
+        assert_eq!(products_of("AAPL"), ["AAPL"]);
+        for index in ["SPX", "XSP", "NDX", "RUT"] {
+            assert!(is_index(index), "{index}");
+        }
+        for not in ["SPXW", "AAPL", "VIX", ""] {
+            assert!(!is_index(not), "{not}");
+        }
+        assert_eq!(share_class("BRKB"), Some(("BRK", "B")));
+        assert_eq!(share_class("BFB"), Some(("BF", "B")));
+        assert_eq!(share_class("AAPL"), None);
+    }
+
+    /// Settlement comes from the root: AM on the index's own root, PM on its
+    /// weekly one, PM on every equity's; reserved and adjusted roots have none.
+    #[test]
+    fn index_and_equity_roots() {
+        for (underlying, root, settlement) in [
+            ("NDX", "NDX", Settlement::Am),
+            ("NDX", "NDXP", Settlement::Pm),
+            ("RUT", "RUT", Settlement::Am),
+            ("RUT", "RUTW", Settlement::Pm),
+            ("AAPL", "AAPL", Settlement::Pm),
+            ("BRKB", "BRKB", Settlement::Pm),
+        ] {
+            assert_eq!(
+                settlement_for_root(underlying, root),
+                Some(settlement),
+                "{root}"
+            );
+            assert_eq!(
+                underlying_of_root(root).as_deref(),
+                Some(underlying),
+                "{root}"
+            );
+        }
+        assert_eq!(weekly_root("NDX"), "NDXP");
+        assert_eq!(weekly_root("RUT"), "RUTW");
+        assert_eq!(weekly_root("AAPL"), "AAPL");
+        assert!(!has_single_pm_root("NDX") && !has_single_pm_root("RUT"));
+        assert!(has_single_pm_root("AAPL"));
+        for root in ["VIX", "MES", "AAPL1", "aapl", "", "TOOLONG", "XSPA", "OEX"] {
+            assert_eq!(underlying_of_root(root), None, "{root}");
+            assert_eq!(settlement_for_root(root, root), None, "{root}");
+        }
+        assert_eq!(settlement_for_root("AAPL", "MSFT"), None);
+        assert_eq!(
+            settlement_for_root("SPXW", "SPXW"),
+            None,
+            "a root, not an underlying"
+        );
+        assert!(index_proxy("NDX").is_none() && index_proxy("AAPL").is_none());
+    }
+
+    #[test]
+    fn equity_codes_round_trip_and_adjusted_ones_are_refused() {
+        for code in [
+            "AAPL270115C200",
+            "AAPL270115P192.5",
+            "BRKB270115P480",
+            "F270115C12.5",
+        ] {
+            let c = OptionContract::from_tos_code_any(code, 100).unwrap();
+            assert_eq!(c.underlying, c.root);
+            assert_eq!(c.settlement, Settlement::Pm);
+            assert_eq!(c.to_tos_code(), code);
+            assert_eq!(OptionContract::from_osi_any(&c.to_osi(), 100).unwrap(), c);
+            assert_eq!(c.proxy_contract(), c, "an equity is its own proxy");
+        }
+        for bad in [
+            "AAPL1270115C200",
+            "VIX270120C20",
+            "VIXW270120C20",
+            "MESZ26",
+            "aapl270115C200",
+        ] {
+            assert!(
+                OptionContract::from_tos_code_any(bad, 100).is_err(),
+                "{bad}"
+            );
+        }
+        for bad in ["AAPL1 270115C00200000", "VIX   270120C00020000"] {
+            assert!(OptionContract::from_osi_any(bad, 100).is_err(), "{bad}");
+        }
+        let err = OptionContract::from_tos_code_any("VIX270120C20", 100).unwrap_err();
+        assert!(err.contains("VIX options are not supported"), "{err}");
     }
 
     #[test]
@@ -598,7 +933,7 @@ mod tests {
             "SPX   270219X07325000",        // bad right
             "SPX   270219P0732500X",        // non-digit strike
             "SPX   270219P00000000",        // zero strike
-            "XYZ   270219P07325000",        // no settlement rule
+            "XYZ   270219P07325000",        // not a root of the underlying
             "SPX   27021\u{fffd}9P0732500", // non-ASCII
             "",
         ] {

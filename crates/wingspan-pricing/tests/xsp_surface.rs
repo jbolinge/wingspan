@@ -239,6 +239,7 @@ fn a_contract_settled_before_the_snapshot_is_not_solved_or_warned_about() {
             quote(live.clone(), live_mark),
         ],
         forwards: BTreeMap::new(),
+        product_spots: Vec::new(),
     };
     let (s, warnings) = VolSurface::solve(&snapshot, &forwards, &ACT_365);
     assert!(warnings.is_empty(), "{warnings:?}");

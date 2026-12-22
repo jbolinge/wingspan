@@ -128,6 +128,7 @@ pub fn snapshot() -> MarketSnapshot {
         },
         quotes,
         forwards: BTreeMap::new(),
+        product_spots: Vec::new(),
     }
 }
 

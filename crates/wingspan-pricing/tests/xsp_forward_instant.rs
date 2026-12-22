@@ -70,6 +70,7 @@ fn snapshot(
         },
         quotes,
         forwards: BTreeMap::from([(date, forward)]),
+        product_spots: Vec::new(),
     }
 }
 

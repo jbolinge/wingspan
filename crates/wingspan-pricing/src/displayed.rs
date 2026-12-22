@@ -13,9 +13,12 @@
 //! A settled or expired contract is never overridden: its greeks are cash
 //! (zero) or intrinsic's slope, whatever a stale hint says.
 //!
-//! Hints are keyed by the QUOTED contract (SPX/SPXW). An XSP contract looks
-//! up its pricing proxy and scales by the proxy scale (0.1), the same
-//! homogeneity `contract_greeks` applies.
+//! Hints are keyed by the QUOTED contract. An XSP contract priced off its own
+//! quote takes its own hint, converted from XSP points to the SPX points every
+//! greek is quoted in (delta × 0.1, gamma × 0.01, theta and vega as they are);
+//! a greek its hint lacks is computed, never borrowed from the proxy. One
+//! priced through its proxy takes the proxy's hint × the proxy scale (0.1),
+//! the same homogeneity `contract_greeks` applies.
 
 use std::collections::BTreeMap;
 
@@ -28,8 +31,8 @@ use crate::position::PositionLeg;
 use crate::valuation::Valuation;
 use crate::weighted_vega::{self, WeightedVega, WeightedVegaParams};
 
-/// Provider greeks per QUOTED contract (SPX/SPXW), already in Wingspan units
-/// (delta, gamma per index point; theta per calendar day; vega per vol point),
+/// Provider greeks per QUOTED contract, already in Wingspan units (delta,
+/// gamma per point of the contract's own underlying; theta per calendar day; vega per vol point),
 /// per contract (qty 1, multiplier not applied).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ProviderGreeks {
@@ -215,18 +218,37 @@ pub fn displayed_contract_greeks(
     if !is_live(v, contract) {
         return (computed, GreekFlags::NONE);
     }
-    let (proxy, scale) = contract.pricing_proxy();
-    let Some(hint) = provider.get(&proxy) else {
+    // The factor per greek from the hint's contract to this one, in SPX points.
+    let (hint, scale) = if let Some(product) = v.own_product(contract) {
+        let per_point = 1.0 / product.ratio;
+        let scale = Greeks {
+            delta: per_point,
+            gamma: per_point * per_point,
+            theta: 1.0,
+            vega: 1.0,
+        };
+        (provider.get(contract), scale)
+    } else {
+        let (proxy, scale) = contract.pricing_proxy();
+        let scale = Greeks {
+            delta: scale,
+            gamma: scale,
+            theta: scale,
+            vega: scale,
+        };
+        (provider.get(&proxy), scale)
+    };
+    let Some(hint) = hint else {
         return (computed, GreekFlags::NONE);
     };
-    let pick = |hint: Option<f64>, computed: f64| match finite(hint) {
+    let pick = |hint: Option<f64>, scale: f64, computed: f64| match finite(hint) {
         Some(x) => (x * scale, true),
         None => (computed, false),
     };
-    let (delta, d) = pick(hint.delta, computed.delta);
-    let (gamma, g) = pick(hint.gamma, computed.gamma);
-    let (theta, t) = pick(hint.theta, computed.theta);
-    let (vega, ve) = pick(hint.vega, computed.vega);
+    let (delta, d) = pick(hint.delta, scale.delta, computed.delta);
+    let (gamma, g) = pick(hint.gamma, scale.gamma, computed.gamma);
+    let (theta, t) = pick(hint.theta, scale.theta, computed.theta);
+    let (vega, ve) = pick(hint.vega, scale.vega, computed.vega);
     (
         Greeks {
             delta,

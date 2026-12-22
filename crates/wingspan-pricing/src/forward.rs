@@ -20,21 +20,36 @@
 //! [`PricingWarning::ForwardFallback`]. The discount factor always uses the
 //! configured rate — parity alone cannot separate `r` from `q`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use wingspan_core::contract::{OptionContract, Right, Settlement};
+use wingspan_core::contract::{index_proxy, is_index, OptionContract, Right, Settlement};
 use wingspan_core::market::{MarketSnapshot, OptionQuote};
 
-use crate::time::DayCount;
+use crate::time::{DayCount, ACT_365};
 use crate::{iv, PricingParams, PricingWarning};
 
 /// Largest continuous carry we will accept from a parity solve; anything
 /// beyond this is a data problem, not a rate.
 const MAX_CARRY: f64 = 0.5;
+
+/// A stock's parity forward is also accepted this close to its spot, `|ln(F /
+/// S)|`, whatever annualised carry that implies. A stock price can be 15
+/// minutes older than the live option quotes; on a one-day expiry a 0.5 % gap
+/// annualises far past [`MAX_CARRY`], yet it is the forward that is right and
+/// the spot that is stale. An index is quoted live, so it gets no such slack.
+const MAX_EQUITY_BASIS: f64 = 0.03;
+
+/// Whether `quote` belongs to the market of `symbol` itself rather than to a
+/// product quoted as a fraction of an index (XSP quotes in an SPX snapshot
+/// have strikes near 775, not 7750, and a market of their own).
+pub(crate) fn is_main_quote(symbol: &str, quote: &OptionQuote) -> bool {
+    let underlying = quote.contract.underlying.as_str();
+    underlying == symbol || index_proxy(underlying).is_none()
+}
 
 /// Where an expiry's carry came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,21 +102,29 @@ impl ForwardCurve {
     ///
     /// Forwards already present on the snapshot are trusted (source
     /// [`ForwardSource::Provided`]); the rest are solved from the ATM pair.
+    /// Quotes on a proxied product of the snapshot's symbol (XSP) are left
+    /// out: they have their own curve ([`crate::market::ProductMarket`]).
     #[must_use]
     pub fn calibrate(
         snapshot: &MarketSnapshot,
         params: &PricingParams,
         day_count: &dyn DayCount,
     ) -> (Self, Vec<PricingWarning>) {
-        let mut curve = Self::flat(params);
-        let mut warnings = Vec::new();
-        let now = snapshot.as_of;
         let Some(spot) = snapshot.spot.last.to_f64().filter(|s| *s > 0.0) else {
-            return (curve, warnings);
+            return (Self::flat(params), Vec::new());
         };
-
+        let symbol = snapshot.spot.symbol.as_str();
+        let quotes: Vec<&OptionQuote> = snapshot
+            .quotes
+            .iter()
+            .filter(|q| is_main_quote(symbol, q))
+            .collect();
+        let mut curve = Self::flat(params);
         for (expiry, forward) in &snapshot.forwards {
-            let t = day_count.year_fraction(now, expiry_instant(*expiry, &snapshot.quotes));
+            let t = day_count.year_fraction(
+                snapshot.as_of,
+                expiry_instant(*expiry, quotes.iter().copied()),
+            );
             if t > 0.0 && *forward > 0.0 {
                 curve.points.insert(
                     *expiry,
@@ -116,18 +139,49 @@ impl ForwardCurve {
             }
         }
 
-        for (expiry, pairs) in group_pairs(&snapshot.quotes) {
-            if curve.points.contains_key(&expiry) {
+        let warnings = curve.fill_by_parity(snapshot.as_of, symbol, spot, quotes, day_count);
+        (curve, warnings)
+    }
+
+    /// Solve every quoted expiry this curve has no point for from its ATM
+    /// pair, warning about each one that has none.
+    pub(crate) fn fill_by_parity<'q>(
+        &mut self,
+        now: DateTime<Utc>,
+        symbol: &str,
+        spot: f64,
+        quotes: impl IntoIterator<Item = &'q OptionQuote>,
+        day_count: &dyn DayCount,
+    ) -> Vec<PricingWarning> {
+        let mut warnings = Vec::new();
+        for (expiry, pairs) in group_pairs(quotes) {
+            if self.points.contains_key(&expiry) {
                 continue;
             }
-            match calibrate_expiry(&pairs, spot, now, day_count, params.risk_free_rate) {
+            match calibrate_expiry(&pairs, symbol, spot, now, day_count, self.rate) {
                 Ok(point) => {
-                    curve.points.insert(expiry, point);
+                    self.points.insert(expiry, point);
                 }
                 Err(reason) => warnings.push(PricingWarning::ForwardFallback { expiry, reason }),
             }
         }
-        (curve, warnings)
+        warnings
+    }
+
+    /// Take `base`'s carry for every expiry this curve has none for. `base`
+    /// is the curve of an underlying quoted `ratio` times larger (SPX for
+    /// XSP, 10): a carry is a rate, so it applies as is, and the point's
+    /// forward and strike are rescaled to this curve's units.
+    #[must_use]
+    pub fn or_carry_from(mut self, base: &ForwardCurve, ratio: f64) -> Self {
+        for (expiry, point) in &base.points {
+            self.points.entry(*expiry).or_insert_with(|| CarryPoint {
+                forward: point.forward / ratio,
+                strike: point.strike.map(|k| k / ratio),
+                ..*point
+            });
+        }
+        self
     }
 
     /// Continuous carry for an expiry, falling back to the configured one.
@@ -174,6 +228,45 @@ impl ForwardCurve {
     }
 }
 
+/// The curve a non-SPX chain is solved on: `book`'s parity/provided points,
+/// then parity from the chain's own quotes for an expiry `book` lacks, then
+/// the configured carry.
+///
+/// The book's point wins so that the chain and the positions table price one
+/// expiry off one forward. `spot`, `quotes` and `book` are all in `symbol`'s
+/// own units: for XSP that is SPX ÷ 10, XSP quotes, and the XSP product
+/// market's curve ([`ForwardCurve::flat`] when there is none). Quotes on any
+/// other underlying are ignored.
+#[must_use]
+pub fn chain_curve(
+    as_of: DateTime<Utc>,
+    symbol: &str,
+    spot: f64,
+    quotes: &[OptionQuote],
+    book: &ForwardCurve,
+    params: &PricingParams,
+) -> ForwardCurve {
+    let mut curve = ForwardCurve::flat(params);
+    curve.points.extend(
+        book.points
+            .iter()
+            .filter(|(_, p)| p.source != ForwardSource::Configured)
+            .map(|(expiry, point)| (*expiry, *point)),
+    );
+    if spot.is_finite() && spot > 0.0 {
+        // An expiry with no usable pair is on the configured carry, exactly
+        // what `ForwardCurve::source` then reports.
+        let _ = curve.fill_by_parity(
+            as_of,
+            symbol,
+            spot,
+            quotes.iter().filter(|q| q.contract.underlying == symbol),
+            &ACT_365,
+        );
+    }
+    curve
+}
+
 /// Key that keeps AM and PM contracts on the same date from being paired.
 type PairKey = (String, Settlement, Decimal);
 
@@ -184,7 +277,9 @@ struct Pair {
     t_instant: Option<DateTime<Utc>>,
 }
 
-fn group_pairs(quotes: &[OptionQuote]) -> BTreeMap<NaiveDate, BTreeMap<PairKey, Pair>> {
+fn group_pairs<'q>(
+    quotes: impl IntoIterator<Item = &'q OptionQuote>,
+) -> BTreeMap<NaiveDate, BTreeMap<PairKey, Pair>> {
     let mut out: BTreeMap<NaiveDate, BTreeMap<PairKey, Pair>> = BTreeMap::new();
     for quote in quotes {
         let Ok((mark, basis)) = iv::mark_and_basis(quote) else {
@@ -216,6 +311,7 @@ fn group_pairs(quotes: &[OptionQuote]) -> BTreeMap<NaiveDate, BTreeMap<PairKey, 
 
 fn calibrate_expiry(
     pairs: &BTreeMap<PairKey, Pair>,
+    symbol: &str,
     spot: f64,
     now: DateTime<Utc>,
     day_count: &dyn DayCount,
@@ -257,8 +353,10 @@ fn calibrate_expiry(
     if !forward.is_finite() || forward <= 0.0 {
         return Err(format!("parity forward {forward} is not a usable price"));
     }
-    let carry = (forward / spot).ln() / t;
-    if !carry.is_finite() || carry.abs() > MAX_CARRY {
+    let basis = (forward / spot).ln();
+    let carry = basis / t;
+    let stale_spot = !is_index(symbol) && basis.abs() <= MAX_EQUITY_BASIS;
+    if !carry.is_finite() || (carry.abs() > MAX_CARRY && !stale_spot) {
         return Err(format!("implied carry {carry:.4} is out of range"));
     }
     Ok(CarryPoint {
@@ -275,9 +373,12 @@ fn calibrate_expiry(
 /// latest — the rule [`crate::time::settlement_instant`] applies to legs —
 /// makes it independent of quote order), and otherwise the PM close (16:00
 /// ET, 13:00 ET on an early-close day).
-fn expiry_instant(expiry: NaiveDate, quotes: &[OptionQuote]) -> DateTime<Utc> {
+fn expiry_instant<'q>(
+    expiry: NaiveDate,
+    quotes: impl IntoIterator<Item = &'q OptionQuote>,
+) -> DateTime<Utc> {
     quotes
-        .iter()
+        .into_iter()
         .filter(|q| q.contract.expiry == expiry)
         .map(|q| crate::time::expiry_utc(&q.contract))
         .max()
@@ -292,7 +393,9 @@ fn expiry_instant(expiry: NaiveDate, quotes: &[OptionQuote]) -> DateTime<Utc> {
 /// strikes around the money), and root/settlement/multiplier are copied from a
 /// real leg so the OPRA code is right — settlement is never inferred here.
 /// A proxied leg (XSP) contributes its pricing proxy's (expiry, root) — the
-/// SPXW pair — since `spot` is the proxy's and nothing quotes XSP.
+/// SPXW pair — since `spot` is the proxy's, and that pair prices the leg
+/// when XSP itself has no quote. XSP's own pairs come from
+/// [`calibration_candidates`].
 #[must_use]
 pub fn calibration_contracts(
     legs: &[crate::position::PositionLeg],
@@ -311,6 +414,62 @@ pub fn calibration_contracts(
     seen.into_values()
         .flat_map(|c| [Right::Call, Right::Put].map(|right| OptionContract { right, ..c.clone() }))
         .collect()
+}
+
+/// Candidate ATM strikes for a group without a known strike grid, and for
+/// XSP (pass `spot / 10`).
+///
+/// `legs` must all be on **one** underlying and `spot` in its own units; a
+/// proxied contract is not mapped to its proxy. For every distinct (expiry,
+/// root), a call and a put at spot rounded to each plausible strike step —
+/// which of them are listed is for the provider to say, so an unquoted
+/// candidate is not a missing quote:
+///
+/// | spot | steps |
+/// |---|---|
+/// | < 25 | 0.5, 1, 2.5 |
+/// | 25–200 | 1, 2.5, 5 |
+/// | 200–1000 | 1, 2.5, 5, 10 |
+/// | >= 1000 | 5, 10, 25, 50, 100 |
+///
+/// Deduplicated and sorted; no strike at or below zero, and nothing at all
+/// for an unusable spot.
+#[must_use]
+pub fn calibration_candidates(
+    legs: &[crate::position::PositionLeg],
+    spot: f64,
+) -> Vec<OptionContract> {
+    if !spot.is_finite() || spot <= 0.0 {
+        return Vec::new();
+    }
+    // Strike steps in tenths.
+    let steps: &[i64] = if spot < 25.0 {
+        &[5, 10, 25]
+    } else if spot < 200.0 {
+        &[10, 25, 50]
+    } else if spot < 1000.0 {
+        &[10, 25, 50, 100]
+    } else {
+        &[50, 100, 250, 500, 1000]
+    };
+    let strikes: BTreeSet<Decimal> = steps
+        .iter()
+        .filter_map(|tenths| round_to_increment(spot, Decimal::new(*tenths, 1)))
+        .filter(|k| *k > Decimal::ZERO)
+        .collect();
+    let mut out: BTreeSet<OptionContract> = BTreeSet::new();
+    for leg in legs {
+        for strike in &strikes {
+            for right in [Right::Call, Right::Put] {
+                out.insert(OptionContract {
+                    strike: *strike,
+                    right,
+                    ..leg.contract.clone()
+                });
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 fn round_to_increment(spot: f64, increment: Decimal) -> Option<Decimal> {
@@ -371,6 +530,7 @@ mod tests {
             },
             quotes,
             forwards: BTreeMap::new(),
+            product_spots: Vec::new(),
         }
     }
 
@@ -384,7 +544,7 @@ mod tests {
         let expiry = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
         let spot = 6500.0;
         let true_carry = 0.031;
-        let t = crate::ACT_365.year_fraction(now(), expiry_instant(expiry, &[]));
+        let t = crate::ACT_365.year_fraction(now(), expiry_instant(expiry, []));
         let fwd = crate::bsm::forward_from_spot(spot, true_carry, t);
         let df = crate::bsm::discount_factor(params.risk_free_rate, t);
         let mut quotes = vec![];
@@ -485,5 +645,79 @@ mod tests {
 
         assert!(calibration_contracts(&legs, 6512.0, Decimal::ZERO).is_empty());
         assert!(calibration_contracts(&[], 6512.0, dec!(25)).is_empty());
+    }
+
+    /// A stock price 0.5 % stale against live one-day options: the implied
+    /// carry annualises past any sane rate, but the forward is right, so a
+    /// stock takes it; an index, quoted live, still refuses. Past 3 % even a
+    /// stock's pair is a data problem.
+    #[test]
+    fn a_stale_stock_price_does_not_refuse_a_good_parity_forward() {
+        let params = PricingParams::default();
+        let expiry = NaiveDate::from_ymd_opt(2026, 9, 1).unwrap();
+        let calibrated = |symbol: &str, staleness: f64| {
+            let stale_spot = 200.0;
+            let live = stale_spot * (1.0 + staleness);
+            let quotes: Vec<OptionQuote> = [Right::Call, Right::Put]
+                .into_iter()
+                .map(|right| {
+                    let mut c = contract(dec!(200), right, expiry);
+                    c.underlying = symbol.into();
+                    c.root = symbol.into();
+                    let t = crate::time::year_fraction_to_expiry(&crate::ACT_365, now(), &c);
+                    let fwd = crate::bsm::forward_from_spot(live, 0.03, t);
+                    let df = crate::bsm::discount_factor(params.risk_free_rate, t);
+                    let px = crate::bsm::price(right, fwd, 200.0, df, 0.4, t);
+                    quote(c, px, now())
+                })
+                .collect();
+            let mut snap = snapshot(quotes, stale_spot, now());
+            snap.spot.symbol = symbol.into();
+            let (curve, warnings) = ForwardCurve::calibrate(&snap, &params, &crate::ACT_365);
+            (curve.points.get(&expiry).copied(), warnings.len())
+        };
+        let (point, warnings) = calibrated("ACME", 0.005);
+        let point = point.unwrap();
+        assert_eq!(warnings, 0);
+        assert!(point.carry > MAX_CARRY, "{}", point.carry);
+        assert_relative_eq!(point.forward, 201.0, max_relative = 1e-3);
+        assert_eq!(calibrated("RUT", 0.005), (None, 1));
+        assert_eq!(calibrated("ACME", 0.05), (None, 1));
+    }
+
+    #[test]
+    fn calibration_candidates_cover_each_plausible_strike_step() {
+        use crate::position::PositionLeg;
+        let near = NaiveDate::from_ymd_opt(2026, 9, 18).unwrap();
+        let far = NaiveDate::from_ymd_opt(2027, 2, 19).unwrap();
+        let on = |symbol: &str, expiry| {
+            let mut c = contract(dec!(1), Right::Put, expiry);
+            c.underlying = symbol.into();
+            c.root = symbol.into();
+            PositionLeg::new(c, 1)
+        };
+        let strikes = |spot: f64| -> Vec<Decimal> {
+            let wanted = calibration_candidates(&[on("ACME", near)], spot);
+            let calls: Vec<_> = wanted.iter().filter(|c| c.right == Right::Call).collect();
+            assert_eq!(calls.len() * 2, wanted.len());
+            calls.iter().map(|c| c.strike).collect()
+        };
+        assert_eq!(strikes(12.3), [dec!(12), dec!(12.5)]);
+        assert_eq!(strikes(187.6), [dec!(187.5), dec!(188), dec!(190)]);
+        assert_eq!(strikes(775.03), [dec!(775), dec!(780)]);
+        assert_eq!(strikes(4321.0), [dec!(4300), dec!(4320), dec!(4325)]);
+        // Never a strike of zero.
+        assert_eq!(strikes(0.3), [dec!(0.5)]);
+        for bad in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+            assert!(calibration_candidates(&[on("ACME", near)], bad).is_empty());
+        }
+
+        // One set per (expiry, root), and XSP stays XSP.
+        let legs = [on("XSP", near), on("XSP", near), on("XSP", far)];
+        let wanted = calibration_candidates(&legs, 775.03);
+        assert_eq!(wanted.len(), 8);
+        assert!(wanted
+            .iter()
+            .all(|c| c.root == "XSP" && c.underlying == "XSP"));
     }
 }
