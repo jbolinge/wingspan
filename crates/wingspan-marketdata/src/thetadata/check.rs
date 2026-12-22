@@ -1231,6 +1231,7 @@ impl ThetaData {
             },
             quotes: vec![call.0.clone(), put.0.clone()],
             forwards: std::collections::BTreeMap::new(),
+            product_spots: Vec::new(),
         };
         let market = Market::from_snapshot(&snapshot, wingspan_pricing::PricingParams::default())
             .map_err(|err| format!("Wingspan could not price the two quotes: {err}"))?;

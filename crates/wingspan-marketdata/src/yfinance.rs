@@ -1184,7 +1184,7 @@ mod tests {
         let listed = infer_expirations("SPX", &dates(&["soon", "2026-13-40", ""]));
         assert!(listed.is_empty());
         // No settlement rule for the root, so no guess at one.
-        assert!(infer_expirations("NDX", &dates(&["2026-10-16"])).is_empty());
+        assert!(infer_expirations("VIX", &dates(&["2026-10-16"])).is_empty());
     }
 
     /// What the bridge sends for `list_expirations`, with a date it should not

@@ -1165,7 +1165,13 @@ async fn a_zero_of_n_tastytrade_response_falls_through_to_the_next_option_source
     ];
     let spot = chain.resolve_spot("SPX").await.0.expect("spot resolves");
     assert_eq!(spot.0, "tastytrade");
-    let (resolved, degraded) = chain.resolve_quotes(&contracts, Some(&spot.1)).await;
+    let (resolved, degraded) = chain
+        .resolve_quotes(
+            &contracts,
+            &std::collections::BTreeSet::new(),
+            Some(&spot.1),
+        )
+        .await;
     let (source, quotes) = resolved.expect("the fixture behind tastytrade answers");
     assert_eq!(source, "fixture");
     assert_eq!(quotes.len(), 2);

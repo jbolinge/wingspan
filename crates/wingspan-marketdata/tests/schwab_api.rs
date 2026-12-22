@@ -1223,7 +1223,13 @@ async fn a_zero_of_n_schwab_response_falls_through_to_the_next_option_source() {
         contract(7400, Right::Call, "SPXW"),
     ];
     let spot = chain.resolve_spot("SPX").await.0.expect("spot resolves");
-    let (resolved, degraded) = chain.resolve_quotes(&contracts, Some(&spot.1)).await;
+    let (resolved, degraded) = chain
+        .resolve_quotes(
+            &contracts,
+            &std::collections::BTreeSet::new(),
+            Some(&spot.1),
+        )
+        .await;
     let (source, quotes) = resolved.expect("the fixture behind Schwab answers");
     assert_eq!(source, "fixture");
     assert_eq!(quotes.len(), 3);
