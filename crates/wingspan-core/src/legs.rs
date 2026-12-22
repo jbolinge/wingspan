@@ -13,7 +13,7 @@
 //! the market-data layer, and a stale sheet cell must never silently stand in
 //! for one.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use chrono::{NaiveDate, NaiveDateTime};
@@ -21,7 +21,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 
 use crate::book::Book;
-use crate::contract::OptionContract;
+use crate::contract::{group_of, OptionContract};
 use crate::order::{Fees, OrderStatus};
 pub use crate::position::{LegEvent, Phase};
 use crate::position::{MarkSource, MarkTable, TradePosition};
@@ -134,10 +134,15 @@ fn instance_key(row: &LegRow) -> InstanceKey {
     }
 }
 
-/// One trade instance's worth of rows: the group's key, the indices of its
-/// rows in the input slice (file order), and the [`Trade`] they make.
+/// One trade instance's worth of rows on one underlying group: the group's
+/// key, the indices of its rows in the input slice (file order), and the
+/// [`Trade`] they make.
 struct Group {
+    /// The source's name, or `<name> (AAPL)` for a split-off group.
     name: String,
+    /// `Some((source name, underlying group))` when split off (see
+    /// [`group_rows`]).
+    split: Option<(String, String)>,
     key: InstanceKey,
     rows: Vec<usize>,
     trade: Trade,
@@ -158,7 +163,15 @@ struct GroupWarning {
 /// implementation [`assemble`] and [`trade_ids`] share, so the id a commit
 /// names a trade by can never drift from the one the book gives it.
 ///
-/// Grouping is linear: a `HashMap<(trade, instance key), index>` indexes into
+/// **A trade never spans underlying groups.** Rows of one instance are keyed
+/// additionally by [`group_of`] their underlying: one position has one net
+/// cash flow and one fee total, so a shared trade would double-count or omit
+/// legs in every per-symbol view. The group of the instance's *first row*
+/// keeps the name (and so the id); each other group becomes a trade named
+/// `<name> (AAPL)` with one [`Warning::TradeSplitByUnderlying`]. SPX and XSP
+/// are one group and never split.
+///
+/// Grouping is linear: a `HashMap<(trade, instance key, group), index>` indexes into
 /// a first-seen-order `Vec` so a 10k-row sheet never scans previously-seen
 /// groups per row.
 fn group_rows(
@@ -166,19 +179,33 @@ fn group_rows(
     info: &LegSourceInfo,
     warnings: &mut Vec<GroupWarning>,
 ) -> Vec<Group> {
-    let mut index: HashMap<(String, InstanceKey), usize> = HashMap::new();
+    let mut index: HashMap<(String, InstanceKey, String), usize> = HashMap::new();
+    let mut instances: HashSet<(String, InstanceKey)> = HashSet::new();
     let mut groups: Vec<Group> = Vec::new();
 
     for (at, row) in rows.iter().enumerate() {
-        let key = (row.trade.clone(), instance_key(row));
+        let key = (
+            row.trade.clone(),
+            instance_key(row),
+            group_of(&row.contract.underlying).to_string(),
+        );
         if let Some(&i) = index.get(&key) {
             groups[i].rows.push(at);
         } else {
             let i = groups.len();
             index.insert(key.clone(), i);
+            let (name, instance, underlying) = key;
+            // The instance's first row decides which group keeps the name.
+            let first = instances.insert((name.clone(), instance.clone()));
+            let (name, split) = if first {
+                (name, None)
+            } else {
+                (format!("{name} ({underlying})"), Some((name, underlying)))
+            };
             groups.push(Group {
-                name: key.0,
-                key: key.1,
+                name,
+                split,
+                key: instance,
                 rows: vec![at],
                 // Filled in below, once every row is in.
                 trade: Trade {
@@ -262,6 +289,19 @@ fn group_rows(
             warning,
         });
     }
+    for (i, group) in groups.iter().enumerate() {
+        if let Some((trade, underlying)) = &group.split {
+            warnings.push(GroupWarning {
+                group: i,
+                other: None,
+                warning: Warning::TradeSplitByUnderlying {
+                    trade_id: group.trade.id.clone(),
+                    trade: trade.clone(),
+                    underlying: underlying.clone(),
+                },
+            });
+        }
+    }
     groups
 }
 
@@ -270,16 +310,25 @@ fn group_rows(
 /// has to ask the same grouping the book is built with.
 #[must_use]
 pub fn trade_ids(rows: &[LegRow], as_of: NaiveDate) -> Vec<String> {
+    trade_names(rows, as_of)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// [`trade_ids`] with each trade's name beside it: `(id, name)` per row. The
+/// name is the book's (`Hedge (AAPL)` for a split-off group), not the cell's.
+pub(crate) fn trade_names(rows: &[LegRow], as_of: NaiveDate) -> Vec<(String, String)> {
     let info = LegSourceInfo {
         label: String::new(),
         as_of,
         timezone: chrono_tz::UTC,
     };
     let mut ignored: Vec<GroupWarning> = Vec::new();
-    let mut out = vec![String::new(); rows.len()];
+    let mut out = vec![(String::new(), String::new()); rows.len()];
     for group in group_rows(rows, &info, &mut ignored) {
         for &i in &group.rows {
-            out[i].clone_from(&group.trade.id);
+            out[i] = (group.trade.id.clone(), group.trade.name.clone());
         }
     }
     out

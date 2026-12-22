@@ -14,15 +14,19 @@ import {
 import { formatDate } from '../lib/dates'
 import { fmtGreek, fmtMoney, fmtPct, fmtPnl, pnlColorClass } from '../lib/format'
 import { greekOriginTitle } from '../lib/greeksSource'
+import { useUnderlyings } from '../api/queries'
 import { useAppStore } from '../store/appStore'
 import { TradeDetail } from './TradeDetail'
-import { COLUMN_UNITS, GREEK_UNITS } from './units'
+import { TradesElsewhere } from './GroupSelect'
+import { COLUMN_UNITS, greekUnits } from './units'
 import { EmptyState, InfoTip, Pill, StalenessDot, Tooltip } from './ui'
 
 interface Column {
   key: SortKey
   label: string
   tip?: string
+  /** A greek column: its tip is the group's (`greekUnits`). */
+  greek?: keyof ReturnType<typeof greekUnits>
   align?: 'left' | 'right'
   width?: string
 }
@@ -38,11 +42,11 @@ const COLUMNS: Column[] = [
   { key: 'pnl_open', label: 'P&L open', align: 'right', tip: COLUMN_UNITS.pnlOpen },
   { key: 'pnl_total', label: 'P&L total', align: 'right', tip: COLUMN_UNITS.pnlTotal },
   { key: 'pnl_pct', label: '%', align: 'right', tip: COLUMN_UNITS.pnlPct },
-  { key: 'delta', label: 'Δ', align: 'right', tip: GREEK_UNITS.delta },
-  { key: 'gamma', label: 'Γ', align: 'right', tip: GREEK_UNITS.gamma },
-  { key: 'theta', label: 'Θ', align: 'right', tip: GREEK_UNITS.theta },
-  { key: 'vega', label: 'V', align: 'right', tip: GREEK_UNITS.vega },
-  { key: 'weighted_vega', label: 'W.V', align: 'right', tip: GREEK_UNITS.weightedVega },
+  { key: 'delta', label: 'Δ', align: 'right', greek: 'delta' },
+  { key: 'gamma', label: 'Γ', align: 'right', greek: 'gamma' },
+  { key: 'theta', label: 'Θ', align: 'right', greek: 'theta' },
+  { key: 'vega', label: 'V', align: 'right', greek: 'vega' },
+  { key: 'weighted_vega', label: 'W.V', align: 'right', greek: 'weightedVega' },
   { key: 'staleness_secs', label: '●', align: 'right', tip: COLUMN_UNITS.staleness },
   { key: 'warnings', label: '⚠', align: 'right', tip: 'Warnings and quarantined orders on this trade.' },
 ]
@@ -98,6 +102,21 @@ function HeaderCell({
   )
 }
 
+/** Nothing on this underlying: say where the trades are, else how to get some. */
+function NoOpenTrades() {
+  const data = useUnderlyings().data
+  const group = useAppStore((s) => s.group)
+  if (data?.underlyings.some((u) => u.symbol !== group && u.open_trades > 0)) {
+    return <TradesElsewhere kind="open" />
+  }
+  return (
+    <EmptyState>
+      No open trades. Import your Legs sheet or a CSV file from the trade source control in the
+      status bar (or Trades → Import trades…).
+    </EmptyState>
+  )
+}
+
 export function PositionsTable({
   trades,
   weightedVegaReference,
@@ -118,17 +137,13 @@ export function PositionsTable({
   const sortDir = useAppStore((s) => s.sortDir)
   const setSort = useAppStore((s) => s.setSort)
 
+  const units = greekUnits(useAppStore((s) => s.group))
   const rows = sortTrades(trades, sortKey, sortDir)
   const allSelected = trades.length > 0 && selected.length === trades.length
   const someSelected = selected.length > 0 && !allSelected
 
   if (trades.length === 0) {
-    return (
-      <EmptyState>
-        No open trades. Import your Legs sheet or a CSV file from the trade source control in the
-        status bar (or Trades → Import trades…).
-      </EmptyState>
-    )
+    return <NoOpenTrades />
   }
 
   return (
@@ -178,7 +193,7 @@ export function PositionsTable({
               {COLUMNS.map((column) => (
                 <HeaderCell
                   key={column.key}
-                  column={withOrigin(column, greeksSource)}
+                  column={withOrigin(column.greek ? { ...column, tip: units[column.greek] } : column, greeksSource)}
                   sortKey={sortKey}
                   sortDir={sortDir}
                   onSort={setSort}

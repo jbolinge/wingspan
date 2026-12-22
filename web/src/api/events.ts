@@ -24,8 +24,15 @@ import { isTauri } from '../lib/tauri'
 import { API_BASE, isMockActive, onMockModeChange } from './client'
 import { useBookEpoch } from './epoch'
 import { startMockEvents } from './mock'
-import { queryKeys, SNAPSHOT_DEPENDENT_KEYS, TRADE_DEPENDENT_KEYS } from './queries'
-import type { MarketSnapshot, ProviderEvent } from './types'
+import {
+  CHAIN_KEYS,
+  queryKeys,
+  SET_UNDERLYING,
+  SNAPSHOT_DEPENDENT_KEYS,
+  TRADE_DEPENDENT_KEYS,
+} from './queries'
+import { useAppStore } from '../store/appStore'
+import type { MarketSnapshot, ProviderEvent, TradesChangedEvent, UnderlyingsResponse } from './types'
 
 export type StreamStatus = 'connecting' | 'open' | 'closed' | 'mock'
 
@@ -41,12 +48,51 @@ export function useEventStream(): StreamStatus {
   useEffect(() => onMockModeChange(() => setMock(isMockActive())), [])
 
   useEffect(() => {
+    // A snapshot names its own group; one with no spot is the group on screen's.
+    const snapshotKey = (symbol?: string) =>
+      queryKeys.snapshot(symbol ?? useAppStore.getState().group)
+
+    const patchProvider = (payload: ProviderEvent): void => {
+      client.setQueryData<MarketSnapshot>(snapshotKey(), (previous) =>
+        previous ? { ...previous, ...payload } : previous,
+      )
+    }
+
     const applySnapshot = (snapshot: MarketSnapshot): void => {
-      client.setQueryData(queryKeys.snapshot, snapshot)
+      client.setQueryData(snapshotKey(snapshot.spot?.symbol), snapshot)
+      // Another group's tape: the server has switched and this window has not
+      // followed yet. Refetching the old symbol's chain or orders now would
+      // only be refused; the hand-over fetches the new one's.
+      const tape = snapshot.spot?.symbol
+      if (tape !== undefined && tape !== useAppStore.getState().group) return
       for (const key of SNAPSHOT_DEPENDENT_KEYS) void client.invalidateQueries({ queryKey: key })
     }
 
-    const invalidateTrades = (): void => {
+    const invalidateTrades = (change?: TradesChangedEvent | null): void => {
+      if (change?.reason === 'underlying') {
+        // A switch this window asked for is handled by its own mutation.
+        if (client.isMutating({ mutationKey: SET_UNDERLYING }) > 0) return
+        // Somebody else switched (another window, a script). Learn the symbol
+        // first: until then every group-scoped request here still names the
+        // old one, and the server refuses those.
+        void client.invalidateQueries({ queryKey: queryKeys.underlyings }).then(() => {
+          const active = client.getQueryData<UnderlyingsResponse>(queryKeys.underlyings)?.active
+          // A different group is the hand-over's (`useGroupHandover`): it
+          // drops these answers and the new group's are fetched fresh.
+          if (active === undefined || active === useAppStore.getState().group) {
+            for (const key of CHAIN_KEYS) void client.invalidateQueries({ queryKey: key })
+            refetchBook()
+          } else {
+            void client.invalidateQueries({ queryKey: queryKeys.time })
+            useBookEpoch.getState().bump()
+          }
+        })
+        return
+      }
+      refetchBook()
+    }
+
+    const refetchBook = (): void => {
       for (const key of TRADE_DEPENDENT_KEYS) {
         void client.invalidateQueries({ queryKey: key })
       }
@@ -58,7 +104,7 @@ export function useEventStream(): StreamStatus {
     if (mock) {
       return startMockEvents((event, payload) => {
         if (event === 'snapshot') applySnapshot(payload as MarketSnapshot)
-        else if (event === 'trades_changed') invalidateTrades()
+        else if (event === 'trades_changed') invalidateTrades(payload as TradesChangedEvent | null)
       })
     }
 
@@ -80,13 +126,8 @@ export function useEventStream(): StreamStatus {
 
       void Promise.all([
         listen<MarketSnapshot>('snapshot', (event) => applySnapshot(event.payload)),
-        listen<ProviderEvent>('provider', (event) => {
-          const payload = event.payload
-          client.setQueryData<MarketSnapshot>(queryKeys.snapshot, (previous) =>
-            previous ? { ...previous, ...payload } : previous,
-          )
-        }),
-        listen('trades_changed', () => invalidateTrades()),
+        listen<ProviderEvent>('provider', (event) => patchProvider(event.payload)),
+        listen<TradesChangedEvent>('trades_changed', (event) => invalidateTrades(event?.payload)),
       ]).then((unlistens) => {
         for (const unlisten of unlistens) track(unlisten)
         if (cancelled) return
@@ -137,14 +178,12 @@ export function useEventStream(): StreamStatus {
       if (payload) applySnapshot(payload)
     }
 
-    const onTradesChanged = (): void => invalidateTrades()
+    const onTradesChanged = (event: MessageEvent): void =>
+      invalidateTrades(parse<TradesChangedEvent>(event))
 
     const onProvider = (event: MessageEvent): void => {
       const payload = parse<ProviderEvent>(event)
-      if (!payload) return
-      client.setQueryData<MarketSnapshot>(queryKeys.snapshot, (previous) =>
-        previous ? { ...previous, ...payload } : previous,
-      )
+      if (payload) patchProvider(payload)
     }
 
     source.addEventListener('open', () => setSseStatus('open'))

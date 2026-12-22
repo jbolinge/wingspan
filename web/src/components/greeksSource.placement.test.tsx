@@ -30,7 +30,7 @@ describe('greeks-source indicator: PortfolioCards', () => {
     await screen.findByText('All open trades')
     // The chip's other input is the snapshot's greeks_mode: assert only once
     // it has arrived, so an absent chip is the answer, not a race.
-    await waitFor(() => expect(client.getQueryData(queryKeys.snapshot)).toBeDefined())
+    await waitFor(() => expect(client.getQueryData(queryKeys.snapshot('SPX'))).toBeDefined())
     expect(screen.queryByTestId('greeks-source')).not.toBeInTheDocument()
   })
 
@@ -108,7 +108,7 @@ describe('greeks-source indicator: ModelTicket', () => {
     // snapshot's greeks_mode: the chip can only appear after both.
     await waitFor(() => {
       expect(within(table).queryAllByText('…')).toHaveLength(0)
-      expect(client.getQueryData(queryKeys.snapshot)).toBeDefined()
+      expect(client.getQueryData(queryKeys.snapshot('SPX'))).toBeDefined()
     })
     // Every line answered (a refused one would show '—' and no greeks_source).
     expect(within(table).queryAllByText('—')).toHaveLength(0)

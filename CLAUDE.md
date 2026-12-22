@@ -1,6 +1,7 @@
 # Wingspan
 
-SPX options position dashboard & risk analyzer. Rust workspace + React SPA,
+Options position dashboard & risk analyzer: SPX/XSP first, any optionable
+symbol since 0.9.0, one underlying group at a time. Rust workspace + React SPA,
 shipped as a Tauri desktop app for Ubuntu 26.04 — not a server. The
 authoritative documents are `docs/ARCHITECTURE.md` (crate map and the IPC
 boundary), `docs/IPC.md` (the frozen contract), `docs/DESKTOP.md`
@@ -15,7 +16,7 @@ provider specs and the golden acceptance numbers.
 - `crates/wingspan-pricing` — BSM, IV solver, forwards, bumped greeks,
   weighted vega, risk-graph engine.
 - `crates/wingspan-marketdata` — provider traits (spot, option quotes,
-  history) + Theta Data (`thetadata/`: the local Theta Terminal — live,
+  history; index and stock) + Theta Data (`thetadata/`: the local Theta Terminal — live,
   history and the `thetadata-check` self-check)/Schwab/tastytrade/yfinance/
   cache/statement-IV/fixture sources and the fallback chain. Feature
   `testing` (tests and the devserver only, never the shipped binaries) adds
@@ -50,6 +51,14 @@ provider specs and the golden acceptance numbers.
 - Statement times are America/Chicago; expiry instants America/New_York.
 - Settlement/root come from OPRA codes or `(Weeklys)`/`[AM]` tokens — never
   from the calendar.
+- A symbol enters only through `normalize_symbol` (core); compare legs by
+  `group_of` (SPX and XSP are one group), never by testing for `"SPX"`. A
+  provider must never answer for a symbol it was not asked about.
+- XSP is priced off its own quotes, per leg; SPXW ÷ 10 (`pricing_proxy`) is
+  only the fallback and is always reported (`priced_from`). An XSP quote must
+  never reach the SPX curve or surface.
+- The active symbol is server state (`AppState::set_underlying`: fetch, then
+  commit). An e2e spec that switches it puts SPX back in `afterEach`.
 - Warnings are data (see `Warning` in core), surfaced in the UI — never panic
   on malformed input.
 - Secrets (Schwab tokens and account numbers, tastytrade client secrets and

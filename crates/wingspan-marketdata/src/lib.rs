@@ -89,15 +89,17 @@ pub mod thetadata;
 pub mod yfinance;
 
 pub use cache::CachedSnapshot;
-pub use chain::{chain_window, ChainScope, FallbackChain, ProviderRegistry, SnapshotRequest};
+pub use chain::{
+    chain_window, with_proxies, ChainScope, FallbackChain, ProviderRegistry, SnapshotRequest,
+};
 pub use clock::{Clock, FixedClock, MarketCalendar, Session, TravelClock};
 pub use error::{MarketDataError, Result};
 pub use fixture::{FixtureConfig, FixtureSource};
 pub use history::{HistoryAt, HistorySource};
 pub use schwab::{Schwab, SchwabConfig};
 pub use service::{
-    ChainListing, ChainQuotes, MarketService, RefreshConfig, RefreshHandle, EXPIRATIONS_TTL,
-    MAX_CACHED_CHAINS,
+    ChainListing, ChainQuotes, MarketService, RefreshConfig, RefreshHandle, UnderlyingSwitch,
+    EXPIRATIONS_TTL, MAX_CACHED_CHAINS,
 };
 pub use source::{ChainExpiry, ExpiryKind, OptionQuoteSource, SpotSource};
 pub use statement_iv::StatementIv;

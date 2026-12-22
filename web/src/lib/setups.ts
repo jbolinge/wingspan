@@ -152,6 +152,15 @@ export const STT: TradeSetup = {
   flies: [],
 }
 
+/** The group every setup is written for: SPX, on SPX or XSP chains. */
+export const SETUP_GROUP = 'SPX'
+
+/** Why the setup buttons are off in `group`, or null where they work. (Close
+ *  is not a setup: it works on every symbol.) */
+export function setupDisabledReason(group: string): string | null {
+  return group === SETUP_GROUP ? null : 'This plan is defined for SPX'
+}
+
 /** Every setup the panel offers, in button order. */
 export const SETUPS: readonly TradeSetup[] = [M200_CD, M200_CDS, STT]
 

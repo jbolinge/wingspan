@@ -32,6 +32,7 @@
 //! ```
 
 pub mod accounts;
+pub mod active_underlying;
 pub mod closes;
 pub mod config;
 pub mod demo;

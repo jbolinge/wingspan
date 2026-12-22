@@ -7,11 +7,15 @@
 //! `LIVE · Schwab` for the spot and `OFFLINE · statement marks` for the quotes
 //! at the same time.
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate, Weekday};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use wingspan_core::calendar::is_holiday;
 use wingspan_core::contract::{OptionContract, Settlement};
+use wingspan_core::dates::is_monthly_expiry;
 use wingspan_core::market::{Health, OptionQuote, UnderlyingQuote};
 
 use crate::error::{MarketDataError, Result};
@@ -37,6 +41,26 @@ pub enum ExpiryKind {
     Quarterly,
     Eom,
     Unknown,
+}
+
+impl ExpiryKind {
+    /// The kind of an expiration of an underlying that lists everything on
+    /// one PM-settled root (XSP, a stock): there is no AM root to tell a
+    /// monthly by, so the date does. The third Friday (or the Thursday before
+    /// it, when the exchange is shut that Friday) is the `monthly`; any other
+    /// Friday, or the Thursday before a holiday Friday, a `weekly`; the rest
+    /// of the week a `daily`. For a provider that does not say.
+    pub(crate) fn of_single_root(expiry: NaiveDate) -> Self {
+        if is_monthly_expiry(expiry) {
+            return Self::Monthly;
+        }
+        match expiry.weekday() {
+            Weekday::Fri => Self::Weekly,
+            Weekday::Thu if expiry.succ_opt().is_some_and(is_holiday) => Self::Weekly,
+            Weekday::Sat | Weekday::Sun => Self::Unknown,
+            _ => Self::Daily,
+        }
+    }
 }
 
 /// One listed expiration of the chain, as the provider lists it.
@@ -93,6 +117,18 @@ pub trait OptionQuoteSource: std::fmt::Debug + Send + Sync {
     /// fewer than requested is normal (and reported); returning an error means
     /// the provider itself failed and the chain should fall through.
     async fn quotes(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>>;
+
+    /// [`OptionQuoteSource::quotes`], told which of `contracts` are there for
+    /// put-call parity only: their greeks are shown nowhere, so a source that
+    /// pays extra for greeks need not fetch them. Default: no difference.
+    async fn quotes_for(
+        &self,
+        contracts: &[OptionContract],
+        parity_only: &BTreeSet<OptionContract>,
+    ) -> Result<Vec<OptionQuote>> {
+        let _ = parity_only;
+        self.quotes(contracts).await
+    }
 
     fn health(&self) -> Health;
 

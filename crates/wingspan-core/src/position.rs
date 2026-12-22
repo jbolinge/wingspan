@@ -37,7 +37,7 @@ use chrono::{NaiveDate, NaiveDateTime};
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-use crate::contract::OptionContract;
+use crate::contract::{OptionContract, DEFAULT_UNDERLYING};
 use crate::order::{Fees, Order, OrderSource, OrderStatus, QuarantineReason, Side};
 use crate::strategy::Strategy;
 use crate::trade::{Trade, TradeStatus};
@@ -708,6 +708,16 @@ fn structure_summary(orders: &[Order]) -> String {
         .join(" · ")
 }
 
+/// The symbol and a space for anything but SPX (`XSP `, `AAPL `): a bare
+/// strike always reads as an SPX one.
+fn product_prefix(contract: &OptionContract) -> String {
+    if contract.underlying == DEFAULT_UNDERLYING {
+        String::new()
+    } else {
+        format!("{} ", contract.underlying)
+    }
+}
+
 fn one_order_summary(order: &Order) -> String {
     let qty = order.qty.unsigned_abs();
     let sign = if order.side == Side::Sell { "-" } else { "" };
@@ -719,12 +729,11 @@ fn one_order_summary(order: &Order) -> String {
     );
     let expiries = expiry_summary(order);
     let name = abbrev(order.strategy);
-    // A proxied product (XSP) is named: its strikes are a tenth of SPX's and
-    // must not read as SPX ones. An order never mixes underlyings.
-    let product = match order.legs.first() {
-        Some((c, _)) if c.is_proxied() => format!("{} ", c.underlying),
-        _ => String::new(),
-    };
+    // An order never mixes underlyings.
+    let product = order
+        .legs
+        .first()
+        .map_or_else(String::new, |(c, _)| product_prefix(c));
     if order.strategy == Strategy::Single {
         let right = order.legs.first().map_or(' ', |(c, _)| c.right.code());
         format!(
@@ -783,9 +792,9 @@ pub fn expiry_summary_of(dates: &[NaiveDate]) -> String {
 /// 4. within a group, strikes render `{strike}{right}` joined by `/`.
 /// 5. a uniform-quantity group (same `|qty|` and sign throughout) renders
 ///    `{sign}{n}x {strikes} {expiry}`; a ragged group renders each leg's own
-///    signed quantity instead. A group on a proxied product (XSP) names it
-///    before its strikes: `10x XSP 650P DEC26`, `XSP +1x 660P -2x 650P DEC26`
-///    — its strikes are a tenth of SPX's and must not read as SPX ones.
+///    signed quantity instead. A group on anything but SPX names it before
+///    its strikes: `10x XSP 650P DEC26`, `XSP +1x 660P -2x 650P DEC26`,
+///    `10x AAPL 200C JAN27` — a bare strike always reads as an SPX one.
 /// 6. groups are joined by " · ".
 #[must_use]
 pub fn structure_from_legs(legs: &[(OptionContract, i32)]) -> String {
@@ -819,11 +828,7 @@ pub fn structure_from_legs(legs: &[(OptionContract, i32)]) -> String {
         .into_iter()
         .map(|group| {
             let tag = expiry_summary_of(&[group[0].0.expiry]);
-            let product = if group[0].0.is_proxied() {
-                format!("{} ", group[0].0.underlying)
-            } else {
-                String::new()
-            };
+            let product = product_prefix(&group[0].0);
             let strikes = group
                 .iter()
                 .map(|(c, _)| format!("{}{}", c.strike.normalize(), c.right.code()))
@@ -1350,6 +1355,17 @@ mod tests {
             structure_from_legs(&[(xsp(650, Right::Put), -2), (xsp(660, Right::Put), 1)]),
             "XSP +1x 660P -2x 650P DEC26"
         );
+        let aapl = OptionContract {
+            underlying: "AAPL".into(),
+            root: "AAPL".into(),
+            settlement: Settlement::Pm,
+            ..cc(
+                200,
+                NaiveDate::from_ymd_opt(2027, 1, 15).unwrap(),
+                Right::Call,
+            )
+        };
+        assert_eq!(structure_from_legs(&[(aapl, 10)]), "10x AAPL 200C JAN27");
         assert_eq!(
             structure_from_legs(&[(xsp(650, Right::Put), 10), (cc(6500, dec, Right::Put), -1),]),
             "-1x 6500P DEC26 · 10x XSP 650P DEC26"

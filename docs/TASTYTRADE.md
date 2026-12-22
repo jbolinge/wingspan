@@ -1,7 +1,7 @@
 # tastytrade integration
 
-Wingspan can price your book against **tastytrade** market data — SPX spot and
-SPX/SPXW option quotes — as an alternative to Schwab, from the same fallback
+Wingspan can price your book against **tastytrade** market data — index and
+stock prices and their option quotes — as an alternative to Schwab, from the same fallback
 chain and with the same status pill. Only `GET /market-data/by-type`,
 `GET /option-chains/{underlying}/nested` (the Model tab's chain — see **The
 option chain**) and `POST /oauth/token` are ever called; the grant is minted
@@ -127,9 +127,12 @@ User-Agent: wingspan/<version>
 
 - **Symbols are 21-character OCC/OSI strings**, exactly what the app already
   builds for Schwab — `SPXW  260918P05900000` (SPXW, 2026-09-18, put, 5900) and
-  `SPX   261218C07000000` (SPX, 2026-12-18, call, 7000). Both SPX and SPXW go
+  `SPX   261218C07000000` (SPX, 2026-12-18, call, 7000). Every option goes
   under `equity-option`; only the cash index goes under `index`, as a bare
-  `SPX` with no `$` and no `.`. The dxfeed *streamer* spelling
+  `SPX` (or `XSP`) with no `$` and no `.`. A stock goes under `equity`, as
+  `AAPL`, or `BRK/B` for a share class (its options are still `BRKB`).
+  Only the symbols asked
+  about are sent: a stock's screen asks nothing about SPX. The dxfeed *streamer* spelling
   (`.SPXW260918P5900`) belongs to the DXLink websocket, which this provider
   deliberately does not speak, and is never constructed or sent.
 - **Repeated query keys, not comma-joined**, and every value percent-encoded
@@ -185,7 +188,9 @@ exchange (see **Verification**).
 
 ## The option chain (Model tab)
 
-The Model tab lists SPX's expirations and quotes one expiry's chain at a time.
+The Model tab lists the expirations of the symbol on screen (SPX here; XSP and
+stocks have a listing of their own, a share class at
+`/option-chains/BRK%2FB/nested`) and quotes one expiry's chain at a time.
 tastytrade answers *what exists* and *what it costs* from two endpoints, and
 wingspan uses both:
 
@@ -307,6 +312,9 @@ assumptions, in the order they would fail:
 7. `by-type` quotes a 100-symbol batch of weekly and monthly SPXW/SPX symbols,
    far-from-the-money strikes included, and returns nothing for a symbol that
    does not trade (a dead strike is a quote with no mark, not an error).
+8. `by-type` takes a stock under `equity=` and answers with the same fields as
+   an index; `XSP` works as an `index=` and in the nested path; and a share
+   class is `BRK/B` in both places.
 
 Until one of these is checked against a funded account, treat a missing
 expiration or an empty chain from tastytrade as a prompt to read this list; the

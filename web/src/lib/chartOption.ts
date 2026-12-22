@@ -10,6 +10,7 @@ import type { EChartsOption } from 'echarts'
 import type { PerTradeLine, RiskGraphResponse, RiskLine } from '../api/types'
 import { fmtMoney } from './format'
 import { buildStrip } from './greekStrip'
+import { priceDp } from './steps'
 import { isLineHidden, lineLabel } from './lines'
 import { expiryRanks, expiryStyle, perTradeColor, tplusColor, tplusDash, type ChartPalette } from './palette'
 import { yExtentInWindow, type PriceWindow } from './viewport'
@@ -309,7 +310,7 @@ export function buildRiskChartOption(input: RiskChartInput): EChartsOption {
           label: { show: false },
         },
         {
-          name: `spot ${data.spot.toFixed(0)}`,
+          name: `spot ${data.spot.toFixed(priceDp(data.spot))}`,
           xAxis: data.spot,
           lineStyle: { color: palette.spot, width: 1.2, type: [6, 4] },
           label: { show: true, position: 'insideEndTop', color: palette.spot, fontSize: 10 },
@@ -337,8 +338,12 @@ export function buildRiskChartOption(input: RiskChartInput): EChartsOption {
           position: 'top',
           fontSize: 10,
           color: palette.breakeven,
-          formatter: (params: { value: unknown }) =>
-            Array.isArray(params.value) ? String(Math.round(Number(params.value[0]))) : '',
+          formatter: (params: { value: unknown }) => {
+            if (!Array.isArray(params.value)) return ''
+            const price = Number(params.value[0])
+            const dp = priceDp(data.spot)
+            return dp === 0 ? String(Math.round(price)) : price.toFixed(dp)
+          },
         },
         emphasis: { disabled: true },
       })
@@ -384,7 +389,7 @@ export function buildRiskChartOption(input: RiskChartInput): EChartsOption {
         min: xMin,
         max: xMax,
         axisLine: { lineStyle: { color: palette.axis } },
-        axisLabel: { color: palette.muted, fontSize: 10, formatter: (v: number) => v.toFixed(0) },
+        axisLabel: { color: palette.muted, fontSize: 10, formatter: (v: number) => v.toFixed(priceDp(data.spot)) },
         splitLine: { show: true, lineStyle: { color: palette.grid } },
       },
       ...strip.xAxes,

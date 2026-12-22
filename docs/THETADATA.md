@@ -1,8 +1,8 @@
 # Theta Data integration
 
-Wingspan can price your book against **Theta Data** — SPX spot, SPX/SPXW
-option quotes, volume, open interest and, if you choose, Theta Data's own
-option greeks — and it is the source that turns on **time travel**: the
+Wingspan can price your book against **Theta Data** — index and
+stock prices, option quotes for SPX/SPXW, XSP and any optionable stock,
+volume, open interest and, if you choose, Theta Data's own option greeks — and it is the source that turns on **time travel**: the
 date/time bar can move to any past minute your subscription covers.
 
 Theta Data is reached through the **Theta Terminal**, a Java program the
@@ -12,7 +12,7 @@ your Theta Data login: the terminal holds it. Wingspan has no credentials,
 no token and no environment variable for this provider, and sends no auth
 header — the only setting that points anywhere is the terminal's address.
 
-Only the fourteen read endpoints listed under **Endpoints** are ever
+Only the eighteen read endpoints listed under **Endpoints** are ever
 requested. The client builds every URL from a closed list of paths; there is
 no code that could ask the terminal for anything else — in particular never
 `/v3/terminal/shutdown`, which would stop the terminal. A redirect is never
@@ -31,8 +31,10 @@ http://127.0.0.1:25503/v3`).
 
 1. **A Theta Data subscription.** Wingspan is built for **Options Standard**
    (quotes, volume, open interest, first-order greeks, tick history from
-   2016) plus **Indices Standard** (real-time SPX, history from 2022). The
-   matrix under **Subscriptions** says what each tier gives you.
+   2016) plus **Indices Standard** (real-time SPX, history from 2022). For a
+   stock's own price it also takes **Stocks Value** (15 minutes late) or
+   **Stocks Standard** (real time); without one the stock's price comes from
+   the next rung and its options still come from Theta Data. The matrix under **Subscriptions** says what each tier gives you.
 2. **The Theta Terminal v3**, running, logged in. Wingspan needs v3: a v2
    terminal (port 25510, `/v2/...` paths) answers v3 requests with HTTP 410
    and Wingspan says `that is a v2 Theta Terminal; Wingspan needs v3`.
@@ -112,6 +114,15 @@ terminal defaults to CSV). Times are **America/New_York**, dates `YYYYMMDD`.
 | bid/ask at a past minute | `/option/at_time/quote` | `symbol=SPXW&expiration=E&start_date=D&end_date=D&time_of_day=HH:MM:00.000` | Options Value |
 | greeks at a past minute | `/option/history/greeks/first_order` | `symbol=SPXW&expiration=E&date=D&interval=1m&start_time=HH:MM:00.000&end_time=HH:MM:00.000` | Options Standard |
 | + gamma at a past minute | `/option/history/greeks/all` | as above | Options Pro |
+| a stock now: bid/ask | `/stock/snapshot/quote` | `symbol=AAPL&venue=nqb`, or `venue=utp_cta` | Stocks Standard (`nqb`, real time); Stocks Value (`utp_cta`, 15 minutes late) |
+| a stock now: last trade | `/stock/snapshot/ohlc` | as above | as above |
+| a stock at a past minute | `/stock/at_time/quote` | `symbol=AAPL&venue=utp_cta&start_date=D&end_date=D&time_of_day=HH:MM:00.000` | Stocks Value |
+| a stock's close of a day | `/stock/history/eod` | `symbol=AAPL&start_date=D&end_date=D` | free |
+
+The rows above the stock ones show SPX; the same requests are made with
+`symbol=XSP` for XSP, with another index's symbol, or, on the option
+endpoints, with a stock's symbol as the root. Wingspan asks only about the
+symbols it was asked about: a stock's screen puts no SPX request on the wire.
 
 How the answers map onto Wingspan:
 
@@ -125,10 +136,25 @@ How the answers map onto Wingspan:
   `bid`/`ask` → bid/ask; `0 × 0` → no quote; mark = mid (Wingspan's usual
   rule). The row's `timestamp` is the quote's `as_of`, so a weekend snapshot
   honestly shows Friday's last quote.
-- **XSP** is never requested: XSP is priced off SPXW (`XSP(K) ≡ SPXW(10K) ×
-  0.1`), as with every provider.
+- **A stock's price** is the mid of its quote when that quote was made inside
+  the regular session and is at most 1 % wide; else the day's last trade;
+  else the mid of whatever quote there is. (Outside the session a stock's
+  quote can be absurdly wide.) A share class goes out as `BRK.B`; its option
+  root is `BRKB`.
+- **Real time or delayed.** `venue=nqb` is asked first. If the subscription
+  refuses it, `venue=utp_cta` is asked, and once that has answered it is
+  asked first until restart. The price is then marked `AAPL price is 15
+  minutes delayed (your Theta Data stock plan)`. The same sentence appears
+  when the newest row is 14 or more minutes old while the market is open,
+  whichever venue it came from.
+- **XSP** is asked for on its own: root `XSP` for quotes, expirations, chain
+  and greeks. When the XSP request fails or lacks a contract, that contract
+  is priced off SPXW (`XSP(K) ≡ SPXW(10K) × 0.1`) and the app says so; a
+  failed XSP request never costs the SPX ones beside it.
 - **Expirations**: SPX → monthly (AM); SPXW on a Friday → weekly; SPXW
-  Monday–Thursday → daily. Expired ones are dropped.
+  Monday–Thursday → daily. XSP and stocks have one PM root, so each date is
+  listed once: the third Friday → monthly, any other Friday (or the Thursday
+  before a Friday holiday) → weekly, the rest → daily. Expired ones are dropped.
 - **Chain (Model tab)**: the whole expiry in one request, so the Near / All
   switch costs nothing extra; volume from `ohlc` (and `last` = the last trade
   when there was one), open interest from `open_interest` (yesterday's,
@@ -154,8 +180,8 @@ contract:
 
 | greek | Theta Data | Wingspan | conversion |
 |---|---|---|---|
-| delta | per $1 of SPX | per index point | none |
-| gamma (Pro) | per $1 | per index point | none |
+| delta | per $1 of the underlying | per point of the underlying | none |
+| gamma (Pro) | per $1 | per point of the underlying | none |
 | theta | per calendar day *(inferred, not stated)* | one calendar day's decay | none |
 | vega | per 1.00 of vol ("divide by 100") | per vol point | ÷ 100 |
 
@@ -194,8 +220,10 @@ Always Wingspan's own, whatever the setting:
 - greeks when the quotes came from another rung (Schwab, tastytrade, …):
   Theta Data greeks are only used when Theta Data also supplied the quotes.
 - expired and settled legs, and legs at expiry.
-- **XSP**: the SPXW contract's Theta Data greeks × 0.1 (the same
-  proxy-and-scale Wingspan applies to its own greeks).
+
+**XSP** legs with quotes of their own use the XSP contract's Theta Data greeks,
+converted to SPX points (delta × 0.1, gamma × 0.01, theta and vega as they
+are); one priced off SPXW uses the SPXW contract's × 0.1.
 
 **Outside the regular session, prefer `computed`.** After the close Theta
 Data keeps serving greeks, but it solves them from the options' last quotes
@@ -219,6 +247,9 @@ Theta Data could not solve are computed, and the chip says so.
 | **Indices Standard** *(designed for)* | real-time SPX; history from 2022-01-01. |
 | **Indices Pro** | history from 2017-01-01. |
 | **no Indices** | spot comes from the next rung (Schwab, …); options still come from Theta Data. Each refresh spends one request finding that out. |
+| **Stocks Value** | a stock's price, 15 minutes late and marked so; its history from 2021-01-01. |
+| **Stocks Standard**, **Pro** | a stock's price in real time; longer history. |
+| **no Stocks** | a stock's price comes from the next rung; its options still come from Theta Data. |
 
 Greeks are discovered, not configured: Wingspan asks `greeks/all` first;
 when the terminal refuses it (not in your subscription) it remembers Options
@@ -245,7 +276,11 @@ On Options Standard, expect these lines and nothing more:
   `greeks/first_order`;
 - one per **Run checks** in Diagnostics (the same question, asked fresh);
 - three per `wingspan-cli thetadata-check` run: checks 10, 19 and 27 ask
-  for something Standard does not have on purpose, to record the answer.
+  for something Standard does not have on purpose, to record the answer. The
+  stock checks (33 to 36) add one for each your Stocks plan does not cover;
+- when a stock is on screen: one pair of `/stock/snapshot` requests per start
+  on Stocks Value (the `nqb` venue), or, with no Stocks plan, both venues'
+  pairs on every refresh.
 
 They are the question being answered, not a fault, and a refused request
 costs nothing. Time travel does not add to them: once the tier is known it
@@ -278,10 +313,17 @@ bar is live. Moving to a past instant T:
   quick requests, four at a time. A group of more than 40 contracts in one
   expiry is still one whole-expiry request (more than 6 for the greeks,
   whose single-contract request is slower), and so is one whose whole
-  expiry is already cached;
+  expiry is already cached. The at-the-money strikes a stock or XSP expiry is
+  asked for on top of its legs, for the forward, are quoted without greeks
+  and do not count towards those 6;
 - **a chain (Model tab) at a past instant is the whole expiry**, so opening
   one waits those 4–9 s the first time; coming back to it is instant (the
   cache below), and so are the book's legs in that expiry;
+- **a stock** at a past minute is the mid of its last quote at or before T
+  (`utp_cta`); at or after the close it is that day's EOD `close`. It needs
+  Stocks Value or better, and says so when refused;
+- **XSP** legs are asked for as XSP, with the SPXW contract standing in for
+  one that has no quote then;
 - a leg that expired before T settles at that day's EOD `close` (PM) — note
   this is Theta Data's "closing traded price", not necessarily the official
   Cboe settlement;
@@ -331,7 +373,7 @@ the terminal is a valid setup.
 | state | when |
 |---|---|
 | ready | the last spot and option requests answered |
-| degraded | an endpoint failed (the sentence above), or — in `thetadata` greeks mode — greeks could not be had (`greeks are computed by Wingspan: …`) |
+| degraded | an endpoint failed (the sentence above), a stock's price is the 15-minute delayed one, or — in `thetadata` greeks mode — greeks could not be had (`greeks are computed by Wingspan: …`) |
 | unavailable | the terminal does not answer at all |
 
 On Options Standard the expected refusal of `greeks/all` is **not** a
@@ -358,8 +400,8 @@ by Wingspan`.
 A self-test against your real terminal, for the first run and for bug
 reports. It asks every endpoint above at least once — with both option roots
 (`SPXW`, and `SPX` for the AM monthlies), the 09:30 open, today's session, a
-date before the subscription's first one, and one contract alone at a past
-minute (for its timing) — and prints, per request, the
+date before the subscription's first one, one contract alone at a past
+minute (for its timing), XSP on its own and a stock (AAPL) — and prints, per request, the
 outcome (`PASS`/`FAIL`/`SKIP`), HTTP status, time, row count, the exact path
 and query sent, what the rows look like (contracts and data rows per
 contract, how many quotes were `0 × 0`, the index print and its stamp), the
@@ -422,11 +464,20 @@ The checks, in order (required unless marked optional):
 | 27 | `option quotes at 12:00 on 2015-12-31, before Options Standard's first date, SPXW 2016-01-08 (recorded)` *(optional)* | `/option/at_time/quote` |
 | 28 | `one contract's quote at 12:00 on P (timing), SPXW E' K call` *(optional)* — `K` the 25-point strike nearest SPX | `/option/at_time/quote` with `strike`, `right` |
 | 29 | `one contract's historical greeks at 12:00 on P (timing), SPXW E' K call` *(optional)* | `/option/history/greeks/first_order` with `strike`, `right` |
+| 30 | `XSP live price` *(optional)* | `/index/snapshot/price` |
+| 31 | `XSP expirations` *(optional)* | `/option/list/expirations` |
+| 32 | `option quotes, XSP X` *(optional)* — `X` the first XSP expiration a week out | `/option/snapshot/quote` |
+| 33 | `AAPL quote, venue nqb, real time (recorded)` *(optional)* | `/stock/snapshot/quote` |
+| 34 | `AAPL quote, venue utp_cta, delayed (recorded)` *(optional)* | `/stock/snapshot/quote` |
+| 35 | `AAPL close on P` *(optional)* | `/stock/history/eod` |
+| 36 | `AAPL quote at 12:00 on P` *(optional)* | `/stock/at_time/quote` |
+| 37 | `option quotes, AAPL M` *(optional)* — `M` as in check 20 | `/option/snapshot/quote` |
+| 38 | `AAPL last trade, venue utp_cta` *(optional)* — the price Wingspan uses when the quote is unusable | `/stock/snapshot/ohlc` |
 
 A 2xx with at least one row passes; a 472 or an empty answer fails with `no
-data for this request`. The three *recorded* checks (22, 26, 27) pass on any
-HTTP answer — what the terminal says at the bell, and about a date before
-your subscription, is the point, and it is printed. Checks 28 and 29 are
+data for this request`. The five *recorded* checks (22, 26, 27, 33, 34) pass on any
+HTTP answer — what the terminal says at the bell, about a date before
+your subscription, and about each stock venue (with the age of the row) is the point, and it is printed. Checks 28 and 29 are
 about their elapsed time: set against the whole expiry of checks 16 and 18,
 they are the measurement behind time travel asking for a book's contracts
 one at a time (49 ms and 665 ms against 3.8 s and 3.9 s on the run that
@@ -485,7 +536,7 @@ Greeks unit cross-check (Wingspan units: per index point, per calendar day, per 
   …
 A ratio near 100 or 0.01 on vega, or near 365 on theta, means a unit is wrong.
 
-Result: PASS — 15 of 15 required checks passed; 2 of 14 optional checks failed
+Result: PASS — 15 of 15 required checks passed; 2 of 23 optional checks failed
 ```
 
 (Theta is a few percent apart even on the fake: Theta Data's is the
@@ -504,16 +555,19 @@ terminal, index data, greeks data, the ladders, time travel); only `doctor
 Nothing in the test suite or CI talks to a real terminal or the network.
 The crate `wingspan-marketdata` (feature `testing`) has a fake Theta
 Terminal that answers every endpoint above from the same synthetic market
-the demo book uses. Run it by hand with:
+the demo book uses: SPX, XSP and ACME (AAPL answers as ACME does). Run it by hand with:
 
 ```sh
 wingspan-devserver fake-thetadata --port 25599 [--options-tier value|standard|pro] \
     [--indices-tier none|value|standard|pro] [--mdds connected|unverified|disconnected|error] \
-    [--latency-ms 200]
+    [--stocks-tier free|value|standard|pro] [--delayed-nqb] \
+    [--refuse-symbol XSP] [--latency-ms 200]
 ```
 
 and set `base_url = "http://127.0.0.1:25599/v3"` (`--port 0` picks a free
-port and prints it). It prices from the fixture surface at the real clock, so
+port and prints it). `--delayed-nqb` makes a Stocks Value terminal answer the
+real-time venue 15 minutes late instead of refusing it, and `--refuse-symbol`
+(repeatable) makes every endpoint refuse that symbol. It prices from the fixture surface at the real clock, so
 the app, `thetadata-check` and time travel all work against it. Like the
 real terminal, outside the session (evenings, weekends, holidays) its
 snapshots are the last session's, stamped at that session's close, and a
@@ -577,6 +631,18 @@ releases that follow them.
     requests of Wingspan's cause one is listed under **Subscriptions**.
 
 **Still unknown:**
+
+Nothing about stocks or XSP has been tried against a real terminal yet; those
+parts are written from the vendor's documentation, and checks 30 to 38 are
+there to settle them:
+
+- Whether the index endpoints know `symbol=XSP`. If not, XSP's level is
+  SPX ÷ 10, and its options are unaffected.
+- Whether a Stocks Value terminal refuses `venue=nqb` or answers it with late
+  rows. Wingspan handles both.
+- Whether the stock endpoints spell a share class `BRK.B`.
+
+And from before:
 
 - Whether one contract's historical greeks stay near 0.7 s when several are
   asked at once, and on a second asking (the figure is one request). It

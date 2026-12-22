@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use wingspan_core::contract::{OptionContract, Right};
 use wingspan_core::market::{MarketSnapshot, OptionQuote};
 
-use crate::forward::ForwardCurve;
+use crate::forward::{is_main_quote, ForwardCurve};
 use crate::iv::IvError;
 use crate::time::DayCount;
 use crate::{clamp_vol, iv, PricingWarning, VOL_MAX, VOL_MIN};
@@ -102,7 +102,10 @@ impl VolSurface {
         self.points.insert(contract, solved);
     }
 
-    /// Solve an IV for every quote in the snapshot.
+    /// Solve an IV for every quote in the snapshot, except those on a proxied
+    /// product of its symbol (XSP), which have a surface of their own
+    /// ([`crate::market::ProductMarket`]): the ATM helpers read this one by
+    /// expiry alone and must never meet a strike a tenth the size.
     #[must_use]
     pub fn solve(
         snapshot: &MarketSnapshot,
@@ -110,7 +113,11 @@ impl VolSurface {
         day_count: &dyn DayCount,
     ) -> (Self, Vec<PricingWarning>) {
         let spot = snapshot.spot.last.to_f64().unwrap_or_default();
-        Self::solve_quotes(snapshot.as_of, spot, &snapshot.quotes, forwards, day_count)
+        let quotes = snapshot
+            .quotes
+            .iter()
+            .filter(|q| is_main_quote(&snapshot.spot.symbol, q));
+        Self::solve_each(snapshot.as_of, spot, quotes, forwards, day_count)
     }
 
     /// [`VolSurface::solve`] for quotes that are not a snapshot's — the
@@ -120,6 +127,16 @@ impl VolSurface {
         now: DateTime<Utc>,
         spot: f64,
         quotes: &[OptionQuote],
+        forwards: &ForwardCurve,
+        day_count: &dyn DayCount,
+    ) -> (Self, Vec<PricingWarning>) {
+        Self::solve_each(now, spot, quotes, forwards, day_count)
+    }
+
+    pub(crate) fn solve_each<'q>(
+        now: DateTime<Utc>,
+        spot: f64,
+        quotes: impl IntoIterator<Item = &'q OptionQuote>,
         forwards: &ForwardCurve,
         day_count: &dyn DayCount,
     ) -> (Self, Vec<PricingWarning>) {
@@ -668,6 +685,7 @@ mod tests {
             },
             quotes,
             forwards: BTreeMap::new(),
+            product_spots: Vec::new(),
         }
     }
 

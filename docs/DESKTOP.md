@@ -126,7 +126,7 @@ account menu — one row per account, the active one checked, each tagged:
 Clicking a row switches to it; the live sheet stays in the menu while a
 model account is active, so switching back is one click. **New account…**
 asks for a name and the account's fees per contract per side (prefilled
-with $1.26 for SPX/SPXW and for XSP; **Edit fees** changes them
+with $1.26 for SPX/SPXW and for XSP, $0.65 for everything else; **Edit fees** changes them
 later), creates the empty account and switches to it. **Delete** beside
 **Edit fees** on a model account's row removes it — its CSV and `.bak`
 included — after a confirmation that names it; it is offered for model
@@ -148,6 +148,33 @@ An expired leg left in a model account is simply valued at its settlement
 for it on its own. To record that settlement in the file, select the trade,
 **Close**, then **Commit**: the expired leg is closed dated its expiry, with
 no fee, at the settlement value (editable) — it can only close, never open.
+
+## 5a. Another symbol
+
+Wingspan shows **one symbol at a time**. The status bar names it, and
+Positions, Closed, the Model tab and the risk graph are all about it. SPX and
+XSP count as one: an XSP hedge is drawn on the SPX graph.
+
+- On **Model**, press **SPX** or **XSP**, or type a symbol into the box beside
+  them (`AAPL`, `BRK.B`, `NDX`) and press Enter. The list offers the symbols in
+  your book, the ones with a parked model and the ones used lately.
+- On **Positions** and **Closed**, the **Underlying** selector lists the
+  symbols you hold, with their open trades.
+
+A symbol no provider can price is refused with the reasons and nothing changes.
+Each symbol keeps its own modeled legs, selection and graph window, so going
+back finds them as they were; the app reopens on the last symbol used. VIX,
+futures and adjusted roots (`AAPL1`) are refused by name.
+
+Stock options are American-style and Wingspan prices them as European; early
+exercise, discrete dividends and assignment into stock are not modeled. The
+M200 and STT setups are SPX plans and are off elsewhere. With Theta Data's
+Stocks Value plan the stock price is 15 minutes old and the status bar says
+**delayed**; the option quotes are live.
+
+XSP is priced from its own quotes. Where a provider has none, that leg is
+priced from SPXW ÷ 10, and the market-data status says so.
+
 ## 6. Clear
 
 **"Clear trades" stops Wingspan showing the trades, and deletes nothing of
@@ -307,7 +334,7 @@ deploy for it beyond the interpreter.
 | what | path |
 |---|---|
 | config | `~/.config/wingspan/wingspan.toml` |
-| state | `~/.local/share/com.jbolinge.wingspan/state/` (mode `0700`): `snapshot.json`, `closes.json`, `trade_source.json`, `trade_source_cache.csv`, `trade_source_cache.json`, `accounts.json` and `accounts/` (model accounts: `<name>.csv` + `<name>.csv.bak`, directory `0700`, files `0600`), the self-installed `yfinance_bridge.py`, `demo/` |
+| state | `~/.local/share/com.jbolinge.wingspan/state/` (mode `0700`): `snapshot.json` and `closes.json` (SPX; other symbols have `snapshot-<SYMBOL>.json` and `closes-<SYMBOL>.json`), `underlying.json` (the symbol last used), `trade_source.json`, `trade_source_cache.csv`, `trade_source_cache.json`, `accounts.json` and `accounts/` (model accounts: `<name>.csv` + `<name>.csv.bak`, directory `0700`, files `0600`), the self-installed `yfinance_bridge.py`, `demo/` |
 | logs | `~/.local/share/com.jbolinge.wingspan/logs/` — daily-rolled, 7 kept; honours `RUST_LOG` |
 | window geometry | `~/.config/com.jbolinge.wingspan/` |
 

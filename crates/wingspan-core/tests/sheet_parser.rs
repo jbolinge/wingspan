@@ -180,7 +180,7 @@ fn every_accepted_date_format_reads_the_same_day() {
 
 // 11. A non-SPX (futures) row is skipped, not read as an option.
 #[test]
-fn a_futures_row_is_skipped_as_not_an_spx_option() {
+fn a_futures_row_is_skipped_as_not_a_supported_option() {
     let csv = "Trade,Side,Qty,OCC Symbol\nM2,BUY,1,MESZ26\n";
     let (rows, summary, warnings) = parse_csv(csv, RowOrigin::Csv);
     assert!(rows.is_empty());
@@ -190,7 +190,9 @@ fn a_futures_row_is_skipped_as_not_an_spx_option() {
         .filter(|w| w.code() == "sheet_row_skipped")
         .collect();
     assert_eq!(skipped.len(), 1, "{warnings:?}");
-    assert!(skipped[0].message().contains("not an SPX or XSP option"));
+    assert!(skipped[0]
+        .message()
+        .contains("not a supported option symbol"));
 }
 
 // 12. A garbled OCC code (a replacement character) skips, never panics.
@@ -509,9 +511,9 @@ fn an_xsp_row_parses_into_an_xsp_contract() {
     assert_eq!(rows[2].contract.strike, dec!(652.5));
 }
 
-// 26c. A root no rule knows (`XSPW` does not exist) skips with the new text.
+// 26c. A reserved root (`XSPW` does not exist) skips with the new text.
 #[test]
-fn an_unknown_root_is_skipped_as_not_an_spx_or_xsp_option() {
+fn a_reserved_root_is_skipped_as_not_a_supported_option() {
     let csv = "Trade,Side,Qty,OCC Symbol\nH1,BUY,1,XSPW261218P650\n";
     let (rows, _, warnings) = parse_csv(csv, RowOrigin::Csv);
     assert!(rows.is_empty());
@@ -520,7 +522,40 @@ fn an_unknown_root_is_skipped_as_not_an_spx_or_xsp_option() {
         .filter(|w| w.code() == "sheet_row_skipped")
         .collect();
     assert_eq!(skipped.len(), 1, "{warnings:?}");
-    assert!(skipped[0].message().contains("not an SPX or XSP option"));
+    assert!(skipped[0]
+        .message()
+        .contains("not a supported option symbol"));
+}
+
+// 26d. Any equity root parses, whole or fractional strike, TOS code or OSI;
+// adjusted (`AAPL1`) and unmodeled (`VIX`) roots skip.
+#[test]
+fn equity_rows_parse_and_unmodeled_roots_skip() {
+    use wingspan_core::contract::Settlement;
+    let csv = "Trade,Side,Qty,OCC Symbol\n\
+               A,BUY,1,AAPL270115C200\n\
+               A,SELL,1,AAPL270115P192.5\n\
+               B,BUY,1,NDXP270115P20000\n\
+               C,BUY,1,AAPL  270115C00200000\n\
+               D,BUY,1,AAPL1270115C200\n\
+               E,BUY,1,VIX270120C20\n";
+    let (rows, summary, warnings) = parse_csv(csv, RowOrigin::Csv);
+    let codes: Vec<String> = rows.iter().map(|r| r.contract.to_tos_code()).collect();
+    assert_eq!(
+        codes,
+        [
+            "AAPL270115C200",
+            "AAPL270115P192.5",
+            "NDXP270115P20000",
+            "AAPL270115C200"
+        ]
+    );
+    assert_eq!(rows[2].contract.underlying, "NDX");
+    assert!(rows.iter().all(|r| r.contract.settlement == Settlement::Pm));
+    assert_eq!(summary.rows_skipped, 2);
+    assert!(warnings
+        .iter()
+        .any(|w| w.message().contains("VIX options are not supported")));
 }
 
 // 27. Totally empty input, and input of only blank rows: no panic, four

@@ -30,12 +30,22 @@ export function StatusBar({ streamStatus }: { streamStatus: StreamStatus }) {
   const travelling = useTravelling()
   const snapshot = useSnapshot()
   const reload = useReload()
+  const group = useAppStore((s) => s.group)
+  // The graph's axis is the group's, so the tape names the group — except
+  // beside an XSP chain, whose strikes are read against XSP's own level.
+  const onXspChain = useAppStore(
+    (s) => s.tab === 'model' && s.model.view === 'chain' && s.model.underlying === 'XSP',
+  )
   const theme = useAppStore((s) => s.theme)
   const toggleTheme = useAppStore((s) => s.toggleTheme)
 
   const pill = providerPill(snapshot.data, now, travelling)
   const age = snapshotAgeSeconds(snapshot.data, now)
-  const spot = snapshot.data?.spot ?? null
+  const spot =
+    (onXspChain ? snapshot.data?.product_spots?.find((q) => q.symbol === 'XSP') : undefined) ??
+    snapshot.data?.spot ??
+    null
+  const delayed = pill.reasons.find((reason) => reason.includes('15 minutes delayed'))
   const changePct =
     spot && spot.last - spot.change !== 0 ? (spot.change / (spot.last - spot.change)) * 100 : null
   const mockMode = getMockMode()
@@ -95,7 +105,7 @@ export function StatusBar({ streamStatus }: { streamStatus: StreamStatus }) {
       </div>
 
       <div className="flex items-baseline gap-2">
-        <span className="ws-label">SPX</span>
+        <span className="ws-label">{spot?.symbol ?? group}</span>
         {spot ? (
           <>
             <span className="num text-[15px] font-semibold text-fg-strong">
@@ -111,6 +121,11 @@ export function StatusBar({ streamStatus }: { streamStatus: StreamStatus }) {
         ) : (
           <span className="text-muted">—</span>
         )}
+        {delayed ? (
+          <Pill tone="warn" title={delayed}>
+            delayed
+          </Pill>
+        ) : null}
       </div>
 
       <div className="ml-auto flex items-center gap-3">

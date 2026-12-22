@@ -10,20 +10,25 @@
 //! far more strikes than parity needs, and two forward curves for one expiry
 //! would put the chain and the risk graph a few cents apart for no gain.
 //!
-//! The quotes are always a provider's, so always on quoted (SPX) contracts:
-//! the surface is keyed by exactly those, with no pricing proxy involved.
-//! An XSP chain is this SPX chain's analytics re-expressed in XSP terms by
-//! the app layer, never a solve of XSP quotes (nothing quotes XSP).
+//! The surface is keyed by exactly the quoted contracts, with no pricing proxy
+//! involved. A chain of XSP's own quotes is solved like any other, on
+//! [`chain_curve`](crate::forward::chain_curve) at SPX ÷ 10; its greeks are
+//! still per **SPX** point, the unit an XSP leg's are in everywhere else, so
+//! the chain and the ticket agree. An XSP chain nobody quotes is the SPXW
+//! chain's analytics re-expressed in XSP terms by the app layer.
+
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
-use wingspan_core::contract::OptionContract;
+use wingspan_core::contract::{index_proxy, OptionContract};
 use wingspan_core::market::OptionQuote;
 
 use crate::displayed::{displayed_contract_greeks, GreekFlags, ProviderGreeks};
 use crate::forward::ForwardCurve;
 use crate::greeks::Greeks;
+use crate::market::ProductMarket;
 use crate::surface::{IvSource, VolSurface};
 use crate::valuation::Valuation;
 use crate::{PricingParams, PricingWarning, ACT_365};
@@ -53,6 +58,9 @@ pub struct ContractAnalytics {
 /// Solve a surface from `quotes` alone (against the book's calibrated
 /// forwards — never re-calibrated from the chain) and price every contract on
 /// it.
+///
+/// `quotes` are all on one underlying, and `spot` and `forwards` are in that
+/// underlying's own units (XSP: SPX ÷ 10).
 ///
 /// One entry per quote, in the order given. The warnings are the solver's —
 /// [`PricingWarning::IvSolveFailed`] and [`PricingWarning::IvClamped`], keyed
@@ -84,7 +92,28 @@ pub fn chain_analytics_with(
     // A chain's far wings are routinely one-sided; a `mark_from_last` per row
     // would bury the solver failures the chain's warnings exist to show.
     warnings.retain(|w| !matches!(w, PricingWarning::MarkFromLast { .. }));
-    let valuation = Valuation::new(as_of, spot, forwards, &surface, params);
+    // Proxied quotes (XSP) are a product market: the valuation's own axis is
+    // the index's, which is what makes their greeks per index point.
+    let index_surface = VolSurface::new();
+    let mut products = BTreeMap::new();
+    let product = quotes
+        .first()
+        .and_then(|q| index_proxy(&q.contract.underlying).map(|p| (&q.contract.underlying, p.1)));
+    let valuation = if let Some((underlying, ratio)) = product {
+        let ratio = f64::from(ratio);
+        products.insert(
+            underlying.clone(),
+            ProductMarket {
+                ratio,
+                forwards: forwards.clone(),
+                surface: surface.clone(),
+            },
+        );
+        Valuation::new(as_of, spot * ratio, forwards, &index_surface, params)
+            .with_products(&products)
+    } else {
+        Valuation::new(as_of, spot, forwards, &surface, params)
+    };
     let analytics = quotes
         .iter()
         .map(|quote| {

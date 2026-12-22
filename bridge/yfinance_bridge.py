@@ -13,7 +13,9 @@ Request
 -------
 {
   "underlying": "SPX",              # symbol as wingspan knows it
-  "yahoo_symbol": "^SPX",           # optional override
+  "yahoo_symbol": "^SPX",           # Yahoo's name for it (^XSP, AAPL, BRK-B);
+                                    # wingspan always sends it. Without it: ^SPX
+                                    # for SPX, any other symbol as it is
   "want_spot": true,
   "contracts": [                    # may be empty
     {"key": "SPX270219P7325", "expiry": "2027-02-19", "strike": 7325.0, "right": "P"}

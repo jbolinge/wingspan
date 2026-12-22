@@ -588,7 +588,7 @@ async fn an_import_is_listed_and_selectable_by_id_but_not_editable() {
             .unwrap(),
     );
     assert_eq!(back["account"]["kind"], "import");
-    assert_eq!(back["open_trades"], 3);
+    assert_eq!(back["open_trades"], 4);
 }
 
 #[tokio::test]
@@ -847,7 +847,10 @@ async fn the_xsp_fee_defaults_to_the_spx_default_not_to_a_given_spx_fee() {
     let defaults = wire(&service::accounts(&state))["default_fees"].clone();
     assert_eq!(
         defaults,
-        json!({ "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26 })
+        json!({
+            "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26,
+            "fee_per_contract_other": 0.65
+        })
     );
     let created = wire(
         &service::create_account(
@@ -859,4 +862,5 @@ async fn the_xsp_fee_defaults_to_the_spx_default_not_to_a_given_spx_fee() {
     );
     assert_eq!(created["account"]["fees"]["fee_per_contract"], 0.5);
     assert_eq!(created["account"]["fees"]["fee_per_contract_xsp"], 1.26);
+    assert_eq!(created["account"]["fees"]["fee_per_contract_other"], 0.65);
 }

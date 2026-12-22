@@ -59,8 +59,18 @@
 //!   at `T` needs its new contracts quoted at `T`.
 //! * **Provider health stays live.** The Data health card describes the
 //!   providers the app will go back to, not the archive it is reading.
+//!
+//! # Changing symbol
+//!
+//! The service quotes one underlying *group* at a time: SPX (with XSP), or
+//! one stock. [`MarketService::switch_underlying`] changes it in place under
+//! the rules above — the caller fetches first
+//! ([`MarketService::preview_underlying`]), the switch itself cannot fail, and
+//! the epoch bump discards whatever the old symbol still had on the wire. The
+//! live snapshot being left is *retained*, so switching back shows a market at
+//! once and refreshes it; a historical one never is.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -71,18 +81,18 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
 use tokio::time::Instant;
-use wingspan_core::contract::OptionContract;
+use wingspan_core::contract::{index_proxy, OptionContract, DEFAULT_UNDERLYING};
 use wingspan_core::market::{MarketSnapshot, OptionQuote};
 use wingspan_pricing::{ForwardCurve, PricingParams, PricingWarning, ACT_365};
 
 use crate::cache::CachedSnapshot;
 use crate::chain::{
-    chain_window, market_date, ChainScope, FallbackChain, SnapshotRequest, DEFAULT_STRIKE_INCREMENT,
+    chain_window, market_date, with_proxies, ChainScope, FallbackChain, SnapshotRequest,
+    DEFAULT_STRIKE_INCREMENT,
 };
 use crate::clock::{system_clock, Clock};
 use crate::error::Result;
-use crate::provider;
-use crate::source::{health_reason, ChainExpiry, ProviderHealth, SpotSource};
+use crate::source::{ChainExpiry, ProviderHealth};
 
 /// How long a fetched list of expirations is served before it is re-fetched.
 /// The list changes once a day at most; a quarter of an hour keeps a session
@@ -92,6 +102,9 @@ pub const EXPIRATIONS_TTL: Duration = Duration::from_mins(15);
 /// How many expiries' chains are kept in memory at once. The Model tab shows
 /// at most six sections; two more absorb flipping back and forth.
 pub const MAX_CACHED_CHAINS: usize = 8;
+
+/// How many symbols' live snapshots are kept for switching back to.
+pub const MAX_RETAINED: usize = 16;
 
 /// The listed expirations, and where they came from.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +166,8 @@ struct Fetched<T> {
 /// (`None`: the whole expiry — an `All` request, or no spot yet).
 #[derive(Debug)]
 struct CachedChain {
+    /// The product asked for (`SPX`, `XSP`, `AAPL`).
+    product: String,
     quotes: ChainQuotes,
     window: Option<(Decimal, Decimal)>,
 }
@@ -160,12 +175,15 @@ struct CachedChain {
 /// Cadence and pricing knobs for the refresh loop (`[market]`, `[pricing]`).
 #[derive(Debug, Clone)]
 pub struct RefreshConfig {
+    /// The group the service starts on; [`MarketService::underlying`] is the
+    /// one it is on now.
     pub underlying: String,
     /// `[market] refresh_secs_open`.
     pub refresh_open: Duration,
     /// `[market] refresh_secs_closed`.
     pub refresh_closed: Duration,
-    /// Strike grid for the ATM calibration pairs; `None` disables them.
+    /// SPX's strike grid for the ATM calibration pairs (other groups' grids
+    /// are not known, so candidates are tried); `None` disables both.
     pub strike_increment: Option<Decimal>,
     /// Calibrate per-expiry forwards by put-call parity before publishing.
     pub calibrate_forwards: bool,
@@ -182,7 +200,7 @@ pub struct RefreshConfig {
 impl Default for RefreshConfig {
     fn default() -> Self {
         Self {
-            underlying: "SPX".to_string(),
+            underlying: DEFAULT_UNDERLYING.to_string(),
             refresh_open: Duration::from_secs(15),
             refresh_closed: Duration::from_secs(300),
             strike_increment: Some(DEFAULT_STRIKE_INCREMENT),
@@ -206,6 +224,29 @@ pub const MAX_REFRESH_DEADLINE: Duration = Duration::from_secs(300);
 /// than continuously.
 const DRIFT_CHECK_SLICE: Duration = Duration::from_secs(5);
 
+/// Everything [`MarketService::switch_underlying`] installs, resolved
+/// beforehand.
+#[derive(Debug, Clone)]
+pub struct UnderlyingSwitch {
+    /// The group to switch to: `SPX` (never `XSP`), or a stock.
+    pub underlying: String,
+    /// That group's contracts in the book.
+    pub book: Vec<OptionContract>,
+    /// Its market: a [retained](MarketService::retained) snapshot or a
+    /// [preview](MarketService::preview_underlying).
+    pub snapshot: MarketSnapshot,
+    /// The history chain `snapshot` was resolved through, while travelling;
+    /// `None` for a live switch.
+    pub history: Option<Arc<FallbackChain>>,
+}
+
+/// What one fetch began with, read together under the switch lock.
+struct Began {
+    epoch: u64,
+    ladder: Arc<FallbackChain>,
+    underlying: String,
+}
+
 /// Owns the current [`MarketSnapshot`] and the task that keeps it current.
 #[derive(Debug)]
 pub struct MarketService {
@@ -213,6 +254,8 @@ pub struct MarketService {
     cache: Option<Arc<CachedSnapshot>>,
     config: RefreshConfig,
     clock: Arc<dyn Clock>,
+    /// The active group. Changed only under `publish`, with the epoch.
+    underlying: ArcSwap<String>,
     universe: ArcSwap<Vec<OptionContract>>,
     /// Contracts quoted on top of the book — the Model tab's modeled legs.
     extra: ArcSwap<Vec<OptionContract>>,
@@ -225,9 +268,10 @@ pub struct MarketService {
     /// Set while the shell knows nothing can see the answer; the loop still
     /// runs and still wakes, it just does not fetch.
     paused: AtomicBool,
-    /// The last listing of expirations. A `std` mutex, never held across an
-    /// await: the fetch happens unlocked and the answer is stored after.
-    expirations_cache: Mutex<Option<Fetched<ChainListing>>>,
+    /// The last listing of expirations, by product. A `std` mutex, never held
+    /// across an await: the fetch happens unlocked and the answer is stored
+    /// after.
+    expirations_cache: Mutex<BTreeMap<String, Fetched<ChainListing>>>,
     /// The last [`MAX_CACHED_CHAINS`] chains, oldest first.
     chain_cache: Mutex<VecDeque<Fetched<CachedChain>>>,
     /// The chain pinned at the travelled-to instant, while travelling — the
@@ -237,7 +281,9 @@ pub struct MarketService {
     /// republished on the way back so the screen is never empty while the
     /// first live fetch is on the wire.
     live_stash: Mutex<Option<Arc<MarketSnapshot>>>,
-    /// Bumped on every enter and leave; a fetch that straddles a bump is
+    /// The live snapshots of the groups switched away from, oldest first.
+    retained: Mutex<VecDeque<Arc<MarketSnapshot>>>,
+    /// Bumped on every enter, leave and change of symbol; a fetch that straddles a bump is
     /// discarded.
     epoch: AtomicU64,
     /// Serialises "is this fetch still current? then publish it" against
@@ -265,6 +311,7 @@ impl MarketService {
         Self {
             chain,
             cache: None,
+            underlying: ArcSwap::from_pointee(config.underlying.clone()),
             config,
             clock: system_clock(),
             universe: ArcSwap::from_pointee(Vec::new()),
@@ -274,17 +321,20 @@ impl MarketService {
             tx,
             wake: Arc::new(tokio::sync::Notify::new()),
             paused: AtomicBool::new(false),
-            expirations_cache: Mutex::new(None),
+            expirations_cache: Mutex::new(BTreeMap::new()),
             chain_cache: Mutex::new(VecDeque::new()),
             history: ArcSwapOption::empty(),
             live_stash: Mutex::new(None),
+            retained: Mutex::new(VecDeque::new()),
             epoch: AtomicU64::new(0),
             publish: Mutex::new(()),
         }
     }
 
     /// Persist every good snapshot here, and seed the current one from it so a
-    /// cold start has a market before the first fetch returns.
+    /// cold start has a market before the first fetch returns. The cache is
+    /// pointed at the service's group first, so a start on AAPL is seeded from
+    /// AAPL's file.
     ///
     /// The seed is relabelled on the way in — both sources become
     /// [`provider::CACHE`] and the cache's own health sentence is appended to
@@ -298,17 +348,8 @@ impl MarketService {
     /// seed back to disk as fresh.
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<CachedSnapshot>) -> Self {
-        if let Some(seed) = cache.snapshot() {
-            let mut seed = (*seed).clone();
-            seed.spot_source = provider::CACHE.to_string();
-            seed.option_source = provider::CACHE.to_string();
-            // Take the sentence from the cache, not from `self.clock`: every
-            // caller builds `.with_cache(..).with_clock(..)`, so our clock is
-            // still the system one here — the cache already holds the injected
-            // one.
-            if let Some(reason) = health_reason(&SpotSource::health(&*cache)) {
-                seed.degraded.push(format!("{}: {reason}", provider::CACHE));
-            }
+        cache.select(&self.config.underlying);
+        if let Some(seed) = cache.replay(&self.config.underlying) {
             let seed = Arc::new(seed);
             self.current.store(Some(seed.clone()));
             let _ = self.tx.send(Some(seed));
@@ -327,13 +368,11 @@ impl MarketService {
     /// book, refreshed whenever the trades directory changes. Leaves the
     /// [extra universe](MarketService::set_extra_universe) alone.
     ///
-    /// Every contract is stored as its [pricing
-    /// proxy](OptionContract::proxy_contract): an XSP leg joins the universe
-    /// as the SPXW contract ten times its strike, so the loop quotes proxies
-    /// only and no `XSP…` symbol ever reaches a provider. The pricing layer
-    /// scales the proxy's quote back down.
+    /// Stored [with its proxies](with_proxies): an XSP leg is quoted under its
+    /// own symbol *and* as the SPXW contract ten times its strike, which is
+    /// what prices it when no provider has the XSP quote.
     pub fn set_universe(&self, contracts: Vec<OptionContract>) {
-        self.universe.store(Arc::new(proxied(contracts)));
+        self.universe.store(Arc::new(with_proxies(contracts)));
     }
 
     #[must_use]
@@ -350,14 +389,55 @@ impl MarketService {
     /// for unrelated reasons: a trades reload must not drop the model, and a
     /// model edit must not drop the book.
     ///
-    /// Stored as pricing proxies, like [`MarketService::set_universe`].
+    /// Stored with proxies, like [`MarketService::set_universe`].
     pub fn set_extra_universe(&self, contracts: Vec<OptionContract>) {
-        self.extra.store(Arc::new(proxied(contracts)));
+        self.extra.store(Arc::new(with_proxies(contracts)));
     }
 
     #[must_use]
     pub fn extra_universe(&self) -> Arc<Vec<OptionContract>> {
         self.extra.load_full()
+    }
+
+    /// The active group: `SPX`, or a stock.
+    #[must_use]
+    pub fn underlying(&self) -> String {
+        (*self.underlying.load_full()).clone()
+    }
+
+    /// The last **live** snapshot of `underlying` this session: the one a
+    /// switch away from it left behind or, for the active group, the one on
+    /// screen (while travelling, the one going back to Live would show). It is
+    /// as old as its `as_of` says; a caller that shows it asks for a refresh.
+    #[must_use]
+    pub fn retained(&self, underlying: &str) -> Option<Arc<MarketSnapshot>> {
+        let _switching = lock(&self.publish);
+        if **self.underlying.load() == underlying {
+            return self.outgoing_live();
+        }
+        lock(&self.retained)
+            .iter()
+            .find(|s| s.spot.symbol == underlying)
+            .cloned()
+    }
+
+    /// `underlying`'s last-good snapshot on disk, labelled as one
+    /// ([`CachedSnapshot::replay`]) — what a switch falls back on when no
+    /// provider answers. The cache goes on serving the active group.
+    #[must_use]
+    pub fn cached(&self, underlying: &str) -> Option<MarketSnapshot> {
+        self.cache.as_ref()?.replay(underlying)
+    }
+
+    /// The live snapshot of the active group: the current one, or the stash
+    /// while travelling. The caller holds the switch lock.
+    fn outgoing_live(&self) -> Option<Arc<MarketSnapshot>> {
+        let live = if self.in_history() {
+            lock(&self.live_stash).clone()
+        } else {
+            self.current.load_full()
+        };
+        live.filter(|s| s.spot.symbol == **self.underlying.load())
     }
 
     /// Today's date in market time, by the injected clock — what a chain's
@@ -388,6 +468,13 @@ impl MarketService {
             .unwrap_or_else(|| Arc::clone(&self.chain))
     }
 
+    /// The live chain, whatever the mode: what a live
+    /// [`MarketService::preview_underlying`] resolves through.
+    #[must_use]
+    pub fn live_chain(&self) -> Arc<FallbackChain> {
+        Arc::clone(&self.chain)
+    }
+
     /// The history chain, while travelling.
     #[must_use]
     pub fn history_chain(&self) -> Option<Arc<FallbackChain>> {
@@ -407,18 +494,24 @@ impl MarketService {
         self.epoch.load(Ordering::SeqCst)
     }
 
-    /// The epoch and the ladder of *one* mode, read together: a fetch that
-    /// began with these and finds the epoch unchanged at the end went
-    /// through the chain the screen is showing.
-    fn begin_fetch(&self) -> (u64, Arc<FallbackChain>) {
+    /// The epoch, the ladder and the symbol of *one* mode, read together: a
+    /// fetch that began with these and finds the epoch unchanged at the end
+    /// went through the chain, and asked about the symbol, the screen is
+    /// showing.
+    fn begin_fetch(&self) -> Began {
         let _switching = lock(&self.publish);
-        (self.epoch(), self.ladder())
+        Began {
+            epoch: self.epoch(),
+            ladder: self.ladder(),
+            underlying: self.underlying(),
+        }
     }
 
-    /// Resolve a snapshot through `chain` for `book_contracts` (stored as
-    /// pricing proxies, exactly as [`MarketService::set_universe`] stores
-    /// them) plus the current [extra universe](MarketService::set_extra_universe),
-    /// calibrating forwards like a refresh — and publish **nothing**.
+    /// Resolve a snapshot through `chain` for `book_contracts` (with their
+    /// proxies, exactly as [`MarketService::set_universe`] stores them) plus
+    /// the current [extra universe](MarketService::set_extra_universe) on the
+    /// active group, calibrating forwards like a refresh — and publish
+    /// **nothing**.
     ///
     /// The "fetch" half of a time-travel switch: if this fails, nothing
     /// about the service has changed; if it succeeds the caller commits it
@@ -428,13 +521,38 @@ impl MarketService {
         chain: &FallbackChain,
         book_contracts: Vec<OptionContract>,
     ) -> Result<MarketSnapshot> {
-        let mut contracts = proxied(book_contracts);
-        contracts.extend(self.extra.load_full().iter().cloned());
-        contracts.sort();
-        contracts.dedup();
+        let (underlying, contracts) = {
+            let _switching = lock(&self.publish);
+            let mut contracts = book_contracts;
+            contracts.extend(self.extra.load_full().iter().cloned());
+            (self.underlying(), contracts)
+        };
+        self.resolve(chain, underlying, contracts).await
+    }
+
+    /// [`MarketService::preview`] for another group: `book` is that group's
+    /// contracts, and the active group's extras are not in it. Publishes
+    /// nothing, stores nothing, and fails when `chain` has no price for
+    /// `underlying` — the check that catches a mistyped symbol.
+    pub async fn preview_underlying(
+        &self,
+        chain: &FallbackChain,
+        underlying: &str,
+        book: Vec<OptionContract>,
+    ) -> Result<MarketSnapshot> {
+        self.resolve(chain, underlying.to_string(), book).await
+    }
+
+    /// One calibrated snapshot of `contracts` and their proxies.
+    async fn resolve(
+        &self,
+        chain: &FallbackChain,
+        underlying: String,
+        contracts: Vec<OptionContract>,
+    ) -> Result<MarketSnapshot> {
         let request = SnapshotRequest {
-            underlying: self.config.underlying.clone(),
-            contracts,
+            underlying,
+            contracts: with_proxies(contracts),
             strike_increment: self.config.strike_increment,
         };
         let mut snapshot = chain.snapshot(&request).await?;
@@ -442,6 +560,62 @@ impl MarketService {
             calibrate(&mut snapshot, &self.config.pricing);
         }
         Ok(snapshot)
+    }
+
+    /// Change the active group in one step: symbol, universe, snapshot and
+    /// (while travelling) history chain, under the switch lock. Nothing here
+    /// can fail — everything was resolved beforehand — and the only file
+    /// touched is the best-effort read of the new symbol's disk cache.
+    ///
+    /// The live snapshot being left is [retained](MarketService::retained),
+    /// the extra universe is emptied (modeled legs belong to a symbol), the
+    /// chain caches and `last_error` are cleared, and the epoch is bumped, so
+    /// a fetch of the old symbol still on the wire is discarded.
+    ///
+    /// The mode follows `to.history`: `Some` while travelling, `None` for the
+    /// live market. When travelling, what [`MarketService::leave_history`]
+    /// will show becomes the new group's own retained snapshot, or nothing —
+    /// never the symbol being left. Asks for no refresh: a live caller does
+    /// that itself once its own state is published.
+    pub fn switch_underlying(&self, to: UnderlyingSwitch) {
+        let snapshot = Arc::new(to.snapshot);
+        let universe = Arc::new(with_proxies(to.book));
+        let _switching = lock(&self.publish);
+        let incoming = {
+            let mut retained = lock(&self.retained);
+            // The arriving symbol's own is `current` or the stash from here
+            // on, so it leaves the shelf — before anything is evicted for the
+            // one going on it.
+            let kept = retained
+                .iter()
+                .position(|s| s.spot.symbol == to.underlying)
+                .and_then(|i| retained.remove(i));
+            match self.outgoing_live() {
+                Some(live) if live.spot.symbol == to.underlying => Some(live),
+                Some(live) => {
+                    retained.retain(|s| s.spot.symbol != live.spot.symbol);
+                    retained.push_back(live);
+                    while retained.len() > MAX_RETAINED {
+                        retained.pop_front();
+                    }
+                    kept
+                }
+                None => kept,
+            }
+        };
+        *lock(&self.live_stash) = incoming.filter(|_| to.history.is_some());
+        if let Some(cache) = &self.cache {
+            cache.select(&to.underlying);
+        }
+        self.underlying.store(Arc::new(to.underlying));
+        self.universe.store(universe);
+        self.extra.store(Arc::new(Vec::new()));
+        self.history.store(to.history);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.clear_chain_caches();
+        self.last_error.store(None);
+        self.current.store(Some(snapshot.clone()));
+        let _ = self.tx.send(Some(snapshot));
     }
 
     /// Switch to history mode: every fetch now goes through `chain` (pinned
@@ -471,7 +645,7 @@ impl MarketService {
         book_contracts: Vec<OptionContract>,
     ) {
         let snapshot = Arc::new(snapshot);
-        let universe = Arc::new(proxied(book_contracts));
+        let universe = Arc::new(with_proxies(book_contracts));
         let _switching = lock(&self.publish);
         if self.history.load().is_none() {
             *lock(&self.live_stash) = self.current.load_full();
@@ -514,7 +688,7 @@ impl MarketService {
     /// Forget every cached listing and chain — they belong to the mode (and
     /// the instant) being left.
     fn clear_chain_caches(&self) {
-        *lock(&self.expirations_cache) = None;
+        lock(&self.expirations_cache).clear();
         lock(&self.chain_cache).clear();
     }
 
@@ -576,37 +750,46 @@ impl MarketService {
         )
     }
 
-    /// What the next refresh quotes: the book's universe and the extras,
-    /// sorted, each contract once.
+    /// What the next refresh quotes: the active group's universe and the
+    /// extras, sorted, each contract once — an XSP leg and its SPXW proxy
+    /// both, and one entry for a proxy the book also holds.
     #[must_use]
     pub fn request(&self) -> SnapshotRequest {
+        let _switching = lock(&self.publish);
         let mut contracts = (*self.universe.load_full()).clone();
         contracts.extend(self.extra.load_full().iter().cloned());
         contracts.sort();
         contracts.dedup();
         SnapshotRequest {
-            underlying: self.config.underlying.clone(),
+            underlying: self.underlying(),
             contracts,
             strike_increment: self.config.strike_increment,
         }
     }
 
-    /// The listed expirations of the configured underlying.
+    /// [`MarketService::expirations_of`] the active group's base underlying.
+    pub async fn expirations(&self) -> Result<ChainListing> {
+        self.expirations_of(&self.underlying()).await
+    }
+
+    /// The listed expirations of one product: the active group (`SPX`,
+    /// `AAPL`) or a product of it (`XSP`, from its own listing — an error,
+    /// not an SPX list, when no provider has one).
     ///
-    /// Served from memory for [`EXPIRATIONS_TTL`]; past that the option ladder
+    /// Served from memory (per product) for [`EXPIRATIONS_TTL`]; past that the option ladder
     /// is walked again. When that re-fetch fails the previous answer is served
     /// with `stale: true` and the failure's sentences appended to `degraded`
     /// (expirations that have since passed are dropped from it). With nothing
     /// to fall back on, the error is
     /// [`MarketDataError::AllSourcesFailed`](crate::MarketDataError::AllSourcesFailed)
     /// carrying one sentence per rung.
-    pub async fn expirations(&self) -> Result<ChainListing> {
-        let (epoch, ladder) = self.begin_fetch();
+    pub async fn expirations_of(&self, product: &str) -> Result<ChainListing> {
+        let Began { epoch, ladder, .. } = self.begin_fetch();
         let today = market_date(ladder.calendar(), self.now_for(&ladder));
-        if let Some(listing) = self.cached_listing(Some(EXPIRATIONS_TTL)) {
+        if let Some(listing) = self.cached_listing(product, Some(EXPIRATIONS_TTL)) {
             return Ok(without_expired(listing, today));
         }
-        let (result, degraded) = ladder.resolve_expirations(&self.config.underlying).await;
+        let (result, degraded) = ladder.resolve_expirations(product).await;
         match result {
             Ok((source, expirations)) => {
                 let listing = ChainListing {
@@ -620,16 +803,19 @@ impl MarketService {
                 // in; the caller gets its answer either way.
                 let _switching = lock(&self.publish);
                 if self.epoch() == epoch {
-                    *lock(&self.expirations_cache) = Some(Fetched {
-                        at: Instant::now(),
-                        value: listing.clone(),
-                    });
+                    lock(&self.expirations_cache).insert(
+                        product.to_string(),
+                        Fetched {
+                            at: Instant::now(),
+                            value: listing.clone(),
+                        },
+                    );
                 }
                 Ok(listing)
             }
             Err(err) => {
-                tracing::warn!("listing the option chain failed: {err}");
-                match self.cached_listing(None) {
+                tracing::warn!("listing the {product} option chain failed: {err}");
+                match self.cached_listing(product, None) {
                     Some(mut listing) => {
                         listing.stale = true;
                         append_new(&mut listing.degraded, degraded);
@@ -641,9 +827,16 @@ impl MarketService {
         }
     }
 
-    /// Every quote of one listed expiration.
+    /// [`MarketService::chain_of`] the active group's base underlying.
+    pub async fn chain(&self, expiry: &ChainExpiry, scope: ChainScope) -> Result<ChainQuotes> {
+        self.chain_of(&self.underlying(), expiry, scope).await
+    }
+
+    /// Every quote of one listed expiration of `product`, which is as for
+    /// [`MarketService::expirations_of`]: an XSP chain is XSP's own quotes,
+    /// windowed around XSP's level.
     ///
-    /// Cached per `(expiry, root)` for one [`MarketService::refresh_interval`]
+    /// Cached per product and `(expiry, root)` for one [`MarketService::refresh_interval`]
     /// — the same cadence the book is quoted at — and at most
     /// [`MAX_CACHED_CHAINS`] of them, the oldest fetched evicted first. With
     /// [`ChainScope::Near`] the strike window handed to the providers is
@@ -661,10 +854,15 @@ impl MarketService {
     /// `expiry` is taken as given: telling an unlisted `(expiry, root)` from a
     /// provider failure is the caller's job, through
     /// [`ChainListing::find`].
-    pub async fn chain(&self, expiry: &ChainExpiry, scope: ChainScope) -> Result<ChainQuotes> {
-        let (epoch, ladder) = self.begin_fetch();
+    pub async fn chain_of(
+        &self,
+        product: &str,
+        expiry: &ChainExpiry,
+        scope: ChainScope,
+    ) -> Result<ChainQuotes> {
+        let Began { epoch, ladder, .. } = self.begin_fetch();
         if let Some(quotes) = self
-            .cached_chain(expiry, scope, Some(self.refresh_interval()))
+            .cached_chain(product, expiry, scope, Some(self.refresh_interval()))
             .filter(|(_, window)| self.window_holds_every_strike(*window, expiry))
             .map(|(quotes, _)| quotes)
         {
@@ -674,12 +872,10 @@ impl MarketService {
             ChainScope::All => None,
             ChainScope::Near => self
                 .current()
-                .and_then(|snapshot| chain_window(snapshot.spot.last))
+                .and_then(|snapshot| chain_window(level_of(&snapshot, product)?))
                 .map(|window| self.widened_to_hold(window, expiry)),
         };
-        let (result, degraded) = ladder
-            .resolve_chain(&self.config.underlying, expiry, window)
-            .await;
+        let (result, degraded) = ladder.resolve_chain(product, expiry, window).await;
         match result {
             Ok((source, quotes)) => {
                 let fetched = ChainQuotes {
@@ -696,10 +892,11 @@ impl MarketService {
                     return Ok(fetched);
                 }
                 let mut cache = lock(&self.chain_cache);
-                cache.retain(|f| !same_expiry(&f.value.quotes.expiry, expiry));
+                cache.retain(|f| !f.value.is_for(product, expiry));
                 cache.push_back(Fetched {
                     at: Instant::now(),
                     value: CachedChain {
+                        product: product.to_string(),
                         quotes: fetched.clone(),
                         window,
                     },
@@ -717,7 +914,7 @@ impl MarketService {
                 );
                 // Any scope: a windowed chain marked stale, with the sentence
                 // that says why, beats no chain at all.
-                match self.cached_chain(expiry, ChainScope::Near, None) {
+                match self.cached_chain(product, expiry, ChainScope::Near, None) {
                     Some((mut quotes, _)) => {
                         quotes.stale = true;
                         append_new(&mut quotes.degraded, degraded);
@@ -776,28 +973,29 @@ impl MarketService {
         })
     }
 
-    /// The cached listing, if there is one younger than `max_age` (any age
+    /// `product`'s cached listing, if there is one younger than `max_age` (any age
     /// when `None`).
-    fn cached_listing(&self, max_age: Option<Duration>) -> Option<ChainListing> {
+    fn cached_listing(&self, product: &str, max_age: Option<Duration>) -> Option<ChainListing> {
         lock(&self.expirations_cache)
-            .as_ref()
+            .get(product)
             .filter(|f| max_age.is_none_or(|ttl| f.at.elapsed() < ttl))
             .map(|f| f.value.clone())
     }
 
-    /// The cached chain for `expiry`'s `(expiry, root)` that can answer a
+    /// `product`'s cached chain for `expiry`'s `(expiry, root)` that can answer a
     /// `scope` request — any for `Near`, only a whole one for `All` — with the
     /// same age rule as [`MarketService::cached_listing`], and the window it
     /// was fetched with.
     fn cached_chain(
         &self,
+        product: &str,
         expiry: &ChainExpiry,
         scope: ChainScope,
         max_age: Option<Duration>,
     ) -> Option<(ChainQuotes, Option<(Decimal, Decimal)>)> {
         lock(&self.chain_cache)
             .iter()
-            .find(|f| same_expiry(&f.value.quotes.expiry, expiry))
+            .find(|f| f.value.is_for(product, expiry))
             .filter(|f| scope == ChainScope::Near || f.value.quotes.scope == ChainScope::All)
             .filter(|f| max_age.is_none_or(|ttl| f.at.elapsed() < ttl))
             .map(|f| (f.value.quotes.clone(), f.value.window))
@@ -839,8 +1037,17 @@ impl MarketService {
     /// whatever is current instead (or, with nothing current, its own
     /// answer).
     pub async fn refresh_once(&self) -> Result<Arc<MarketSnapshot>> {
-        let (epoch, ladder) = self.begin_fetch();
-        let request = self.request();
+        let Began {
+            epoch,
+            ladder,
+            underlying,
+        } = self.begin_fetch();
+        // Read after `begin_fetch`: a switch in between makes the epoch, and
+        // so the whole fetch, stale.
+        let request = SnapshotRequest {
+            underlying,
+            ..self.request()
+        };
         // Read before the fetch: the contracts we are about to quote belong to
         // the book that is loaded *now*, and a clear during the fetch has to
         // stop the answer being written back to disk.
@@ -854,7 +1061,9 @@ impl MarketService {
         let _switching = lock(&self.publish);
         if self.epoch() != epoch {
             // Straddled a switch: about a moment no longer on screen.
-            tracing::debug!("discarding a market fetch that straddled a time-travel switch");
+            tracing::debug!(
+                "discarding a market fetch that straddled a time-travel or symbol switch"
+            );
             return match (self.current(), result) {
                 (Some(current), _) => Ok(current),
                 (None, Ok(snapshot)) => Ok(Arc::new(snapshot)),
@@ -1031,22 +1240,25 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The contracts a universe quotes: each one's pricing proxy, sorted and
-/// deduplicated (an XSP leg and the SPXW leg it proxies to are one request).
-fn proxied(contracts: Vec<OptionContract>) -> Vec<OptionContract> {
-    let mut contracts: Vec<OptionContract> = contracts
-        .into_iter()
-        .map(|c| {
-            if c.is_proxied() {
-                c.proxy_contract()
-            } else {
-                c
-            }
-        })
-        .collect();
-    contracts.sort();
-    contracts.dedup();
-    contracts
+/// `product`'s own level in `snapshot`: the spot for the group itself, the
+/// product's quoted level (else a tenth of the index) for XSP — `None` when
+/// the snapshot is about something else.
+fn level_of(snapshot: &MarketSnapshot, product: &str) -> Option<Decimal> {
+    if snapshot.spot.symbol == product {
+        return Some(snapshot.spot.last);
+    }
+    let (base, ratio) = index_proxy(product)?;
+    if snapshot.spot.symbol != base {
+        return None;
+    }
+    let quoted = snapshot.product_spots.iter().find(|s| s.symbol == product);
+    Some(quoted.map_or_else(|| snapshot.spot.last / Decimal::from(ratio), |s| s.last))
+}
+
+impl CachedChain {
+    fn is_for(&self, product: &str, expiry: &ChainExpiry) -> bool {
+        self.product == product && same_expiry(&self.quotes.expiry, expiry)
+    }
 }
 
 /// Whether two listed expirations are the same chain — `(expiry, root)`, the
@@ -1118,6 +1330,7 @@ mod tests {
     use super::*;
     use crate::chain::ProviderRegistry;
     use crate::clock::FixedClock;
+    use crate::provider;
     use crate::testing::{contract, CountingSource, FailingSource};
     use crate::{FixtureConfig, FixtureSource};
     use chrono::{DateTime, TimeZone, Utc};
@@ -1794,7 +2007,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_xsp_leg_is_quoted_as_its_spxw_proxy_and_never_by_its_own_symbol() {
+    async fn an_xsp_leg_is_quoted_by_its_own_symbol_and_as_its_spxw_proxy() {
         let clock = clock_at(16);
         let source = counting(&clock);
         let (service, _dir) = service_with(&clock, &source);
@@ -1806,29 +2019,25 @@ mod tests {
         // The book holds the XSP leg; the model holds it and its own proxy.
         service.set_universe(vec![xsp.clone()]);
         service.set_extra_universe(vec![xsp.clone(), proxy.clone()]);
-        assert_eq!(*service.universe(), vec![proxy.clone()]);
-        assert_eq!(*service.extra_universe(), vec![proxy.clone()]);
-        assert_eq!(
-            service
-                .request()
-                .contracts
-                .iter()
-                .filter(|c| **c == proxy)
-                .count(),
-            1,
-            "one SPXW request for the XSP leg"
-        );
+        let both = vec![proxy.clone(), xsp.clone()];
+        assert_eq!(*service.universe(), both);
+        assert_eq!(*service.extra_universe(), both);
+        assert_eq!(service.request().contracts, both, "each once");
 
+        // This fixture has no XSP: the proxy is quoted, and the leg's symbol
+        // was still asked for.
         let snapshot = service.refresh_once().await.unwrap();
         assert!(snapshot.quotes.iter().any(|q| q.contract == proxy));
+        assert!(!snapshot.quotes.iter().any(|q| q.contract == xsp));
         let asked = source.quoted_contracts();
-        assert!(!asked.is_empty());
-        assert!(
-            asked
-                .iter()
-                .all(|c| c.underlying == "SPX" && !c.to_tos_code().starts_with("XSP")),
-            "an XSP symbol reached a provider: {asked:?}"
-        );
+        assert!(asked.contains(&xsp), "{asked:?}");
+        assert!(asked.contains(&proxy), "{asked:?}");
+        // One 25-point SPXW pair besides the leg and its proxy: everything
+        // else on the wire is an XSP calibration candidate.
+        assert_eq!(asked.iter().filter(|c| c.underlying == "SPX").count(), 3);
+        assert!(asked
+            .iter()
+            .all(|c| c.underlying == "SPX" || c.underlying == "XSP"));
     }
 
     #[tokio::test]
@@ -2323,7 +2532,7 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.as_of, at);
         assert_eq!(snapshot.spot_source, provider::FIXTURE);
-        // Proxied like `set_universe`, plus the model's extras.
+        // With proxies like `set_universe`, plus the model's extras.
         for wanted in [
             xsp.proxy_contract(),
             contract(8200, Right::Call),
@@ -2334,7 +2543,11 @@ mod tests {
                 "{wanted:?}"
             );
         }
+        // This history holds SPX alone, so the XSP leg falls back and says so.
         assert!(!snapshot.quotes.iter().any(|q| q.contract.root == "XSP"));
+        assert!(snapshot
+            .degraded
+            .contains(&"XSP priced from SPX (no XSP quotes from fixture)".to_string()));
         // Forwards calibrated like a refresh.
         assert!(!snapshot.forwards.is_empty());
 
@@ -2479,7 +2692,7 @@ mod tests {
         );
         assert!(Arc::ptr_eq(&rx.borrow_and_update().clone().unwrap(), &live));
         assert!(
-            lock(&service.expirations_cache).is_none(),
+            lock(&service.expirations_cache).is_empty(),
             "the past listing is gone"
         );
         assert_eq!(
@@ -2575,7 +2788,7 @@ mod tests {
         let answered = listing.await.unwrap().unwrap();
         assert_eq!(answered.source, crate::testing::COUNTING);
         assert!(
-            lock(&service.expirations_cache).is_none(),
+            lock(&service.expirations_cache).is_empty(),
             "a live listing must not be cached into history mode"
         );
     }
@@ -2655,6 +2868,28 @@ mod tests {
             .expect("the jump was not noticed")
             .unwrap();
         assert_eq!(woke, Wake::ClockJump);
+    }
+
+    #[test]
+    fn the_oldest_retained_symbol_goes_first() {
+        let service = MarketService::new(
+            Arc::new(ProviderRegistry::new().chain(&[], &[])),
+            RefreshConfig::default(),
+        );
+        let symbol = |i: usize| format!("S{}", char::from(b'A' + u8::try_from(i).unwrap()));
+        for i in 0..MAX_RETAINED + 2 {
+            let mut snapshot = crate::testing::sample_snapshot(clock_at(16).now());
+            snapshot.spot.symbol = symbol(i);
+            service.switch_underlying(UnderlyingSwitch {
+                underlying: symbol(i),
+                book: Vec::new(),
+                snapshot,
+                history: None,
+            });
+        }
+        assert_eq!(lock(&service.retained).len(), MAX_RETAINED);
+        assert!(service.retained(&symbol(0)).is_none());
+        assert!(service.retained(&symbol(1)).is_some());
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //!   would make the pill flicker for no reason.
 //! * `trades_changed` — a `reload`, a source change, or a background
 //!   refetch whose digest changed; payload `{"reason": "fetch" | "reload"}`.
+//!   `"underlying"` when the active symbol changed, always ahead of the
+//!   `snapshot` of the new one.
 //!
 //! The stream merges two independent producers (a `watch` of snapshots and a
 //! `broadcast` of book events) so neither can block the other, and a slow
@@ -46,7 +48,11 @@ pub fn named_stream(state: Arc<AppState>) -> impl Stream<Item = Named> + Send + 
     let book = BroadcastStream::new(state.subscribe())
         .filter_map(|result| std::future::ready(result.ok()))
         .map(Source::Book);
-    let merged = futures::stream::select(snapshots, book);
+    // A book event that is waiting goes first, so a switch of underlying is
+    // announced before the snapshot it brings.
+    let merged = futures::stream::select_with_strategy(book, snapshots, |(): &mut ()| {
+        futures::stream::PollNext::Left
+    });
 
     // One input can produce two events (a snapshot that also flips the pill),
     // so carry a small queue alongside the last provider state.

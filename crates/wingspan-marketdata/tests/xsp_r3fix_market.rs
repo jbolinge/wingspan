@@ -55,6 +55,7 @@ fn snapshot(as_of: DateTime<Utc>, spot: Decimal, mark: Decimal) -> MarketSnapsho
             open_interest: None,
         }],
         forwards: std::collections::BTreeMap::new(),
+        product_spots: Vec::new(),
     }
 }
 

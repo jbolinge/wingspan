@@ -1,0 +1,131 @@
+{
+  "as_of": "2026-08-31T16:00:00Z",
+  "portfolio_all": {
+    "count": 1,
+    "greeks": {
+      "delta": 49.676473,
+      "gamma": -1.556263,
+      "theta": 6.708239,
+      "vega": -23.528345
+    },
+    "greeks_source": {
+      "delta": "computed",
+      "gamma": "computed",
+      "theta": "computed",
+      "vega": "computed"
+    },
+    "pnl_open": 200.0,
+    "pnl_total": 187.4,
+    "weighted_vega": -18.966524,
+    "weighted_vega_reference": "30d"
+  },
+  "trades": [
+    {
+      "closed_on": null,
+      "cost": 1285.0,
+      "dit": 6,
+      "dte": 46,
+      "expired_legs": [],
+      "fees": 12.6,
+      "greeks": {
+        "delta": 49.676473,
+        "gamma": -1.556263,
+        "theta": 6.708239,
+        "vega": -23.528345
+      },
+      "greeks_source": {
+        "delta": "computed",
+        "gamma": "computed",
+        "theta": "computed",
+        "vega": "computed"
+      },
+      "id": "acme-put-spread-2026-08-25",
+      "legs": [
+        {
+          "ask": 3.57,
+          "avg_cost": 4.37,
+          "bid": 3.55,
+          "contract": {
+            "expiry": "2026-10-16",
+            "multiplier": 100,
+            "osi": "ACME  261016P00165000",
+            "right": "put",
+            "root": "ACME",
+            "settlement": "pm",
+            "strike": 165.0,
+            "tos_code": "ACME261016P165",
+            "underlying": "ACME"
+          },
+          "dte": 46,
+          "greeks": {
+            "delta": -0.190045,
+            "gamma": 0.008648,
+            "theta": -0.088182,
+            "vega": 0.180984
+          },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
+          },
+          "iv": 0.470653,
+          "mark": 3.56,
+          "qty": 5,
+          "quote_as_of": "2026-08-31T16:00:00Z",
+          "quote_source": "fixture"
+        },
+        {
+          "ask": 5.75,
+          "avg_cost": 6.94,
+          "bid": 5.71,
+          "contract": {
+            "expiry": "2026-10-16",
+            "multiplier": 100,
+            "osi": "ACME  261016P00175000",
+            "right": "put",
+            "root": "ACME",
+            "settlement": "pm",
+            "strike": 175.0,
+            "tos_code": "ACME261016P175",
+            "underlying": "ACME"
+          },
+          "dte": 46,
+          "greeks": {
+            "delta": -0.289398,
+            "gamma": 0.01176,
+            "theta": -0.101598,
+            "vega": 0.228041
+          },
+          "greeks_source": {
+            "delta": "computed",
+            "gamma": "computed",
+            "theta": "computed",
+            "vega": "computed"
+          },
+          "iv": 0.436072,
+          "mark": 5.73,
+          "qty": -5,
+          "quote_as_of": "2026-08-31T16:00:00Z",
+          "quote_source": "fixture"
+        }
+      ],
+      "name": "ACME Put Spread",
+      "opened_on": "2026-08-25",
+      "pnl_open": 200.0,
+      "pnl_pct": 14.5837,
+      "pnl_total": 187.4,
+      "quarantined": [],
+      "realized": 0.0,
+      "staleness_partial": false,
+      "staleness_secs": 0,
+      "status": "open",
+      "structure": "-5x ACME VERT 175/165 OCT26",
+      "value": -1085.0,
+      "warnings": [],
+      "weighted_vega": -18.966524
+    }
+  ],
+  "underlying": "ACME",
+  "warning_count": 0
+}

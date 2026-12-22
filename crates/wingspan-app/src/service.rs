@@ -9,8 +9,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
 use wingspan_core::contract::{
-    index_proxy, settlement_for_root, underlying_of_root, weekly_root, OptionContract, Right,
-    Settlement,
+    group_of, index_proxy, is_index, products_of, settlement_for_root, underlying_of_root,
+    weekly_root, OptionContract, Right, Settlement,
 };
 use wingspan_core::tos_format;
 use wingspan_core::warning::WarningView;
@@ -52,6 +52,9 @@ pub fn health() -> dto::HealthResponse {
 }
 
 pub fn market_snapshot(state: &AppState) -> ApiResult<dto::SnapshotDto> {
+    // Behind the switch gate: a client told of a switch must not read the
+    // snapshot being left.
+    let _settled = state.settled_book();
     let snapshot = state
         .snapshot()
         .ok_or_else(|| ApiError::no_market("no market snapshot yet"))?;
@@ -61,6 +64,48 @@ pub fn market_snapshot(state: &AppState) -> ApiResult<dto::SnapshotDto> {
         state.market.in_history(),
     )
     .with_greeks_mode(state.greeks_mode()))
+}
+
+// --------------------------------------------------- the active underlying
+
+/// `underlyings`: the active group, its products, and every group the book
+/// holds. Reads the book only, so it answers with no market at all.
+#[must_use]
+pub fn underlyings(state: &AppState) -> dto::UnderlyingsResponse {
+    let book = state.settled_book();
+    let active = book.underlying.clone();
+    dto::UnderlyingsResponse {
+        products: products_of(&active),
+        note: (!is_index(&active)).then(|| {
+            format!(
+                "{active} options are American-style. Wingspan prices them as European, so \
+                 early exercise and dividends are only approximated; an expired leg is settled \
+                 in cash at its intrinsic value, and assignment into stock is not modeled."
+            )
+        }),
+        underlyings: book
+            .underlyings()
+            .into_iter()
+            .map(|group| dto::BookUnderlyingDto {
+                symbol: group.symbol,
+                open_trades: group.open,
+                closed_trades: group.closed,
+            })
+            .collect(),
+        recent: state.recent_underlyings(),
+        active,
+    }
+}
+
+/// `set_underlying`: make another symbol the active one and answer the new
+/// [`underlyings`]. See [`AppState::set_underlying`] for what is refused; a
+/// refusal changes nothing.
+pub async fn set_underlying(
+    state: &AppState,
+    request: dto::SetUnderlyingRequest,
+) -> ApiResult<dto::UnderlyingsResponse> {
+    state.set_underlying(&request.symbol).await?;
+    Ok(underlyings(state))
 }
 
 // ------------------------------------------------------------- time travel
@@ -164,10 +209,9 @@ pub fn reconciliation(state: &AppState) -> dto::ReconciliationResponse {
 
 #[must_use]
 pub fn warnings(state: &AppState) -> dto::WarningsResponse {
-    let book = state.book();
-    let priced = state.priced().ok();
+    let (book, priced) = state.view();
     dto::WarningsResponse {
-        warnings: collect_warnings(&book, priced.as_deref()),
+        warnings: collect_warnings(&book, priced.ok().as_deref()),
     }
 }
 
@@ -188,19 +232,31 @@ pub fn collect_warnings(book: &BookState, priced: Option<&PricedMarket>) -> Vec<
         .map(wingspan_core::Warning::view)
         .collect();
     if let Some(priced) = priced {
-        // A warning on the SPXW proxy of a held XSP leg is listed under the
-        // XSP contract the user holds (`… (via SPXW…)`); the proxy's own
-        // entry stays only when the book holds that SPXW contract too, or
-        // nothing proxies through it (an ATM calibration pair, say).
+        // A warning on the SPXW proxy an XSP leg is priced through is listed
+        // under the XSP contract the user holds (`… (via SPXW…)`); the
+        // proxy's own entry stays only when the book holds that SPXW contract
+        // too, or no XSP leg asked for it (an ATM calibration pair, say). The
+        // proxy of a leg priced off its own quote is a spare: nothing uses
+        // it, so nothing is said about it.
         let proxied: Vec<&OptionContract> =
             book.contracts.iter().filter(|c| c.is_proxied()).collect();
         for warning in &priced.market.warnings {
-            let via = dto::leg_pricing_warnings(warning, proxied.iter().copied());
+            let via = dto::leg_pricing_warnings(priced, warning, proxied.iter().copied());
             let direct = dto::pricing_warning(warning);
             let held_directly = direct
                 .contract
                 .as_deref()
                 .is_some_and(|code| book.contracts.iter().any(|c| c.to_tos_code() == code));
+            let spare = !held_directly
+                && via.is_empty()
+                && direct.contract.as_deref().is_some_and(|code| {
+                    proxied
+                        .iter()
+                        .any(|c| c.proxy_contract().to_tos_code() == code)
+                });
+            if spare {
+                continue;
+            }
             let views = if via.is_empty() || held_directly {
                 std::iter::once(direct).chain(via).collect()
             } else {
@@ -226,13 +282,12 @@ pub fn collect_warnings(book: &BookState, priced: Option<&PricedMarket>) -> Vec<
 // ------------------------------------------------------------------ trades
 
 pub fn trades(state: &AppState) -> ApiResult<dto::TradesResponse> {
-    let book = state.book();
-    let priced = state.priced()?;
-    let today = state.valuation_date();
+    let (book, priced) = state.view();
+    let priced = priced?;
+    let today = book.book.valuation_date;
 
     let open: Vec<_> = book
-        .book
-        .open_trades()
+        .active_open()
         .filter_map(|a| book.positions.get(&a.trade.id).map(|p| (a, p)))
         .collect();
     let positions: Vec<_> = open.iter().map(|(_, p)| (*p).clone()).collect();
@@ -256,6 +311,7 @@ pub fn trades(state: &AppState) -> ApiResult<dto::TradesResponse> {
 
     Ok(dto::TradesResponse {
         as_of: priced.snapshot.as_of,
+        underlying: book.underlying.clone(),
         trades: dtos,
         portfolio_all: dto::portfolio_stats(&book, &ids, &positions, &priced, &state.params, today),
         warning_count: collect_warnings(&book, Some(&priced)).len(),
@@ -269,18 +325,17 @@ fn still_holds_something(book: &BookState, id: &str) -> bool {
 }
 
 pub fn trades_closed(state: &AppState) -> ApiResult<dto::ClosedTradesResponse> {
-    let book = state.book();
-    let today = state.valuation_date();
+    let (book, priced) = state.view();
+    let today = book.book.valuation_date;
     // A closed trade's P&L is banked, so the history is answerable on a first
     // run with no network and no cached snapshot. 503 stays for the routes a
     // valuation is genuinely required by — and for the rare closed trade that
     // still holds a leg, whose value a quote would still move.
-    let priced = match state.priced() {
+    let priced = match priced {
         Ok(priced) => Some(priced),
         Err(err) => {
             if book
-                .book
-                .closed_trades()
+                .active_closed()
                 .any(|a| still_holds_something(&book, &a.trade.id))
             {
                 return Err(err);
@@ -291,15 +346,13 @@ pub fn trades_closed(state: &AppState) -> ApiResult<dto::ClosedTradesResponse> {
     // The rows share the closed set's reference, as the open table's do.
     let reference_dte = priced.as_deref().map(|priced| {
         let positions: Vec<_> = book
-            .book
-            .closed_trades()
+            .active_closed()
             .filter_map(|a| book.positions.get(&a.trade.id).cloned())
             .collect();
         dto::vega_reference_dte(&positions, priced, &state.params)
     });
     let trades: Vec<dto::TradeDto> = book
-        .book
-        .closed_trades()
+        .active_closed()
         .filter_map(|assembled| {
             let (Some(priced), Some(reference_dte)) = (priced.as_deref(), reference_dte) else {
                 return Some(dto::banked_trade_dto(assembled));
@@ -322,6 +375,7 @@ pub fn trades_closed(state: &AppState) -> ApiResult<dto::ClosedTradesResponse> {
         })
         .collect();
     Ok(dto::ClosedTradesResponse {
+        underlying: book.underlying.clone(),
         totals: dto::closed_totals(&trades),
         trades,
     })
@@ -355,14 +409,10 @@ pub fn portfolio_for(
     state: &AppState,
     request: &dto::PortfolioRequest,
 ) -> ApiResult<dto::PortfolioStats> {
-    let book = state.book();
-    let priced = state.priced()?;
-    let (model, _) = model_position(
-        &priced,
-        state.valuation_date(),
-        &state.underlying,
-        &request.model_legs,
-    )?;
+    let (book, priced) = state.view();
+    let priced = priced?;
+    let today = book.book.valuation_date;
+    let (model, _) = model_position(&priced, today, &book.underlying, &request.model_legs)?;
     let has_model = model.is_some();
     let positions = positions_with_model(&book, &request.ids, model, EmptySelection::Nothing)?;
     let count = positions.len() - usize::from(has_model);
@@ -372,7 +422,7 @@ pub fn portfolio_for(
         &positions,
         &priced,
         &state.params,
-        state.valuation_date(),
+        today,
     );
     stats.count = count;
     Ok(stats)
@@ -384,17 +434,14 @@ pub fn risk_graph(
     state: &AppState,
     request: dto::RiskGraphRequest,
 ) -> ApiResult<dto::RiskGraphResponse> {
-    let book = state.book();
-    let priced = state.priced()?;
-    let (model, model_warnings) = model_position(
-        &priced,
-        state.valuation_date(),
-        &state.underlying,
-        &request.model_legs,
-    )?;
+    let (book, priced) = state.view();
+    let priced = priced?;
+    let today = book.book.valuation_date;
+    let (model, model_warnings) =
+        model_position(&priced, today, &book.underlying, &request.model_legs)?;
     let positions = book.with_settlements(
         positions_with_model(&book, &request.trade_ids, model, EmptySelection::WholeBook)?,
-        &priced.marks(state.valuation_date()),
+        &priced.marks(today),
     );
     let points = match request.points {
         Some(asked) => check_points(asked)?,
@@ -404,7 +451,7 @@ pub fn risk_graph(
         None => state.config.risk_graph.points.min(MAX_POINTS),
     };
     if let Some(dates) = &request.dates {
-        check_dates(dates, state.valuation_date())?;
+        check_dates(dates, today)?;
     }
     let spec = RiskGraphSpec {
         price_range: request.price_range,
@@ -443,25 +490,27 @@ pub fn what_if(state: &AppState, request: dto::WhatIfRequest) -> ApiResult<dto::
         model_legs,
         vol_shift_by_expiry,
     } = request;
-    let book = state.book();
-    let priced = state.priced()?;
-    let (model, _) = model_position(
-        &priced,
-        state.valuation_date(),
-        &state.underlying,
-        &model_legs,
-    )?;
+    let (book, priced) = state.view();
+    let priced = priced?;
+    let today = book.book.valuation_date;
+    let (model, _) = model_position(&priced, today, &book.underlying, &model_legs)?;
     let positions = book.with_settlements(
         positions_with_model(&book, &trade_ids, model, EmptySelection::WholeBook)?,
-        &priced.marks(state.valuation_date()),
+        &priced.marks(today),
     );
     if !price.is_finite() || price <= 0.0 {
         return Err(ApiError::bad_request(format!(
-            "price {price} is not a positive index level"
+            "price {price} is not a positive {} {}",
+            book.underlying,
+            if is_index(&book.underlying) {
+                "level"
+            } else {
+                "price"
+            }
         )));
     }
     let valuation = priced.valuation();
-    let at = instant_for(&valuation, &positions, date, state.valuation_date())?;
+    let at = instant_for(&valuation, &positions, date, today)?;
     let outcome = risk_graph::what_if_with_shifts(
         &positions,
         &valuation,
@@ -668,22 +717,22 @@ fn contract_of(
             "`{root}` is not an option root (one to {MAX_ROOT_LEN} capital letters or digits)"
         )));
     }
-    // A known root belongs to one underlying: `SPXW` on an XSP contract (or
-    // `XSP` on an SPX one) would price one product and order another. A
-    // proxied product takes only its own roots — there is no unknown XSP root
-    // to give the benefit of the doubt to.
+    // A root belongs to one underlying: `SPXW` on an XSP contract (or `XSP`
+    // on an SPX one) would price one product and order another. Every root
+    // Wingspan can price is known, so one that is not (`AAPL1`, `VIX`) is a
+    // contract it cannot.
     match underlying_of_root(root) {
-        Some(owner) if owner != named => {
+        Some(owner) if owner == named => {}
+        Some(owner) => {
             return Err(ApiError::bad_request(format!(
                 "{root} is an {owner} root, not an {named} one"
             )));
         }
-        None if named != underlying => {
+        None => {
             return Err(ApiError::bad_request(format!(
                 "{root} is not an {named} root"
             )));
         }
-        _ => {}
     }
     let settlement = match contract.settlement {
         dto::SettlementDto::Am => Settlement::Am,
@@ -749,46 +798,32 @@ fn contract_of(
 }
 
 /// The underlying a modeled (or charted) contract names, checked against the
-/// configured one: absent ⇒ `configured`; otherwise it must be `configured`
-/// itself or a product priced as a fraction of it ([`index_proxy`] — XSP for
-/// SPX). Anything else is the `bad-request`
-/// `a {what} must be on SPX or XSP, not FOO` (`what`: `modeled contract`,
-/// `chain`).
+/// active one: absent ⇒ `active`; otherwise it must be a product of `active`
+/// ([`products_of`]: SPX or XSP while SPX is active). Anything else is the
+/// [`wrong_underlying`] refusal (`what`: `modeled contract`, `chain`).
 pub fn modeled_underlying<'a>(
     named: Option<&'a str>,
-    configured: &'a str,
+    active: &'a str,
     what: &str,
 ) -> ApiResult<&'a str> {
-    let named = named.unwrap_or(configured);
-    if named == configured || index_proxy(named).is_some_and(|(base, _)| base == configured) {
+    let named = named.unwrap_or(active);
+    if products_of(active).iter().any(|product| product == named) {
         return Ok(named);
     }
-    Err(ApiError::bad_request(format!(
+    Err(wrong_underlying(what, active, named))
+}
+
+/// `a chain must be on SPX or XSP, not FOO` — a `bad-request`.
+#[must_use]
+pub fn wrong_underlying(what: &str, active: &str, named: &str) -> ApiError {
+    ApiError::bad_request(format!(
         "a {what} must be on {}, not {named}",
-        accepted_underlyings(configured)
-    )))
+        products_of(active).join(" or ")
+    ))
 }
 
-/// `SPX or XSP`: the configured underlying and every product proxied to it.
-fn accepted_underlyings(configured: &str) -> String {
-    let mut names = vec![configured.to_string()];
-    names.extend(
-        PROXIED_PRODUCTS
-            .iter()
-            .filter(|product| index_proxy(product).is_some_and(|(base, _)| base == configured))
-            .map(|product| (*product).to_string()),
-    );
-    match names.split_last() {
-        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
-        _ => configured.to_string(),
-    }
-}
-
-/// The products [`index_proxy`] knows, for the error sentence above. Core's
-/// table is private; a product missing here is still accepted, just not named.
-const PROXIED_PRODUCTS: &[&str] = &["XSP"];
-
-/// The multiplier a modeled contract takes when it names none: SPX's.
+/// The multiplier a modeled contract takes when it names none: every listed
+/// option's.
 const DEFAULT_MULTIPLIER: u32 = 100;
 
 /// The Model tab's legs as one synthetic [`Position`] with the id
@@ -882,7 +917,6 @@ fn netted_model_legs(
 /// as an info-level `vol_fallback`.
 fn is_quoted(priced: &PricedMarket, contract: &OptionContract) -> bool {
     priced
-        .quotes
         .quote_for(contract)
         .is_some_and(|quote| quote.mark.is_some())
 }
@@ -905,10 +939,11 @@ pub fn model_orders(
     state: &AppState,
     request: &dto::ModelOrdersRequest,
 ) -> ApiResult<dto::ModelOrdersResponse> {
+    let (book, priced) = state.view();
     let netted = netted_model_legs(
         &request.model_legs,
-        &state.underlying,
-        state.valuation_date(),
+        &book.underlying,
+        book.book.valuation_date,
         Expired::Refuse,
     )?;
     if netted.is_empty() {
@@ -917,7 +952,7 @@ pub fn model_orders(
             text: String::new(),
         });
     }
-    let priced = state.priced()?;
+    let priced = priced?;
     let valuation = priced.valuation();
     // Valued once per contract: the orders only ever regroup these.
     let values: BTreeMap<&OptionContract, Option<Decimal>> = netted
@@ -982,12 +1017,13 @@ pub async fn set_model_contracts(
         )));
     }
     let today = state.valuation_date();
+    let active = state.underlying();
     let contracts = request
         .contracts
         .iter()
-        .map(|c| model_contract(c, &state.underlying, today))
+        .map(|c| model_contract(c, &active, today))
         .collect::<ApiResult<Vec<_>>>()?;
-    let outcome = state.set_model_contracts(contracts).await;
+    let outcome = state.set_model_contracts(contracts).await?;
     Ok(dto::SetModelContractsResponse {
         contracts: outcome.contracts,
         quoted: outcome.quoted,
@@ -999,18 +1035,24 @@ pub async fn set_model_contracts(
 
 // ------------------------------------------------------------------- chain
 
-/// The listed expirations of the underlying — `chain_expirations`.
+/// The listed expirations of the active underlying, or of a product of it
+/// (XSP) — `chain_expirations`. See [`AppState::chain_expirations`].
 ///
 /// `dte` is measured from the market date (the injected clock's date in New
 /// York), the same day the listing drops expired entries against, so it is
 /// never negative.
-pub async fn chain_expirations(state: &AppState) -> ApiResult<dto::ChainExpirationsResponse> {
-    let listing = state.chain_expirations().await?;
+pub async fn chain_expirations(
+    state: &AppState,
+    request: dto::ChainExpirationsRequest,
+) -> ApiResult<dto::ChainExpirationsResponse> {
+    let active = state.settled_book().underlying.clone();
+    let product = modeled_underlying(request.underlying.as_deref(), &active, "chain")?;
+    let listing = state.chain_expirations(product).await?;
     let today = state.market.market_date();
     Ok(dto::ChainExpirationsResponse {
         as_of: listing.as_of,
         source: listing.source,
-        underlying: state.underlying.clone(),
+        underlying: product.to_string(),
         stale: listing.stale,
         degraded: listing.degraded,
         expirations: listing
@@ -1024,39 +1066,40 @@ pub async fn chain_expirations(state: &AppState) -> ApiResult<dto::ChainExpirati
 /// Every strike of one listed `(expiry, root)` — `option_chain`. See
 /// [`AppState::option_chain`] for the order the errors are checked in.
 ///
-/// `underlying` (absent ⇒ the configured one) is checked like a modeled
-/// contract's before anything is fetched. A proxied product (XSP) is the
-/// configured underlying's chain of the same `(expiry, root)` seen through
-/// [`crate::state::OptionChain::as_product`]: its own root is accepted as an
-/// alias of the PM root, and an AM root is refused (XSP has no AM options).
+/// `underlying` (absent ⇒ the active one) is checked like a modeled
+/// contract's before anything is fetched. An XSP chain is on root `XSP`; the
+/// index's PM root (`SPXW`) is accepted as an alias of it, and its AM root is
+/// refused (XSP has no AM options).
 pub async fn option_chain(
     state: &AppState,
     request: dto::OptionChainRequest,
 ) -> ApiResult<dto::OptionChainResponse> {
-    let product = modeled_underlying(request.underlying.as_deref(), &state.underlying, "chain")?;
+    let active = state.settled_book().underlying.clone();
+    let product = modeled_underlying(request.underlying.as_deref(), &active, "chain")?;
+    let own_root = weekly_root(product);
     let mut root = request.root.as_str();
-    let pm_root = weekly_root(&state.underlying);
-    if product != state.underlying {
-        if root == weekly_root(product) {
-            root = &pm_root;
-        }
-        if settlement_for_root(&state.underlying, root) == Some(Settlement::Am) {
+    if let Some((base, _)) = index_proxy(product) {
+        let pm_root = weekly_root(base);
+        if settlement_for_root(base, root) == Some(Settlement::Am) {
             return Err(ApiError::bad_request(format!(
-                "{product} options settle pm, and {root} {} is an AM-settled {} expiration; \
+                "{product} options settle pm, and {root} {} is an AM-settled {base} expiration; \
                  ask for {pm_root}",
-                request.expiry, state.underlying
+                request.expiry
             )));
+        }
+        if root == pm_root {
+            root = &own_root;
         }
     }
     let mut chain = state
-        .option_chain(request.expiry, root, request.scope)
-        .await?
-        .as_product(product);
-    if product != state.underlying {
-        // XSP lists whole-dollar strikes only; a fractional one survives
-        // when the book holds that very contract or the model registered it.
-        // Never matched through the proxy: the market's extra universe holds
-        // proxies, and a modeled SPXW P7725 must not pin an XSP P772.5.
+        .option_chain(product, request.expiry, root, request.scope)
+        .await?;
+    if chain.priced_from.is_some() {
+        // XSP lists whole-dollar strikes for most expirations, so a
+        // fractional strike off SPX's grid survives only when the book holds
+        // that very contract or the model registered it. Never matched
+        // through the proxy: the market's extra universe holds proxies too,
+        // and a modeled SPXW P7725 must not pin an XSP P772.5.
         let book = state.book();
         let modeled = state.model_contracts();
         chain = chain.whole_strikes_only(|c| book.contracts.contains(c) || modeled.contains(c));
@@ -1076,6 +1119,7 @@ pub async fn option_chain(
         rows: dto::chain_rows(&chain.quotes.quotes, &chain.analytics),
         warnings: chain.warning_views(),
         greeks_source: dto::chain_greeks_source(&chain.analytics),
+        priced_from: chain.priced_from,
     })
 }
 
@@ -1149,6 +1193,7 @@ fn fees_from(
     base: crate::accounts::Fees,
     standard: Option<f64>,
     xsp: Option<f64>,
+    other: Option<f64>,
 ) -> ApiResult<crate::accounts::Fees> {
     Ok(crate::accounts::Fees {
         fee_per_contract: standard
@@ -1159,6 +1204,10 @@ fn fees_from(
             .map(|f| crate::accounts::fee_from_f64(f, "fee_per_contract_xsp"))
             .transpose()?
             .unwrap_or(base.fee_per_contract_xsp),
+        fee_per_contract_other: other
+            .map(|f| crate::accounts::fee_from_f64(f, "fee_per_contract_other"))
+            .transpose()?
+            .unwrap_or(base.fee_per_contract_other),
     })
 }
 
@@ -1171,6 +1220,7 @@ pub async fn create_account(
         crate::accounts::Fees::default(),
         request.fee_per_contract,
         request.fee_per_contract_xsp,
+        request.fee_per_contract_other,
     )?;
     // A persisted fact about the present, never the travelled-to instant.
     let created =
@@ -1215,13 +1265,13 @@ pub fn update_account(
         model.fees(),
         request.fee_per_contract,
         request.fee_per_contract_xsp,
+        request.fee_per_contract_other,
     )?;
     crate::accounts::update(
         &state.state_dir(),
         &request.id,
         request.name.as_deref(),
-        Some(fees.fee_per_contract),
-        Some(fees.fee_per_contract_xsp),
+        Some(fees),
     )?;
     crate::accounts::entries(state)
         .iter()
@@ -1316,6 +1366,7 @@ pub async fn commit_model(
         )
     })?;
     let today = state.today();
+    let active = state.underlying();
 
     // 2. The legs: validated and netted exactly as the graph's are — except
     // that a contract that expired before today is accepted here, to be
@@ -1329,10 +1380,10 @@ pub async fn commit_model(
             qty: leg.qty,
         })
         .collect();
-    let netted = netted_model_legs(&model_legs, &state.underlying, today, Expired::Allow)?;
+    let netted = netted_model_legs(&model_legs, &active, today, Expired::Allow)?;
     let mut given: BTreeMap<OptionContract, Option<f64>> = BTreeMap::new();
     for leg in &request.legs {
-        let contract = contract_of(&leg.contract, &state.underlying, today, Expired::Allow)?;
+        let contract = contract_of(&leg.contract, &active, today, Expired::Allow)?;
         if !netted.contains_key(&contract) {
             continue;
         }
@@ -1432,8 +1483,8 @@ pub async fn commit_model(
 /// A contract that expired before `today`: its **settlement**, exactly the
 /// value the book itself holds the leg at ([`PricedMarket::settlement`]: a
 /// post-settlement quote, else intrinsic against the close recorded for its
-/// expiry, else against the current SPX level), to at most 4 decimals (the
-/// most a given price may carry). When no SPX level at all is known there is
+/// expiry, else against the current level), to at most 4 decimals (the
+/// most a given price may carry). When no level at all is known there is
 /// nothing to record and the leg is `commit-unpriced`.
 fn default_prices(
     state: &AppState,
@@ -1476,6 +1527,9 @@ fn default_prices(
             None => unpriced.push(contract.to_tos_code()),
         }
     }
+    let active = contracts
+        .first()
+        .map_or("", |contract| group_of(&contract.underlying));
     let mut problems: Vec<String> = Vec::new();
     if !unpriced.is_empty() {
         problems.push(format!(
@@ -1485,9 +1539,10 @@ fn default_prices(
     }
     if !unsettled.is_empty() {
         problems.push(format!(
-            "no settlement value is known for {} (no SPX level has been seen): give each the \
-             price it settled at",
-            unsettled.join(", ")
+            "no settlement value is known for {} (no {active} {} has been seen): give each \
+             the price it settled at",
+            unsettled.join(", "),
+            if is_index(active) { "level" } else { "price" }
         ));
     }
     if problems.is_empty() {

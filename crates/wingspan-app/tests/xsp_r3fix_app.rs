@@ -9,10 +9,10 @@ use wingspan_pricing::PricingWarning;
 
 #[tokio::test]
 async fn an_xsp_chain_rekeys_a_mark_from_last_warning_too() {
-    let state = demo::demo_state().await;
+    let state = demo::spx_only_state().await;
     let expiry = "2026-12-18".parse().unwrap();
     let mut chain = state
-        .option_chain(expiry, "SPXW", ChainScope::All)
+        .option_chain("SPX", expiry, "SPXW", ChainScope::All)
         .await
         .expect("the December chain");
     assert!(chain

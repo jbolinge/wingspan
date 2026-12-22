@@ -153,6 +153,24 @@ pub fn demo_options() -> AppOptions {
     }
 }
 
+/// [`demo_options`] with a market that quotes SPX and nothing else, so every
+/// XSP number is the SPXW ÷ 10 fallback — what a provider without XSP data
+/// gives.
+#[must_use]
+pub fn spx_only_options() -> AppOptions {
+    AppOptions {
+        demo_prices: crate::providers::DemoPrices::SpxOnly,
+        ..demo_options()
+    }
+}
+
+/// [`demo_state`] on [`spx_only_options`].
+pub async fn spx_only_state() -> Arc<AppState> {
+    AppState::build(demo_config(scratch_dir()), spx_only_options())
+        .await
+        .expect("the fixture book builds")
+}
+
 /// A fully wired demo [`AppState`] over the fixtures, with the fixture
 /// provider and a throwaway state directory.
 ///

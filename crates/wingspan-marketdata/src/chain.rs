@@ -15,9 +15,10 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
-use wingspan_core::contract::OptionContract;
+use wingspan_core::contract::{group_of, index_proxy, OptionContract, DEFAULT_UNDERLYING};
 use wingspan_core::market::{Health, MarketSnapshot, OptionQuote, UnderlyingQuote};
-use wingspan_pricing::forward::calibration_contracts;
+use wingspan_pricing::forward::{calibration_candidates, calibration_contracts};
+use wingspan_pricing::iv::mark_from_quote;
 use wingspan_pricing::position::PositionLeg;
 
 use crate::clock::{system_clock, Clock, FixedClock, MarketCalendar};
@@ -29,6 +30,11 @@ use crate::source::{
 
 /// SPX lists strikes on a 25-point grid around the money.
 pub const DEFAULT_STRIKE_INCREMENT: Decimal = Decimal::from_parts(25, 0, 0, false, 0);
+
+/// How far a product's own level may sit from its index ÷ ratio and still be
+/// taken for it. Two prints of one index differ by a delay, not by 5 %: past
+/// that the provider answered about something else.
+const MAX_PRODUCT_GAP: f64 = 0.05;
 
 /// Lower edge of the option-chain strike window, as a fraction of spot.
 pub const CHAIN_WINDOW_LOW: Decimal = Decimal::from_parts(70, 0, 0, false, 2);
@@ -241,11 +247,16 @@ impl ProviderRegistry {
 /// What one snapshot should cover.
 #[derive(Debug, Clone)]
 pub struct SnapshotRequest {
+    /// The group: `SPX` (whose book may hold XSP legs) or a stock.
     pub underlying: String,
-    /// The book's own contracts.
+    /// The book's own contracts. An XSP leg is quoted under its own symbol;
+    /// for the SPXW fallback to be quoted in the same request its proxy has
+    /// to be here too, which [`with_proxies`] does.
     pub contracts: Vec<OptionContract>,
-    /// When set, ATM call/put pairs on this grid are requested alongside the
-    /// book so put-call parity can calibrate every expiry's forward.
+    /// When set, ATM call/put pairs are requested alongside the book so
+    /// put-call parity can calibrate every expiry's forward: on this grid
+    /// for SPX, on [`calibration_candidates`]' strikes for any other group,
+    /// whose grid is not known, and for the XSP legs of an SPX book.
     pub strike_increment: Option<Decimal>,
 }
 
@@ -258,6 +269,29 @@ impl SnapshotRequest {
             strike_increment: Some(DEFAULT_STRIKE_INCREMENT),
         }
     }
+}
+
+/// `contracts` and the [pricing proxy](OptionContract::proxy_contract) of
+/// every proxied one — an XSP leg brings the SPXW contract ten times its
+/// strike, so the fallback for an XSP contract nobody quotes arrives in the
+/// same request. Sorted, each contract once.
+#[must_use]
+pub fn with_proxies(mut contracts: Vec<OptionContract>) -> Vec<OptionContract> {
+    let proxies: Vec<OptionContract> = contracts
+        .iter()
+        .filter(|c| c.is_proxied())
+        .map(OptionContract::proxy_contract)
+        .collect();
+    contracts.extend(proxies);
+    contracts.sort();
+    contracts.dedup();
+    contracts
+}
+
+/// Whether `contract` is on a product priced as a fraction of `group` (XSP in
+/// an SPX request).
+fn is_product_of(group: &str, contract: &OptionContract) -> bool {
+    contract.underlying != group && group_of(&contract.underlying) == group
 }
 
 /// The two ordered ladders.
@@ -389,9 +423,16 @@ impl FallbackChain {
 
     /// Walk the option ladder, having first told every candidate what spot we
     /// resolved (the statement source needs it to reprice).
+    ///
+    /// The winner's sentence counts the contracts it did not quote, except
+    /// those in `optional`: contracts asked for on the chance they are listed
+    /// (calibration candidates) or that have a fallback of their own (XSP).
+    /// `parity_only` is [`OptionQuoteSource::quotes_for`]'s.
     pub async fn resolve_quotes(
         &self,
         contracts: &[OptionContract],
+        optional: &BTreeSet<OptionContract>,
+        parity_only: &BTreeSet<OptionContract>,
         spot: Option<&UnderlyingQuote>,
     ) -> (Result<(&'static str, Vec<OptionQuote>)>, Vec<String>) {
         let mut reasons = Vec::new();
@@ -402,17 +443,21 @@ impl FallbackChain {
             }
         }
         for source in &self.options {
-            match source.quotes(contracts).await {
+            match source.quotes_for(contracts, parity_only).await {
                 Ok(quotes) => {
                     if let Some(reason) = health_reason(&source.health()) {
                         reasons.push(format!("{}: {reason}", source.name()));
                     }
-                    let missing = contracts.len().saturating_sub(quotes.len());
+                    let counted = contracts.iter().filter(|c| !optional.contains(c)).count();
+                    let quoted = quotes
+                        .iter()
+                        .filter(|q| !optional.contains(&q.contract))
+                        .count();
+                    let missing = counted.saturating_sub(quoted);
                     if missing > 0 {
                         reasons.push(format!(
-                            "{}: {missing} of {} contracts were not quoted",
+                            "{}: {missing} of {counted} contracts were not quoted",
                             source.name(),
-                            contracts.len()
                         ));
                     }
                     return (Ok((source.name(), quotes)), reasons);
@@ -495,7 +540,9 @@ impl FallbackChain {
         for source in &self.options {
             match source.chain(underlying, expiry, window).await {
                 Ok(mut quotes) => {
-                    quotes.retain(|q| expiry.contains(&q.contract));
+                    quotes.retain(|q| {
+                        expiry.contains(&q.contract) && q.contract.underlying == underlying
+                    });
                     quotes.sort_by(|a, b| a.contract.cmp(&b.contract));
                     quotes.dedup_by(|a, b| a.contract == b.contract);
                     if quotes.is_empty() {
@@ -529,33 +576,149 @@ impl FallbackChain {
         line
     }
 
+    /// The level of `product` (XSP), asked of the rung that served the index
+    /// and of no other: a lower rung's may be delayed, and would stand beside
+    /// a real-time SPX (and be filed as XSP's close) with nothing saying so.
+    /// Quiet about failures: the level is for display and settlement, and the
+    /// caller says once that there is none.
+    async fn product_level(
+        &self,
+        product: &str,
+        ratio: u32,
+        from: &str,
+        index: &UnderlyingQuote,
+    ) -> Option<UnderlyingQuote> {
+        let expected = index.last.to_f64()? / f64::from(ratio);
+        let source = self.spot.iter().find(|s| s.name() == from)?;
+        match source.spot(product).await {
+            Ok(quote) => {
+                let level = quote.last.to_f64().unwrap_or_default();
+                if (level / expected - 1.0).abs() <= MAX_PRODUCT_GAP {
+                    return Some(UnderlyingQuote {
+                        symbol: product.to_string(),
+                        ..quote
+                    });
+                }
+                tracing::warn!(
+                    "{from}: ignoring a {product} level of {level}, far from {expected}"
+                );
+            }
+            Err(err) => tracing::debug!("no {product} level: {}", describe(from, &err)),
+        }
+        None
+    }
+
     /// Resolve both capabilities into one coherent snapshot.
     ///
     /// The order matters: the spot is resolved first so the ATM calibration
     /// pairs can be chosen around it and requested *with* the book, which is
     /// what makes put-call parity forwards possible at all.
+    ///
+    /// An XSP leg in an SPX request is asked for under its own symbol, with
+    /// ATM candidates and the XSP level of its own. All of that is optional:
+    /// what is missing falls back to SPXW ÷ 10 in the pricing layer, and one
+    /// sentence here says so.
     pub async fn snapshot(&self, request: &SnapshotRequest) -> Result<MarketSnapshot> {
         let now = self.clock.now();
         let (spot, mut degraded) = self.resolve_spot(&request.underlying).await;
         let (spot_source, spot) = spot?;
 
-        let mut wanted = request.contracts.clone();
-        if let Some(increment) = request.strike_increment {
-            if let Some(level) = spot.last.to_f64().filter(|s| *s > 0.0) {
-                let legs: Vec<PositionLeg> = request
-                    .contracts
-                    .iter()
-                    .map(|c| PositionLeg::new(c.clone(), 1))
-                    .collect();
-                wanted.extend(calibration_contracts(&legs, level, increment));
+        // The proxied products of this group that the request holds legs on.
+        let mut products: BTreeMap<&str, (u32, Vec<&OptionContract>)> = BTreeMap::new();
+        for contract in &request.contracts {
+            if !is_product_of(&request.underlying, contract) {
+                continue;
+            }
+            if let Some((_, ratio)) = index_proxy(&contract.underlying) {
+                products
+                    .entry(&contract.underlying)
+                    .or_insert_with(|| (ratio, Vec::new()))
+                    .1
+                    .push(contract);
             }
         }
+
+        let mut wanted = request.contracts.clone();
+        let mut candidates = Vec::new();
+        let level = spot.last.to_f64().filter(|s| *s > 0.0);
+        if let (Some(increment), Some(level)) = (request.strike_increment, level) {
+            let legs_of = |contracts: &[&OptionContract]| -> Vec<PositionLeg> {
+                contracts
+                    .iter()
+                    .map(|c| PositionLeg::new((*c).clone(), 1))
+                    .collect()
+            };
+            if request.underlying == DEFAULT_UNDERLYING {
+                let legs = legs_of(&request.contracts.iter().collect::<Vec<_>>());
+                wanted.extend(calibration_contracts(&legs, level, increment));
+            } else {
+                let own: Vec<&OptionContract> = request
+                    .contracts
+                    .iter()
+                    .filter(|c| c.underlying == request.underlying)
+                    .collect();
+                candidates.extend(calibration_candidates(&legs_of(&own), level));
+            }
+            for (ratio, legs) in products.values() {
+                candidates.extend(calibration_candidates(
+                    &legs_of(legs),
+                    level / f64::from(*ratio),
+                ));
+            }
+        }
+        // A candidate the book holds, or the known grid asked for, counts as
+        // any other contract; every XSP contract has the proxy to fall back
+        // on.
+        let asked: BTreeSet<&OptionContract> = wanted.iter().collect();
+        let mut optional: BTreeSet<OptionContract> = candidates
+            .iter()
+            .filter(|c| !asked.contains(c))
+            .cloned()
+            .collect();
+        // Quoted for put-call parity alone: nobody reads their greeks.
+        let parity_only = optional.clone();
+        optional.extend(
+            products
+                .values()
+                .flat_map(|(_, legs)| legs.iter().copied().cloned()),
+        );
+        wanted.extend(candidates);
         wanted.sort();
         wanted.dedup();
 
-        let (quotes, quote_reasons) = self.resolve_quotes(&wanted, Some(&spot)).await;
+        // Before the quotes: a refused XSP level must not be the last thing a
+        // provider's health remembers.
+        let mut product_spots = Vec::new();
+        let mut missing_levels = Vec::new();
+        for (product, (ratio, _)) in &products {
+            match self
+                .product_level(product, *ratio, spot_source, &spot)
+                .await
+            {
+                Some(quote) => product_spots.push(quote),
+                None => missing_levels.push(format!(
+                    "{product} level taken as {} ÷ {ratio} (no {product} level from {spot_source})",
+                    request.underlying
+                )),
+            }
+        }
+
+        let (quotes, quote_reasons) = self
+            .resolve_quotes(&wanted, &optional, &parity_only, Some(&spot))
+            .await;
         degraded.extend(quote_reasons);
         let (option_source, quotes) = quotes?;
+        for (product, (ratio, legs)) in &products {
+            degraded.extend(proxied_sentence(
+                product,
+                *ratio,
+                legs,
+                &quotes,
+                option_source,
+                now,
+            ));
+        }
+        degraded.extend(missing_levels);
 
         // A fact about the present only: at a historical closing instant the
         // spot is not "the prior close", it is the close.
@@ -577,7 +740,47 @@ impl FallbackChain {
             spot,
             quotes,
             forwards: BTreeMap::new(),
+            product_spots,
         })
+    }
+}
+
+/// What to say when some or all of `legs` (all on `product`) came back with
+/// no price of their own, and so are priced off the proxy. A leg already past
+/// its settlement is not priced off anything, so it does not count.
+fn proxied_sentence(
+    product: &str,
+    ratio: u32,
+    legs: &[&OptionContract],
+    quotes: &[OptionQuote],
+    source: &str,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let own: BTreeSet<&OptionContract> = quotes
+        .iter()
+        .filter(|q| mark_from_quote(q).is_ok())
+        .map(|q| &q.contract)
+        .collect();
+    let alive: BTreeSet<&OptionContract> = legs
+        .iter()
+        .copied()
+        .filter(|c| c.expiry_instant() > now)
+        .collect();
+    let missing = alive.iter().filter(|c| !own.contains(*c)).count();
+    let proxy = alive.first()?.proxy_contract();
+    if missing == 0 {
+        None
+    } else if missing == alive.len() {
+        Some(format!(
+            "{product} priced from {} (no {product} quotes from {source})",
+            proxy.underlying
+        ))
+    } else {
+        Some(format!(
+            "{missing} of {} {product} contracts priced from {} ÷ {ratio} (no {product} quote from {source})",
+            alive.len(),
+            proxy.root
+        ))
     }
 }
 

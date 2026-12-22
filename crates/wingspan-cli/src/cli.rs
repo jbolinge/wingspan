@@ -93,8 +93,13 @@ pub struct ValidateArgs {
 
 #[derive(Debug, Args)]
 pub struct RiskArgs {
-    /// Trade id (`m1-2026-07-14`) or name (`M1`); omit for the whole open book.
+    /// Trade id (`m1-2026-07-14`) or name (`M1`); omit for every open trade
+    /// on the underlying.
     pub trade: Option<String>,
+    /// The underlying whose trades and market to use (`AAPL`). The app's own
+    /// active symbol is neither read nor changed.
+    #[arg(long, value_name = "SYM", default_value = "SPX")]
+    pub underlying: String,
     /// Machine-readable output.
     #[arg(long)]
     pub csv: bool,
@@ -228,7 +233,12 @@ fn init_tracing(verbose: u8) {
         _ => "trace,hyper=info,reqwest=info",
     };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
-    let _ = fmt().with_env_filter(filter).with_target(false).try_init();
+    // Never on stdout: that is the answer, and `risk --csv` is piped.
+    let _ = fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
 
 #[cfg(test)]

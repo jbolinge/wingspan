@@ -1,11 +1,12 @@
 /** Closed-trades tab: realised P&L, fees, duration and the running totals. */
 
 import { Fragment } from 'react'
-import { useClosedTrades } from '../api/queries'
+import { useClosedTrades, useUnderlyings } from '../api/queries'
 import { formatDate } from '../lib/dates'
 import { fmtMoney, fmtPnl, fmtRatioPct, pnlColorClass } from '../lib/format'
 import { sortTrades, warningCount } from '../lib/aggregate'
 import { useAppStore } from '../store/appStore'
+import { GroupSelect, TradesElsewhere } from './GroupSelect'
 import { TradeDetail } from './TradeDetail'
 import { Card, EmptyState, ErrorNote, Pill, Spinner } from './ui'
 
@@ -13,10 +14,14 @@ export function ClosedTrades() {
   const query = useClosedTrades()
   const expanded = useAppStore((s) => s.expanded)
   const toggleExpanded = useAppStore((s) => s.toggleExpanded)
+  const group = useAppStore((s) => s.group)
+  const underlyings = useUnderlyings().data
+  const elsewhere =
+    underlyings?.underlyings.some((u) => u.symbol !== group && u.closed_trades > 0) ?? false
 
   if (query.isLoading) {
     return (
-      <Card title="Closed trades">
+      <Card title="Closed trades" actions={<GroupSelect />}>
         <div className="p-3">
           <Spinner />
         </div>
@@ -25,7 +30,7 @@ export function ClosedTrades() {
   }
   if (query.isError) {
     return (
-      <Card title="Closed trades">
+      <Card title="Closed trades" actions={<GroupSelect />}>
         <ErrorNote error={query.error} onRetry={() => void query.refetch()} />
       </Card>
     )
@@ -38,7 +43,8 @@ export function ClosedTrades() {
     <Card
       title="Closed trades"
       actions={
-        totals ? (
+        <>
+        {totals ? (
           <div className="flex items-center gap-3 text-[11px]">
             <span className="text-muted">
               count <span className="num text-fg">{totals.count}</span>
@@ -67,11 +73,15 @@ export function ClosedTrades() {
               </span>
             </span>
           </div>
-        ) : null
+        ) : null}
+        <GroupSelect />
+        </>
       }
       bodyClassName="overflow-auto"
     >
-      {trades.length === 0 ? (
+      {trades.length === 0 && elsewhere ? (
+        <TradesElsewhere kind="closed" />
+      ) : trades.length === 0 ? (
         <EmptyState>No closed trades in the imported book.</EmptyState>
       ) : (
         <table className="w-full border-collapse text-[12px]">

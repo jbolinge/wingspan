@@ -69,6 +69,7 @@ pub fn sample_snapshot(as_of: DateTime<Utc>) -> MarketSnapshot {
         },
         quotes: vec![quote(7325, Right::Put, 155), quote(8200, Right::Call, 171)],
         forwards: std::collections::BTreeMap::new(),
+        product_spots: Vec::new(),
     }
 }
 

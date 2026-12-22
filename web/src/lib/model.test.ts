@@ -300,14 +300,14 @@ describe('XSP sections', () => {
     tos_code: 'XSP261218P650',
   })
 
-  it('reads XSP as the SPXW/PM section of its expiry — there is no XSP listing', () => {
-    expect(expiryKey({ expiry: '2026-12-18', root: 'XSP' })).toBe('2026-12-18|SPXW')
-    expect(expiryKey(xspPut())).toBe('2026-12-18|SPXW')
+  it('keys XSP by its own root: it has its own listing', () => {
+    expect(expiryKey({ expiry: '2026-12-18', root: 'XSP' })).toBe('2026-12-18|XSP')
+    expect(expiryKey(xspPut())).toBe('2026-12-18|XSP')
     expect(expiryKey({ expiry: '2026-12-18', root: 'SPX' })).toBe('2026-12-18|SPX')
   })
 
   it('marks a held XSP code on its expiry chip, and parses its fractional strike', () => {
-    expect(positionExpiryKeys(new Map([['XSP261218P650', 10]]))).toEqual(new Set(['2026-12-18|SPXW']))
+    expect(positionExpiryKeys(new Map([['XSP261218P650', 10]]))).toEqual(new Set(['2026-12-18|XSP']))
     expect(parseTosCode('XSP261218C652.5')).toEqual({
       root: 'XSP',
       expiry: '2026-12-18',
@@ -318,11 +318,11 @@ describe('XSP sections', () => {
 
   it('opens an XSP-modeled expiry automatically, and nets its cost at ×100 of the XSP mark', () => {
     const listing: ChainExpiry[] = [
-      { expiry: '2026-11-20', root: 'SPXW', settlement: 'pm', dte: 81, kind: 'weekly' },
-      { expiry: '2026-12-18', root: 'SPXW', settlement: 'pm', dte: 109, kind: 'weekly' },
+      { expiry: '2026-11-20', root: 'XSP', settlement: 'pm', dte: 81, kind: 'monthly' },
+      { expiry: '2026-12-18', root: 'XSP', settlement: 'pm', dte: 109, kind: 'monthly' },
     ]
     const legs: ModelLeg[] = [{ contract: xspPut(), qty: 10 }]
-    expect(autoExpiry(listing, new Map(), legs)).toBe('2026-12-18|SPXW')
+    expect(autoExpiry(listing, new Map(), legs)).toBe('2026-12-18|XSP')
     // 10 × 3.50 × 100: dollars, not SPX-sized.
     expect(modelNetCost(legs, new Map([['XSP261218P650', 3.5]]))).toBe(3500)
   })
@@ -342,7 +342,8 @@ describe('XSP sections', () => {
   it('reads a contract’s index defensively', () => {
     expect(underlyingOf(xspPut())).toBe('XSP')
     expect(underlyingOf({ underlying: 'SPX' })).toBe('SPX')
-    expect(underlyingOf({ underlying: 'NDX' })).toBe('SPX')
+    expect(underlyingOf({ underlying: 'ACME' })).toBe('ACME')
+    expect(underlyingOf({ underlying: '' })).toBe('SPX')
   })
 })
 

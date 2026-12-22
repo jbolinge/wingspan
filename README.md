@@ -1,6 +1,7 @@
 # Wingspan
 
-**SPX options position dashboard & risk analyzer.** Wingspan imports the
+**Options position dashboard & risk analyzer** — built for SPX and XSP, and
+works on any optionable symbol. Wingspan imports the
 legs of your trades from a Google Sheet or a CSV, prices them with live
 (Theta Data, Schwab or tastytrade) or delayed (yfinance) market data, and draws an
 OptionNetExplorer-style risk graph. It is a Tauri desktop app for Linux:
@@ -17,24 +18,30 @@ your machine except the market-data and sheet requests you configure.
   greeks and weighted vega, with a selected-subset view and live totals.
   Butterflies, verticals, calendars, diagonals and ratio spreads are
   assembled from the sheet's legs; four columns (`Trade`, `Side`, `Qty`,
-  `OCC Symbol`) are all it needs. An XSP (Mini-SPX) hedge in the sheet is
-  priced off SPX automatically — one XSP contract counts as a tenth of the
-  SPX one — so it sits on the same risk graph as your SPX trades.
+  `OCC Symbol`) are all it needs. An XSP (Mini-SPX) hedge is priced from
+  XSP's own quotes and counts as a tenth of an SPX contract, so it sits on
+  the same risk graph as your SPX trades.
+- **Any symbol** — type `AAPL`, `SPY`, `NDX`… on the Model tab, or pick a
+  symbol you hold on Positions, and the whole app moves to it: trades, chain,
+  model, risk graph. One symbol at a time; each keeps its own model and graph
+  window. Stock options are American-style and are priced as European: early
+  exercise, discrete dividends and assignment are not modeled. VIX, futures
+  options and adjusted contracts are not supported.
 - **Risk graph** — the expiration line plus a T+x ladder (one click adds
   T+60, on the nearest trading day), breakevens,
   ±1σ/2σ bands, probability of profit and a what-if panel, driven by the
   app's own solved IVs so the graph and the table always agree. Zoom
   25–500%, drag to pan, and a T+0 strip of P&L, Δ, Γ, Θ, vega and weighted
   vega under the plot.
-- **Model** — the SPX option chain (calls left, puts right, ITM shaded) one
+- **Model** — the option chain (calls left, puts right, ITM shaded) one
   expiration at a time, with a `Pos` column for what you already hold, and
-  an **SPX | XSP** switch that shows the same chain as Mini-SPX (SPX ÷ 10). Type
+  an **SPX | XSP** switch between the index and Mini-SPX's own chain. Type
   a quantity into any contract to add it to the risk graph at today's mark —
   or click its ask to buy one and its bid to sell one — drag it to another
   strike, and see the position as it stands ghosted
   behind the model. The ticket shows Model / Position / Total greeks and
   writes the model out as thinkorswim order lines you can copy — an XSP
-  leg's line says `XSP`. **Setup** buttons (M200 CD, M200 CDS, STT) build a
+  leg's line says `XSP`. **Setup** buttons (M200 CD, M200 CDS, STT; SPX and XSP only) build a
   named trade from the chain in one click: each leg fitted to its target
   delta, a balanced butterfly's wings kept equal, the expirations nearest
   the plan's DTE and of the kind it allows — ready for the risk graph and

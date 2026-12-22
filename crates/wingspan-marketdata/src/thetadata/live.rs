@@ -15,10 +15,12 @@ use futures::future::join_all;
 use rust_decimal::Decimal;
 use wingspan_core::calendar::{is_trading_day, market_date, previous_trading_day};
 use wingspan_core::contract::{
-    index_proxy, settlement_for_root, weekly_root, OptionContract, Right, Settlement,
+    has_single_pm_root, index_proxy, is_index, settlement_for_root, weekly_root, OptionContract,
+    Right, Settlement,
 };
 use wingspan_core::market::{GreeksHint, Health, OptionQuote, UnderlyingQuote};
 
+use super::stock::stock_symbol;
 use super::wire::{
     ny_to_utc, utc_to_ny, ContractRows, EodRow, ExpirationRow, GreeksRow, OhlcRow, OpenInterestRow,
     PriceRow, QuoteRow,
@@ -29,14 +31,9 @@ use super::{
 };
 use crate::error::{MarketDataError, Result};
 use crate::provider::THETADATA;
-use crate::source::{
-    mark_of, ChainExpiry, ExpiryKind, OptionQuoteSource, SpotSource, LIST_CHAINS, QUOTE_CHAINS,
-};
+use crate::source::{mark_of, ChainExpiry, ExpiryKind, OptionQuoteSource, SpotSource};
 
-/// The index the EOD report is asked for (`close_on` and the day change).
-const INDEX_SYMBOL: &str = "SPX";
-
-/// When the vendor generates a session's `/index/history/eod` report, New
+/// When the vendor generates a session's end-of-day report, New
 /// York time (RESEARCH §5). Before it, today's "close" — if the terminal
 /// answers at all — is not the close.
 fn eod_report_time() -> NaiveTime {
@@ -132,8 +129,14 @@ impl ThetaData {
     /// expiration-type field, so this is the fixture's and tastytrade's
     /// classification: the AM root is the monthly; the weekly root is a
     /// `weekly` on a Friday (a third-Friday SPXW included) and a `daily`
-    /// Monday to Thursday; anything else `unknown` rather than a guess.
+    /// Monday to Thursday; anything else `unknown` rather than a guess. An
+    /// underlying with one root (XSP, a stock) has no root to tell its
+    /// monthlies by, so there the date does
+    /// ([`ExpiryKind::of_single_root`]).
     pub(crate) fn expiry_kind(underlying: &str, root: &str, expiry: NaiveDate) -> ExpiryKind {
+        if root == underlying && has_single_pm_root(underlying) {
+            return ExpiryKind::of_single_root(expiry);
+        }
         match settlement_for_root(underlying, root) {
             Some(Settlement::Am) if root == underlying => ExpiryKind::Monthly,
             Some(Settlement::Pm) if root == weekly_root(underlying) && root != underlying => {
@@ -166,17 +169,22 @@ impl ThetaData {
 
     // -------------------------------------------------------------- EOD
 
-    /// The SPX close of `date`'s session, from `/index/history/eod`. A
+    /// The close of `underlying` in `date`'s session, from the end-of-day
+    /// report of its kind (`/index/history/eod`, `/stock/history/eod`). A
     /// non-trading day is `Ok(None)` with no request; no row (or a close that
-    /// is not positive) is `Ok(None)`. Kept per date forever once known —
-    /// the past does not change; errors and `None` are not kept.
+    /// is not positive) is `Ok(None)`. Kept per symbol and date forever once
+    /// known — the past does not change; errors and `None` are not kept.
     ///
     /// A session that has not had its report yet — a future date, or today
     /// before 17:15 New York — is `Ok(None)` with **no request**: whatever
     /// the terminal might answer then (KU #10) is at best provisional, and
     /// cached forever it would settle today's expiring legs, and measure
     /// tomorrow's day change, against an intraday level.
-    pub(crate) async fn eod_close(&self, date: NaiveDate) -> Result<Option<Decimal>> {
+    pub(crate) async fn eod_close(
+        &self,
+        underlying: &str,
+        date: NaiveDate,
+    ) -> Result<Option<Decimal>> {
         if !is_trading_day(date) {
             return Ok(None);
         }
@@ -185,16 +193,25 @@ impl ThetaData {
         if date > today || (date == today && utc_to_ny(now).time() < eod_report_time()) {
             return Ok(None);
         }
-        if let Some(close) = lock(&self.eod).get(&date) {
+        let key = (underlying.to_string(), date);
+        if let Some(close) = lock(&self.eod).get(&key) {
             return Ok(Some(*close));
         }
+        let (endpoint, symbol) = if is_index(underlying) {
+            (Endpoint::IndexHistoryEod, underlying.to_string())
+        } else {
+            (Endpoint::StockHistoryEod, stock_symbol(underlying))
+        };
+        // One row, wanted by a live refresh as much as by time travel: the
+        // short timeout for both kinds, whatever `is_history` says.
         let rows: Vec<EodRow> = self
-            .rows(
-                Endpoint::IndexHistoryEod,
+            .rows_within(
+                endpoint,
                 Query::new()
-                    .symbol(INDEX_SYMBOL)
+                    .symbol(&symbol)
                     .date("start_date", date)
                     .date("end_date", date),
+                self.config.snapshot_timeout,
             )
             .await?;
         // The report has no date column; when a row says which day it is
@@ -206,9 +223,26 @@ impl ThetaData {
             .and_then(|row| row.close)
             .filter(|close| *close > Decimal::ZERO);
         if let Some(close) = close {
-            lock(&self.eod).insert(date, close);
+            lock(&self.eod).insert(key, close);
         }
         Ok(close)
+    }
+
+    /// `last` against the close of the session before `as_of`'s; best-effort.
+    pub(super) async fn day_change(
+        &self,
+        underlying: &str,
+        last: Decimal,
+        as_of: DateTime<Utc>,
+    ) -> Option<Decimal> {
+        let previous = previous_trading_day(market_date(as_of));
+        match self.eod_close(underlying, previous).await {
+            Ok(close) => close.map(|close| last - close),
+            Err(err) => {
+                tracing::debug!(%err, underlying, %previous, "thetadata prior close failed");
+                None
+            }
+        }
     }
 
     // ----------------------------------------------------------- greeks
@@ -444,12 +478,11 @@ impl ThetaData {
 
     // ----------------------------------------------------------- quotes
 
-    /// Whether the provider can quote `contract` live today: an SPX/SPXW
-    /// contract (never XSP — the app prices XSP off its SPXW proxy), not
-    /// expired, and not an AM contract on its own expiry date (no data that
+    /// Whether the provider can quote `contract` live today: a root of its
+    /// underlying, not expired, and not an AM contract on its own expiry date (no data that
     /// day, per the vendor).
     fn quotable(contract: &OptionContract, today: NaiveDate) -> bool {
-        if contract.is_proxied() || contract.expiry < today {
+        if contract.expiry < today {
             return false;
         }
         match settlement_for_root(&contract.underlying, &contract.root) {
@@ -511,19 +544,32 @@ impl ThetaData {
                 .map(|((root, expiry), wanted)| self.quote_group(root, *expiry, wanted)),
         )
         .await;
+        // XSP can always be priced off its SPXW proxy, so inside a request
+        // for something else its failure costs only its own quotes.
+        let main = Self::has_main_contract(groups.values());
         let mut out = Vec::with_capacity(contracts.len());
-        for answer in answers {
-            // A group that failed outright fails the call: a half-priced book
-            // is worse than the next rung's whole one.
-            out.extend(answer?);
+        for (((root, expiry), _), answer) in groups.iter().zip(answers) {
+            match answer {
+                Ok(quotes) => out.extend(quotes),
+                Err(err) if main && index_proxy(root).is_some() => {
+                    tracing::debug!(%err, root, %expiry, "thetadata quotes failed; the proxy stands in");
+                }
+                // Any other group that failed outright fails the call: a
+                // half-priced book is worse than the next rung's whole one.
+                Err(err) => return Err(err),
+            }
         }
-        if out.is_empty() {
+        let judged: Vec<&OptionQuote> = out
+            .iter()
+            .filter(|q| !main || !q.contract.is_proxied())
+            .collect();
+        if judged.is_empty() {
             return Err(MarketDataError::NoData {
                 provider: THETADATA,
                 detail: format!("any of the {} requested contracts", contracts.len()),
             });
         }
-        if !Self::any_market(&out) {
+        if !Self::any_market(judged) {
             // Every quote is `0 x 0` — OPRA's premarket zeros, most likely
             // (RESEARCH §5). Published, that is a book with no marks while a
             // working rung below goes unasked: fall through instead, as the
@@ -539,9 +585,23 @@ impl ThetaData {
         Ok(out)
     }
 
+    /// Whether the request holds a contract that has no proxy to fall back
+    /// on — what decides if a failed XSP group may be passed over.
+    pub(super) fn has_main_contract<'a>(
+        groups: impl IntoIterator<Item = &'a BTreeMap<Leg, Vec<OptionContract>>>,
+    ) -> bool {
+        groups
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .flatten()
+            .any(|c| !c.is_proxied())
+    }
+
     /// Whether any quote has a bid or an ask (`0 x 0` is neither).
-    fn any_market(quotes: &[OptionQuote]) -> bool {
-        quotes.iter().any(|q| q.bid.is_some() || q.ask.is_some())
+    fn any_market<'a>(quotes: impl IntoIterator<Item = &'a OptionQuote>) -> bool {
+        quotes
+            .into_iter()
+            .any(|q| q.bid.is_some() || q.ask.is_some())
     }
 
     // ------------------------------------------------------------ chain
@@ -705,8 +765,7 @@ impl ThetaData {
 
     async fn expirations_inner(&self, underlying: &str) -> Result<Vec<ChainExpiry>> {
         let today = market_date(self.clock.now());
-        let mut roots = Self::underlying_roots(underlying).to_vec();
-        roots.dedup();
+        let roots = Self::underlying_roots(underlying);
         let answers = join_all(roots.iter().map(|root| {
             self.rows::<ExpirationRow>(Endpoint::OptionListExpirations, Query::new().symbol(root))
         }))
@@ -746,7 +805,7 @@ impl ThetaData {
 
     // ------------------------------------------------------------- spot
 
-    async fn spot_inner(&self, underlying: &str) -> Result<UnderlyingQuote> {
+    async fn index_spot(&self, underlying: &str) -> Result<UnderlyingQuote> {
         let rows: Vec<PriceRow> = self
             .rows(
                 Endpoint::IndexSnapshotPrice,
@@ -764,30 +823,12 @@ impl ThetaData {
             });
         };
         let as_of = timestamp.map_or_else(|| self.clock.now(), ny_to_utc);
-        // The day change against the prior session's close; best-effort.
-        let previous = previous_trading_day(market_date(as_of));
-        let change = match self.eod_close(previous).await {
-            Ok(Some(close)) => Some(last - close),
-            Ok(None) => None,
-            Err(err) => {
-                tracing::debug!(%err, %previous, "thetadata prior close failed");
-                None
-            }
-        };
+        let change = self.day_change(underlying, last, as_of).await;
         Ok(UnderlyingQuote {
             symbol: underlying.to_string(),
             last,
             change,
             as_of,
-        })
-    }
-
-    fn chain_unsupported(underlying: &str, what: &'static str) -> Option<MarketDataError> {
-        // XSP is priced off SPXW (`OptionContract::pricing_proxy`): the
-        // terminal is never asked for it.
-        index_proxy(underlying).map(|_| MarketDataError::Unsupported {
-            provider: THETADATA,
-            what,
         })
     }
 }
@@ -799,9 +840,23 @@ impl SpotSource for ThetaData {
     }
 
     async fn spot(&self, underlying: &str) -> Result<UnderlyingQuote> {
-        let result = self.spot_inner(underlying).await;
+        let result = if is_index(underlying) {
+            self.index_spot(underlying).await.map(|quote| (quote, None))
+        } else {
+            self.stock_spot(underlying).await
+        };
+        if index_proxy(underlying).is_some() {
+            // XSP's own level is an extra beside its group's: with SPX ÷ 10
+            // to fall back on, a plan without it leaves the provider healthy.
+            return result.map(|(quote, _)| quote);
+        }
         self.record_spot(result.as_ref().map(|_| ()));
-        result
+        let delayed = result
+            .as_ref()
+            .ok()
+            .and_then(|(_, delayed)| delayed.clone());
+        self.record_delayed_spot(delayed);
+        result.map(|(quote, _)| quote)
     }
 
     fn health(&self) -> Health {
@@ -829,9 +884,6 @@ impl OptionQuoteSource for ThetaData {
     }
 
     async fn expirations(&self, underlying: &str) -> Result<Vec<ChainExpiry>> {
-        if let Some(err) = Self::chain_unsupported(underlying, LIST_CHAINS) {
-            return Err(err);
-        }
         let result = self.expirations_inner(underlying).await;
         self.record_options(result.as_ref().map(|_| ()));
         result
@@ -844,9 +896,6 @@ impl OptionQuoteSource for ThetaData {
         expiry: &ChainExpiry,
         _window: Option<(Decimal, Decimal)>,
     ) -> Result<Vec<OptionQuote>> {
-        if let Some(err) = Self::chain_unsupported(underlying, QUOTE_CHAINS) {
-            return Err(err);
-        }
         let result = self.chain_inner(underlying, expiry).await;
         self.record_options(result.as_ref().map(|_| ()));
         result
@@ -972,13 +1021,36 @@ mod tests {
         assert_eq!(kind("SPXW", day(2026, 9, 5)), ExpiryKind::Unknown);
         assert_eq!(kind("SPXQ", day(2026, 9, 18)), ExpiryKind::Unknown);
         assert_eq!(
-            ThetaData::expiry_kind("XSP", "XSP", day(2026, 9, 18)),
+            ThetaData::expiry_kind("AAPL", "SPXW", day(2026, 9, 18)),
             ExpiryKind::Unknown
         );
     }
 
     #[test]
-    fn only_spx_contracts_it_can_quote_today_are_asked_for() {
+    fn a_single_root_tells_its_monthlies_by_the_date() {
+        for symbol in ["XSP", "AAPL"] {
+            for (date, kind) in [
+                (day(2026, 9, 18), ExpiryKind::Monthly),
+                // Juneteenth 2026 is the third Friday: the Thursday before.
+                (day(2026, 6, 18), ExpiryKind::Monthly),
+                (day(2026, 9, 25), ExpiryKind::Weekly),
+                // Good Friday 2026 is April 3rd, not the third Friday.
+                (day(2026, 4, 2), ExpiryKind::Weekly),
+                (day(2026, 9, 17), ExpiryKind::Daily),
+                (day(2026, 9, 21), ExpiryKind::Daily),
+                (day(2026, 9, 19), ExpiryKind::Unknown),
+            ] {
+                assert_eq!(
+                    ThetaData::expiry_kind(symbol, symbol, date),
+                    kind,
+                    "{symbol} {date}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_contracts_it_can_quote_today_are_asked_for() {
         let today = day(2026, 9, 18);
         assert!(ThetaData::quotable(&contract("SPXW", today), today));
         assert!(
@@ -995,7 +1067,13 @@ mod tests {
         ));
         let mut xsp = contract("XSP", day(2026, 9, 25));
         xsp.underlying = "XSP".into();
-        assert!(!ThetaData::quotable(&xsp, today));
+        assert!(
+            ThetaData::quotable(&xsp, today),
+            "XSP has quotes of its own"
+        );
+        let mut aapl = contract("AAPL", today);
+        aapl.underlying = "AAPL".into();
+        assert!(ThetaData::quotable(&aapl, today), "PM on its expiry date");
         assert!(!ThetaData::quotable(
             &contract("SPXQ", day(2026, 9, 25)),
             today

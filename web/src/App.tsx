@@ -1,8 +1,21 @@
 import { useEffect, useRef } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEventStream } from './api/events'
-import { useGraphDatePrune, useModelUniverseSync, useTimeTravel, useTrades, useTravelling, useWarnings } from './api/queries'
+import {
+  forgetRefusedSwitches,
+  useGraphDatePrune,
+  useGroupHandover,
+  useGroupReady,
+  useModelUniverseSync,
+  useTimeTravel,
+  useTrades,
+  useTravelling,
+  useWarnings,
+} from './api/queries'
 import { ClosedTrades } from './components/ClosedTrades'
 import { DataHealth } from './components/DataHealth'
+import { GroupNote } from './components/GroupNote'
+import { GroupSelect } from './components/GroupSelect'
 import { PortfolioCards } from './components/PortfolioCards'
 import { PositionsTable } from './components/PositionsTable'
 import { RiskGraphPanel } from './components/graph/RiskGraphPanel'
@@ -36,6 +49,12 @@ export default function App() {
   // …and a persisted graph date that has expired since, the same way.
   useGraphDatePrune()
   const trades = useTrades()
+  // The server's active underlying group becomes the store's — after the
+  // queries above, so they have moved to the new keys before the old group's
+  // are dropped.
+  useGroupHandover()
+  const groupReady = useGroupReady()
+  const group = useAppStore((s) => s.group)
   const theme = useAppStore((s) => s.theme)
   const tab = useAppStore((s) => s.tab)
   const setTab = useAppStore((s) => s.setTab)
@@ -54,6 +73,12 @@ export default function App() {
   const positionsRef = useRef<HTMLElement>(null)
 
   useEffect(() => applyTheme(theme), [theme])
+
+  // A refused switch of symbol is shared by the controls of every tab, so one
+  // answered after the tab was changed still shows. One already read goes with
+  // the tab it was shown on.
+  const client = useQueryClient()
+  useEffect(() => () => forgetRefusedSwitches(client), [client, tab])
 
   // Esc brings the dashboard back around a maximized graph. A modal on top
   // swallows Esc first (capture + stopPropagation), so this never closes
@@ -82,15 +107,18 @@ export default function App() {
   // Until the clock has answered (or failed to), "travelling" is not known
   // yet: a reload in the past must not read the as-of list as a Live one.
   const clockKnown = !useTimeTravel().isPending
-  const parked = useRef<string[]>([])
+  const parked = useRef<Record<string, string[]>>({})
+  // Skipped while the list on screen may be another group's: its ids would
+  // empty this group's persisted selection.
+  const listGroup = trades.data?.underlying
   useEffect(() => {
-    if (!list || !clockKnown) return
-    const next = reconcileSelection(list, selected, parked.current, travelling)
-    parked.current = next.parked
+    if (!list || !clockKnown || !groupReady || (listGroup !== undefined && listGroup !== group)) return
+    const next = reconcileSelection(list, selected, parked.current[group] ?? [], travelling)
+    parked.current[group] = next.parked
     if (next.selected.length !== selected.length || next.selected.some((id, i) => id !== selected[i])) {
       setSelected(next.selected)
     }
-  }, [list, selected, setSelected, travelling, clockKnown])
+  }, [list, listGroup, group, groupReady, selected, setSelected, travelling, clockKnown])
 
   const openTrades = list ?? []
   // The badge counts what the Data health tab will actually list: the
@@ -162,6 +190,7 @@ export default function App() {
               <>
                 {graphMaximized ? null : (
                   <>
+                    <GroupNote />
                     <PortfolioCards
                       trades={openTrades}
                       portfolioAll={trades.data?.portfolio_all}
@@ -178,11 +207,14 @@ export default function App() {
                       collapsed={positionsCollapsed}
                       onToggleCollapse={() => setPositionsCollapsed(!positionsCollapsed)}
                       actions={
-                        positionsCollapsed ? (
-                          <span className="num text-[11px] text-muted">
-                            {openTrades.length} open · {selected.length} selected
-                          </span>
-                        ) : undefined
+                        <>
+                          {positionsCollapsed ? (
+                            <span className="num text-[11px] text-muted">
+                              {openTrades.length} open · {selected.length} selected
+                            </span>
+                          ) : null}
+                          <GroupSelect />
+                        </>
                       }
                     >
                       <PositionsTable

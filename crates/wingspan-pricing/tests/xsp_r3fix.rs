@@ -296,6 +296,7 @@ fn snapshot(quotes: Vec<OptionQuote>, as_of: DateTime<Utc>) -> MarketSnapshot {
         },
         quotes,
         forwards: BTreeMap::new(),
+        product_spots: Vec::new(),
     }
 }
 

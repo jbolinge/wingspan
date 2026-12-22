@@ -2,17 +2,17 @@
 
 Cash Balance
 DATE,TIME,TYPE,REF #,DESCRIPTION,Misc Fees,Commissions & Fees,AMOUNT,BALANCE
-8/26/26,00:00:00,BAL,,Cash balance at the start of business day 26.08 CST,,,,"136,159.95"
-8/26/26,13:41:08,TRD,="9500000000004",SOLD -2 IRON CONDOR SPX 100 20 NOV 26 [AM] 8400/8500/7000/6900 CALL/PUT @22.20 CBOE,-4.88,-5.20,"4,440.00","140,589.87"
-8/26/26,14:05:17,TRD,="9500000000005",BOT +10 XSP 100 18 DEC 26 650 PUT @3.80 CBOE,-6.10,-6.50,"-3,800.00","136,777.27"
-,,,,TOTAL,($10.98),($11.70),$640.00,"$136,777.27"
+8/26/26,00:00:00,BAL,,Cash balance at the start of business day 26.08 CST,,,,"137,432.35"
+8/26/26,13:41:08,TRD,="9500000000005",SOLD -2 IRON CONDOR SPX 100 20 NOV 26 [AM] 8400/8500/7000/6900 CALL/PUT @22.20 CBOE,-4.88,-5.20,"4,440.00","141,862.27"
+8/26/26,14:05:17,TRD,="9500000000006",BOT +10 XSP 100 18 DEC 26 650 PUT @3.80 CBOE,-6.10,-6.50,"-3,800.00","138,049.67"
+,,,,TOTAL,($10.98),($11.70),$640.00,"$138,049.67"
 
 Futures Statements
 Trade Date,Exec Date,Exec Time,Type,Ref #,Description,Misc Fees,Commissions & Fees,Amount,Balance
 8/26/26,8/26/26,00:00:00,BAL,--,Futures cash balance at the start of business day 26.08 CST,--,--,--,0.00
 
  
-"Total Cash $136,777.27"
+"Total Cash $138,049.67"
 
 
 Forex Statements
@@ -43,6 +43,8 @@ DUMMY,Dummy ETF Holding,+100,50.0000,50.00,"$5,000.00"
 ,OVERALL TOTALS,,,,"$5,000.00"
 Options
 Symbol,Option Code,Exp,Strike,Type,Qty,Trade Price,Mark,Mark Value
+ACME,ACME261016P165,16 OCT 26,165,PUT,+5,4.37,4.08,"$2,040.00"
+ACME,ACME261016P175,16 OCT 26,175,PUT,-5,6.94,6.48,"($3,240.00)"
 SPX,SPX261016P7200,16 OCT 26,7200,PUT,-1,57.75,57.10,"($5,710.00)"
 SPX,SPX261016C8200,16 OCT 26,8200,CALL,-1,56.45,50.55,"($5,055.00)"
 SPX,SPX261120P6900,20 NOV 26,6900,PUT,+2,53.25,53.00,"$10,600.00"
@@ -50,18 +52,18 @@ SPX,SPX261120P7000,20 NOV 26,7000,PUT,-2,62.35,62.05,"($12,410.00)"
 SPX,SPX261120C8400,20 NOV 26,8400,CALL,-2,52.10,52.55,"($10,510.00)"
 SPX,SPX261120C8500,20 NOV 26,8500,CALL,+2,39.00,39.35,"$7,870.00"
 XSP,XSP261218P650,18 DEC 26,650,PUT,+10,3.80,3.82,"$3,820.00"
-,OVERALL TOTALS,,,,,,,"($11,395.00)"
+,OVERALL TOTALS,,,,,,,"($12,595.00)"
 
 Profits and Losses
 Symbol,Description,P/L Open,P/L %,P/L Day,P/L YTD,P/L Diff,Margin Req,Mark Value
 DUMMY,Dummy ETF Holding,$50.00,+1.00%,$5.00,$50.00,$0.00,$100.00,"$5,000.00"
 ,OVERALL TOTALS,$50.00,+1.00%,$5.00,$50.00,$0.00,$100.00,"$5,000.00"
 Account Summary
-Net Liquidating Value,"$130,382.27"
-Stock Buying Power,"$90,382.27"
-Option Buying Power,"$90,382.27"
-Intraday Buying Power,"$90,382.27"
-Equity Commissions & Fees YTD,$35.28
+Net Liquidating Value,"$130,454.67"
+Stock Buying Power,"$90,454.67"
+Option Buying Power,"$90,454.67"
+Intraday Buying Power,"$90,454.67"
+Equity Commissions & Fees YTD,$47.88
 Futures Commissions & Fees YTD,$0.00
 Crypto Trading Fees YTD,N/A
-Total Commissions & Fees YTD,$35.28
+Total Commissions & Fees YTD,$47.88

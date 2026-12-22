@@ -117,7 +117,7 @@ fn a_modeled_xsp_contract_is_checked_against_its_own_roots() {
 
 #[tokio::test]
 async fn an_spx_and_an_xsp_leg_are_two_orders_and_the_xsp_one_says_xsp() {
-    let state = demo::demo_state().await;
+    let state = demo::spx_only_state().await;
     let request: dto::ModelOrdersRequest = serde_json::from_value(json!({
         "model_legs": [
             { "contract": october_am(7500.0, "put"), "qty": 1 },
@@ -195,7 +195,7 @@ async fn an_spx_and_an_xsp_leg_are_two_orders_and_the_xsp_one_says_xsp() {
 /// of the other, line for line, and the axis stays in SPX points.
 #[tokio::test]
 async fn ten_xsp_puts_draw_the_graph_of_one_spxw_put() {
-    let state = demo::demo_state().await;
+    let state = demo::spx_only_state().await;
     let graph = |legs: Value| {
         let request: dto::RiskGraphRequest =
             serde_json::from_value(json!({ "trade_ids": [], "points": 41, "model_legs": legs }))
@@ -253,8 +253,8 @@ async fn ten_xsp_puts_draw_the_graph_of_one_spxw_put() {
 }
 
 #[tokio::test]
-async fn registering_an_xsp_leg_quotes_its_spxw_proxy_and_never_xsp() {
-    let state = demo::demo_state().await;
+async fn registering_an_xsp_leg_asks_for_it_and_for_its_spxw_proxy() {
+    let state = demo::spx_only_state().await;
     let registered = wire(
         &service::set_model_contracts(
             &state,
@@ -274,7 +274,7 @@ async fn registering_an_xsp_leg_quotes_its_spxw_proxy_and_never_xsp() {
         .iter()
         .map(OptionContract::to_tos_code)
         .collect();
-    assert_eq!(extra, ["SPXW261016P7500"]);
+    assert_eq!(extra, ["SPXW261016P7500", "XSP261016P750"]);
     assert!(
         state
             .snapshot()
@@ -282,7 +282,7 @@ async fn registering_an_xsp_leg_quotes_its_spxw_proxy_and_never_xsp() {
             .quotes
             .iter()
             .all(|q| q.contract.underlying == "SPX"),
-        "a provider is only ever asked for SPX contracts"
+        "this provider has no XSP quotes, so the leg rests on its proxy"
     );
 
     let request: dto::RiskGraphRequest = serde_json::from_value(json!({
@@ -306,7 +306,7 @@ async fn registering_an_xsp_leg_quotes_its_spxw_proxy_and_never_xsp() {
 
 #[tokio::test]
 async fn the_xsp_chain_is_the_spxw_chain_over_ten_with_own_terms_greeks() {
-    let state = demo::demo_state().await;
+    let state = demo::spx_only_state().await;
     let spx = chain(&state, "2026-10-16", "SPXW", None, ChainScope::default())
         .await
         .expect("the SPXW chain");
@@ -413,7 +413,7 @@ async fn the_xsp_chain_is_the_spxw_chain_over_ten_with_own_terms_greeks() {
 
 #[tokio::test]
 async fn a_fractional_xsp_strike_shows_only_once_it_is_modeled() {
-    let state = demo::demo_state().await;
+    let state = demo::spx_only_state().await;
     let strikes = |chain: &Value| -> Vec<f64> {
         chain["rows"]
             .as_array()
@@ -448,7 +448,7 @@ async fn a_fractional_xsp_strike_shows_only_once_it_is_modeled() {
     assert!(!strikes(&xsp_chain().await.unwrap()).contains(&half));
 
     let leg = model_contract(&xsp("2026-10-16", half, "put")).unwrap();
-    state.set_model_contracts(vec![leg]).await;
+    state.set_model_contracts(vec![leg]).await.unwrap();
     let pinned = xsp_chain().await.unwrap();
     assert!(strikes(&pinned).contains(&half), "{half} is modeled");
     assert_eq!(
@@ -460,7 +460,7 @@ async fn a_fractional_xsp_strike_shows_only_once_it_is_modeled() {
 
 #[tokio::test]
 async fn an_xsp_chain_on_an_am_root_or_another_underlying_is_refused() {
-    let state = demo::demo_state().await;
+    let state = demo::spx_only_state().await;
     let am = chain(
         &state,
         "2026-10-16",
@@ -506,7 +506,7 @@ async fn an_xsp_chain_on_an_am_root_or_another_underlying_is_refused() {
 /// The bundled synthetic book (`fixtures/demo/legs.csv`) instead of the
 /// anonymised fixtures `demo_state` serves.
 async fn demo_book_state() -> std::sync::Arc<AppState> {
-    let mut options = demo::demo_options();
+    let mut options = demo::spx_only_options();
     options.source_override = Some(wingspan_app::source::SourceRef::Csv {
         path: demo::demo_book_root().join("legs.csv"),
     });
@@ -582,9 +582,11 @@ async fn the_demo_xsp_hedge_is_a_tenth_of_its_spxw_proxy() {
 
 // -------------------------------------------------------------- warnings
 
-#[test]
-fn a_bad_proxy_quote_flags_the_xsp_leg_under_its_own_code() {
+#[tokio::test]
+async fn a_bad_proxy_quote_flags_the_xsp_leg_under_its_own_code() {
     use wingspan_pricing::PricingWarning;
+    let state = demo::spx_only_state().await;
+    let priced = state.priced().unwrap();
     let xsp_put = model_contract(&xsp("2026-12-18", 650.0, "put")).unwrap();
     let spxw_put = model_contract(&spxw("2026-12-18", 6500.0, "put")).unwrap();
     let other = model_contract(&spxw("2026-12-18", 6400.0, "put")).unwrap();
@@ -594,7 +596,7 @@ fn a_bad_proxy_quote_flags_the_xsp_leg_under_its_own_code() {
     };
 
     // The XSP leg priced off that quote is flagged, under its own code.
-    let views = dto::leg_pricing_warnings(&warning, [&xsp_put]);
+    let views = dto::leg_pricing_warnings(&priced, &warning, [&xsp_put]);
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].code, "iv_solve_failed");
     assert_eq!(views[0].contract.as_deref(), Some("XSP261218P650"));
@@ -604,15 +606,15 @@ fn a_bad_proxy_quote_flags_the_xsp_leg_under_its_own_code() {
     );
 
     // The SPXW proxy itself keeps the plain warning; an unrelated leg gets none.
-    let views = dto::leg_pricing_warnings(&warning, [&spxw_put]);
+    let views = dto::leg_pricing_warnings(&priced, &warning, [&spxw_put]);
     assert_eq!(views.len(), 1);
     assert_eq!(views[0].contract.as_deref(), Some("SPXW261218P6500"));
-    assert!(dto::leg_pricing_warnings(&warning, [&other]).is_empty());
+    assert!(dto::leg_pricing_warnings(&priced, &warning, [&other]).is_empty());
 
     // A warning keyed by the XSP code (vol_warnings) matches directly.
     let own = PricingWarning::MissingQuote {
         contract: "XSP261218P650".into(),
     };
-    let views = dto::leg_pricing_warnings(&own, [&xsp_put]);
+    let views = dto::leg_pricing_warnings(&priced, &own, [&xsp_put]);
     assert_eq!(views[0].message, "XSP261218P650: no quote in the snapshot");
 }

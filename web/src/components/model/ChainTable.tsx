@@ -16,7 +16,7 @@
 
 import { memo, useCallback, type ReactNode } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
-import type { ChainExpiry, ChainQuote, ChainRow, ChainUnderlying, OptionChainResponse, OptionContract } from '../../api/types'
+import type { ChainExpiry, ChainQuote, ChainRow, OptionChainResponse, OptionContract } from '../../api/types'
 import { fmtNumber, fmtQuote, fmtRatioPct } from '../../lib/format'
 import {
   contractKey,
@@ -256,7 +256,7 @@ export const ChainTable = memo(function ChainTable({
   onShowAll,
 }: ChainTableProps) {
   const spot = chain.spot
-  const units = chainUnits(chain.underlying)
+  const units = chainUnits(chain.underlying, chain.priced_from)
   const pinned = heldStrikes(chain.rows, positions, modelQty)
   const rows = visibleStrikes(chain.rows, spot, strikeCount, pinned)
   const indexOf = new Map(chain.rows.map((row, index) => [row.strike, index]))
@@ -454,8 +454,6 @@ export const ChainTable = memo(function ChainTable({
 
 export interface ChainSectionProps {
   listing: ChainExpiry
-  /** The index the chain is on; XSP renames the card (`XSP · … · PM`). */
-  underlying?: ChainUnderlying
   query: UseQueryResult<OptionChainResponse>
   positions: ReadonlyMap<string, number>
   modelQty: ReadonlyMap<string, number>
@@ -474,7 +472,6 @@ export interface ChainSectionProps {
  *  this chain is in — an error here stays inside this card. */
 export function ChainSection({
   listing,
-  underlying = 'SPX',
   query,
   positions,
   modelQty,
@@ -487,7 +484,7 @@ export function ChainSection({
   onCentre,
   sectionKey,
 }: ChainSectionProps) {
-  const title = sectionTitle(underlying === 'XSP' ? { ...listing, root: 'XSP', settlement: 'pm' } : listing)
+  const title = sectionTitle(listing)
   const hide = useCallback(() => onHide(sectionKey), [onHide, sectionKey])
   const centre = useCallback(() => onCentre(sectionKey), [onCentre, sectionKey])
   const chain = query.data

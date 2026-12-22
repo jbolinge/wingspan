@@ -180,7 +180,7 @@ describe('ModelTicket', () => {
         const [header, ...body] = within(table).getAllByRole('row')
         expect(within(header!).getByText('Total')).toHaveAttribute(
           'title',
-          "Position + model — what the risk graph draws. SPX-point exposure: an XSP leg counts 0.1 × its SPXW proxy's greeks.",
+          "Position + model — what the risk graph draws. SPX-point exposure: an XSP leg counts a tenth of an SPX contract.",
         )
         expect(body.map((row) => within(row).getByRole('rowheader').textContent)).toEqual([
           'Δ',

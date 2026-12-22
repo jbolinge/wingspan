@@ -46,7 +46,7 @@ async fn the_binary_serves_a_fake_terminal_on_the_port_it_prints() {
     let (terminal, banner) = start(&[]);
     assert!(
         banner.starts_with("fake Theta Terminal on http://127.0.0.1:")
-            && banner.contains("/v3 (options standard, indices standard)")
+            && banner.contains("/v3 (options standard, indices standard, stocks value)")
             && banner.contains("set [thetadata] base_url to it; Ctrl-C stops it"),
         "{banner}"
     );

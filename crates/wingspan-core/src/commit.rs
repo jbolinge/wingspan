@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{NaiveDate, NaiveDateTime};
 use rust_decimal::{Decimal, RoundingStrategy};
 
-use crate::contract::OptionContract;
+use crate::contract::{group_of, OptionContract};
 use crate::legs::{self, LegRow, LegSourceInfo};
 use crate::sheet::{self, Column, HeaderLayout, RowOrigin};
 use crate::warning::Severity;
@@ -84,18 +84,27 @@ pub struct CommitFees {
     pub per_contract: Decimal,
     /// XSP.
     pub per_contract_xsp: Decimal,
+    /// Everything else: stocks, ETFs, NDX and RUT.
+    pub per_contract_other: Decimal,
 }
 
 impl CommitFees {
     /// The fee for one contract of `contract`'s underlying.
     #[must_use]
     pub fn for_contract(&self, contract: &OptionContract) -> Decimal {
-        if contract.underlying == "XSP" {
-            self.per_contract_xsp
-        } else {
-            self.per_contract
+        match contract.underlying.as_str() {
+            "SPX" => self.per_contract,
+            "XSP" => self.per_contract_xsp,
+            _ => self.per_contract_other,
         }
     }
+}
+
+/// `SPX` -> `an SPX`, `AAPL` -> `an AAPL`, `TSLA` -> `a TSLA`. The two index
+/// tickers read letter by letter take `an`; the rest go by their first letter.
+fn with_article(symbol: &str) -> String {
+    let an = matches!(symbol, "SPX" | "NDX") || symbol.starts_with(['A', 'E', 'I', 'O', 'U']);
+    format!("{} {symbol}", if an { "an" } else { "a" })
 }
 
 /// One netted leg with the price it is booked at.
@@ -576,7 +585,8 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             return Err(CommitError::LaterActivity { latest });
         }
     }
-    let ids = legs::trade_ids(&rows, today);
+    let (ids, names): (Vec<String>, Vec<String>) =
+        legs::trade_names(&rows, today).into_iter().unzip();
     let (_, old_assembly_warnings) = legs::assemble(rows.clone(), &info_for(today), today);
     let old_errors = old_parse_warnings
         .iter()
@@ -709,12 +719,35 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
         }
     }
 
-    // ---- where the opening rows go
+    // ---- where the opening rows go: one trade is one underlying group (the
+    // book splits a trade that spans two, so the read-back would disagree).
+    let opening_groups: BTreeSet<&str> = openings
+        .iter()
+        .map(|o| group_of(&o.contract.underlying))
+        .collect();
+    if opening_groups.len() > 1 {
+        return Err(CommitError::Invalid(format!(
+            "one trade cannot hold options on {}; commit them one symbol at a time",
+            opening_groups
+                .iter()
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" and ")
+        )));
+    }
+    let opening_group = opening_groups.first().copied().unwrap_or_default();
     let target: Option<Target> = if openings.is_empty() {
         None
     } else if let Some(name) = &new_name {
         let id = crate::trade::Trade::slug(name, today);
-        if ids.contains(&id) {
+        if let Some(at) = ids.iter().position(|existing| *existing == id) {
+            let group = group_of(&rows[at].contract.underlying);
+            if group != opening_group {
+                return Err(CommitError::Invalid(format!(
+                    "a trade `{id}` already exists on {group}; give the {opening_group} legs \
+                     another name"
+                )));
+            }
             return Err(CommitError::Invalid(format!(
                 "a trade `{id}` already exists; add to it instead of naming a new one"
             )));
@@ -734,6 +767,14 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             .iter()
             .position(|id| *id == selected[0])
             .unwrap_or_default();
+        let group = group_of(&rows[first].contract.underlying);
+        if group != opening_group {
+            return Err(CommitError::Invalid(format!(
+                "{:?} is {} trade; give the {opening_group} legs a new trade name",
+                names[first],
+                with_article(group)
+            )));
+        }
         Some(Target::Existing {
             id: selected[0].clone(),
             first,
@@ -795,7 +836,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
 
     let (target_id, target_name, target_new) = match &target {
         Some(Target::New { name, id, .. }) => (id.clone(), name.clone(), true),
-        Some(Target::Existing { id, first }) => (id.clone(), rows[*first].trade.clone(), false),
+        Some(Target::Existing { id, first }) => (id.clone(), names[*first].clone(), false),
         None => (String::new(), String::new(), false),
     };
     let mut lines: Vec<CommitLine> = closes.into_iter().map(|(_, line)| line).collect();
@@ -1050,6 +1091,7 @@ mod tests {
         CommitFees {
             per_contract: dec!(1.26),
             per_contract_xsp: dec!(0.70),
+            per_contract_other: dec!(0.65),
         }
     }
 
@@ -1124,6 +1166,90 @@ mod tests {
         let p = plan(&i).unwrap();
         assert_eq!(p.fees, dec!(1.40));
         assert!(p.text.contains(",XSP261218P650,"));
+    }
+
+    #[test]
+    fn every_other_symbol_carries_the_other_fee() {
+        for (code, want) in [
+            ("SPXW261218P6500", dec!(1.26)),
+            ("SPX261218P6500", dec!(1.26)),
+            ("XSP261218P650", dec!(0.70)),
+            ("AAPL261218C200", dec!(0.65)),
+            ("NDXP261218P20000", dec!(0.65)),
+            ("RUT261218P2000", dec!(0.65)),
+        ] {
+            assert_eq!(fees().for_contract(&contract(code)), want, "{code}");
+        }
+    }
+
+    /// An equity trade commits and reads back; its legs cannot be opened into
+    /// another symbol's trade, by id, by name or in one new trade.
+    #[test]
+    fn a_trade_is_one_underlying_group() {
+        const STOCK: &str = "AAPL261218P192.5";
+        let base = opened(
+            "Hedge",
+            vec![leg(IC, -1, dec!(10)), leg("XSP261218P640", 2, dec!(1))],
+        );
+
+        let mut i = input(&base, vec![leg(STOCK, 1, dec!(2.5))]);
+        i.trade_ids = vec!["hedge-2026-12-11".into()];
+        assert_eq!(
+            plan(&i),
+            Err(CommitError::Invalid(
+                "\"Hedge\" is an SPX trade; give the AAPL legs a new trade name".into()
+            ))
+        );
+        // The same name on the same day is taken by the SPX trade.
+        i.trade_ids.clear();
+        i.new_trade_name = Some("Hedge".into());
+        assert!(
+            matches!(plan(&i), Err(CommitError::Invalid(m)) if m.contains("already exists on SPX"))
+        );
+        // One new trade cannot hold both.
+        let mut both = input(&base, vec![leg(STOCK, 1, dec!(2.5)), leg(IC2, 1, dec!(1))]);
+        both.new_trade_name = Some("Both".into());
+        assert!(matches!(plan(&both), Err(CommitError::Invalid(m)) if m.contains("AAPL and SPX")));
+
+        i.new_trade_name = Some("Stock".into());
+        let p = plan(&i).unwrap();
+        assert_eq!(p.fees, dec!(0.65));
+        assert_eq!(p.net_cash, dec!(-250.65));
+        assert_eq!(p.trades_open, 2);
+        assert!(p.text.contains(",AAPL261218P192.5,"));
+
+        // Selecting both trades still closes across them.
+        let mut close = input(&p.text, vec![leg(STOCK, -1, dec!(3)), leg(IC, 1, dec!(9))]);
+        close.trade_ids = vec!["hedge-2026-12-11".into(), "stock-2026-12-11".into()];
+        let closed = plan(&close).unwrap();
+        assert_eq!((closed.rows_closed, closed.rows_added), (2, 0));
+        assert_eq!(closed.trades_closed, 1, "Hedge still holds its XSP leg");
+    }
+
+    /// A trade the source mixed is two trades in the book; a commit into the
+    /// split-off one writes the source's own `#`, name and `Key` and still
+    /// reads back into it.
+    #[test]
+    fn a_commit_into_a_split_off_trade_reads_back_into_it() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,Hedge,,SELL,1,2026-12-01,10,,,,Open,1.26,2026-12-18,SPXW261218P6500,,Hedge 2026-12-01\n\
+             1,Hedge,,BUY,1,2026-12-01,2,,,,Open,0.65,2026-12-18,AAPL261218C200,,Hedge 2026-12-01\n"
+        );
+        let mut i = input(&text, vec![leg("AAPL261218C210", -1, dec!(1))]);
+        i.trade_ids = vec!["hedge-aapl-2026-12-01".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!(
+            p.trade,
+            Some(PlannedTrade {
+                id: "hedge-aapl-2026-12-01".into(),
+                name: "Hedge (AAPL)".into(),
+                is_new: false,
+            })
+        );
+        assert_eq!(p.trades_open, 2);
+        i.trade_ids = vec!["hedge-2026-12-01".into()];
+        assert!(matches!(plan(&i), Err(CommitError::Invalid(m)) if m.contains("is an SPX trade")));
     }
 
     #[test]
@@ -1976,7 +2102,7 @@ mod properties {
                 new_trade_name: name_it.then(|| "Fresh".to_string()),
                 today,
                 instant: today.and_hms_opt(9, 0, 0).unwrap(),
-                fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70) },
+                fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70), per_contract_other: dec!(0.65) },
                 refuse_later_activity: false,
             };
             let plan = match plan(&input) {
@@ -2092,7 +2218,7 @@ mod properties {
                     new_trade_name: None,
                     today: NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
                     instant: NaiveDate::from_ymd_opt(2026, 12, 11).unwrap().and_hms_opt(9, 0, 0).unwrap(),
-                    fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70) },
+                    fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70), per_contract_other: dec!(0.65) },
                     refuse_later_activity: false,
                 };
                 match step.mode {

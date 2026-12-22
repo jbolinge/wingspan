@@ -165,6 +165,9 @@ pub struct SnapshotDto {
     pub option_source: String,
     pub degraded: Vec<String>,
     pub spot: Option<SpotDto>,
+    /// The levels of the active index's proxied products (XSP) when a
+    /// provider gave one; `[]` otherwise. Additive since 0.9.0.
+    pub product_spots: Vec<SpotDto>,
     pub quote_count: usize,
     pub market_open: bool,
     /// `true` while the app is looking at a past instant (time travel): the
@@ -176,6 +179,18 @@ pub struct SnapshotDto {
     /// the demo). The setting, not a promise — which greeks really came from
     /// Theta Data is each aggregate's `greeks_source`. Additive since 0.8.0.
     pub greeks_mode: &'static str,
+}
+
+impl SpotDto {
+    #[must_use]
+    pub fn of(quote: &wingspan_core::market::UnderlyingQuote) -> Self {
+        Self {
+            symbol: quote.symbol.clone(),
+            last: money(quote.last),
+            change: quote.change.map(money).unwrap_or_default(),
+            as_of: quote.as_of,
+        }
+    }
 }
 
 impl SnapshotDto {
@@ -195,12 +210,8 @@ impl SnapshotDto {
             spot_source: snapshot.spot_source.clone(),
             option_source: snapshot.option_source.clone(),
             degraded: snapshot.degraded.clone(),
-            spot: Some(SpotDto {
-                symbol: snapshot.spot.symbol.clone(),
-                last: money(snapshot.spot.last),
-                change: snapshot.spot.change.map(money).unwrap_or_default(),
-                as_of: snapshot.spot.as_of,
-            }),
+            spot: Some(SpotDto::of(&snapshot.spot)),
+            product_spots: snapshot.product_spots.iter().map(SpotDto::of).collect(),
             quote_count: snapshot.quotes.len(),
             market_open,
             historical,
@@ -215,6 +226,38 @@ impl SnapshotDto {
         self.greeks_mode = mode.as_str();
         self
     }
+}
+
+// --------------------------------------------------- the active underlying
+
+/// `set_underlying`'s request — `PUT /api/v1/underlyings/active`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct SetUnderlyingRequest {
+    pub symbol: String,
+}
+
+/// `underlyings`, and what `set_underlying` answers. Additive since 0.9.0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnderlyingsResponse {
+    /// The active group: `"SPX"`, `"AAPL"`.
+    pub active: String,
+    /// What the active group lists, base first: `["SPX","XSP"]`, `["AAPL"]`.
+    pub products: Vec<String>,
+    /// What the numbers leave out for a stock (early exercise, dividends,
+    /// assignment); `null` for an index.
+    pub note: Option<String>,
+    /// Every group in the whole book, SPX first, then alphabetical. SPX and
+    /// the active one are always listed.
+    pub underlyings: Vec<BookUnderlyingDto>,
+    /// Non-SPX groups switched to, newest first, at most ten.
+    pub recent: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BookUnderlyingDto {
+    pub symbol: String,
+    pub open_trades: usize,
+    pub closed_trades: usize,
 }
 
 // ------------------------------------------------------------- time travel
@@ -366,6 +409,10 @@ pub struct LegDto {
     /// Which of `greeks` are Theta Data's (`"computed"`/`"thetadata"`).
     /// Additive since 0.8.0.
     pub greeks_source: GreeksSourceDto,
+    /// `"SPXW"` when an XSP leg had no quote of its own and was priced from
+    /// its proxy; absent otherwise. Additive since 0.9.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priced_from: Option<&'static str>,
 }
 
 /// Additive since 0.6.1: a holding whose contract expired before the
@@ -448,6 +495,8 @@ pub struct PortfolioStats {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TradesResponse {
     pub as_of: DateTime<Utc>,
+    /// The active underlying these trades are on. Additive since 0.9.0.
+    pub underlying: String,
     pub trades: Vec<TradeDto>,
     pub portfolio_all: PortfolioStats,
     pub warning_count: usize,
@@ -469,6 +518,8 @@ pub struct ClosedTotals {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ClosedTradesResponse {
+    /// The active underlying these trades are on. Additive since 0.9.0.
+    pub underlying: String,
     pub trades: Vec<TradeDto>,
     pub totals: ClosedTotals,
 }
@@ -599,6 +650,8 @@ pub struct TradeSourceAccountDto {
 pub struct AccountFeesDto {
     pub fee_per_contract: f64,
     pub fee_per_contract_xsp: f64,
+    /// Everything but SPX and XSP. Additive since 0.9.0.
+    pub fee_per_contract_other: f64,
 }
 
 impl AccountFeesDto {
@@ -607,6 +660,7 @@ impl AccountFeesDto {
         Self {
             fee_per_contract: money(fees.fee_per_contract),
             fee_per_contract_xsp: money(fees.fee_per_contract_xsp),
+            fee_per_contract_other: money(fees.fee_per_contract_other),
         }
     }
 }
@@ -670,6 +724,8 @@ pub struct CreateAccountRequest {
     pub fee_per_contract: Option<f64>,
     #[serde(default)]
     pub fee_per_contract_xsp: Option<f64>,
+    #[serde(default)]
+    pub fee_per_contract_other: Option<f64>,
     #[serde(default = "yes")]
     pub select: bool,
 }
@@ -692,6 +748,8 @@ pub struct UpdateAccountRequest {
     pub fee_per_contract: Option<f64>,
     #[serde(default)]
     pub fee_per_contract_xsp: Option<f64>,
+    #[serde(default)]
+    pub fee_per_contract_other: Option<f64>,
 }
 
 /// `delete_account`'s request (since 0.6.1).
@@ -1336,7 +1394,16 @@ pub fn expiry_kind(kind: ExpiryKind) -> &'static str {
     }
 }
 
-/// `chain_expirations` — `GET /api/v1/chain/expirations`.
+/// `chain_expirations`' optional request (additive since 0.9.0).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ChainExpirationsRequest {
+    /// The active underlying or a product of it (`XSP`); absent ⇒ the active
+    /// underlying.
+    #[serde(default)]
+    pub underlying: Option<String>,
+}
+
+/// `chain_expirations` — `GET /api/v1/chain/expirations[?underlying=XSP]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChainExpirationsResponse {
     /// When this list was fetched (a cached answer keeps its fetch time).
@@ -1364,15 +1431,13 @@ pub struct OptionChainRequest {
     /// that omits it gets `near`.
     #[serde(default)]
     pub scope: ChainScope,
-    /// The chain's underlying (additive since 0.5.0). Absent ⇒ the
-    /// configured one (SPX). `"XSP"` asks for the SPX chain of
-    /// `(expiry, root)` seen as Mini-SPX — strikes, spot, forward and prices
-    /// ÷ 10, contracts on root `XSP` (PM), greeks in the XSP option's own
-    /// points; see [`crate::state::OptionChain::as_product`]. `root` is still
-    /// the SPX listing's PM root (`SPXW`; `XSP` is accepted as an alias); an
-    /// AM root is a `bad-request`, since XSP has none. Anything other than
-    /// the configured underlying or a product proxied to it is a
-    /// `bad-request`.
+    /// The chain's underlying (additive since 0.5.0). Absent ⇒ the active
+    /// one. `"XSP"` (while SPX is active) is XSP's own chain on root `XSP`;
+    /// `SPXW` is accepted as an alias of that root, and an AM root is a
+    /// `bad-request`, since XSP has none. When no provider has XSP quotes the
+    /// answer is the SPXW chain ÷ 10, marked
+    /// [`OptionChainResponse::priced_from`]. Anything other than the active
+    /// underlying or a product of it is a `bad-request`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underlying: Option<String>,
 }
@@ -1398,8 +1463,8 @@ pub struct ChainQuoteDto {
     /// proxy's — against these own-terms greeks that is delta × 0.1, gamma
     /// × 0.01, theta × 1 and vega × 1.
     pub greeks: Option<Greeks>,
-    /// `null` on an XSP chain: the provider's numbers are the SPX
-    /// contract's.
+    /// `null` on an XSP chain built from the proxy: those numbers are the
+    /// SPX contract's.
     pub volume: Option<u64>,
     pub open_interest: Option<u64>,
     pub quote_as_of: DateTime<Utc>,
@@ -1445,6 +1510,10 @@ pub struct OptionChainResponse {
     /// The chain's greeks' origins, merged over every side with greeks
     /// ([`chain_greeks_source`]). Additive since 0.8.0.
     pub greeks_source: GreeksSourceDto,
+    /// `"SPXW"` when an XSP chain was built from the proxy's (÷ 10); absent
+    /// otherwise. Additive since 0.9.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priced_from: Option<&'static str>,
 }
 
 impl ChainQuoteDto {
@@ -1576,8 +1645,9 @@ pub fn trade_dto(
     let mut worst_staleness: Option<i64> = None;
     let mut staleness_partial = false;
     for leg in &assembled.position.legs {
-        // In the leg's own terms: an XSP leg shows its SPXW proxy's bid/ask ÷ 10.
-        let quote = priced.quotes.quote_for(&leg.contract);
+        // In the leg's own terms: an XSP leg priced through its SPXW proxy
+        // shows the proxy's bid/ask ÷ 10.
+        let quote = priced.quote_for(&leg.contract);
         let quote = quote.as_deref();
         let (analytics, flags) = priced.market.leg_analytics_with(
             &wingspan_pricing::PositionLeg {
@@ -1607,6 +1677,7 @@ pub fn trade_dto(
             quote_as_of: quote.map(|q| q.as_of),
             quote_source: quote.map(|_| priced.snapshot.option_source.clone()),
             greeks_source: GreeksSourceDto::of_flags(flags),
+            priced_from: priced.priced_from(&leg.contract),
         });
     }
 
@@ -1626,7 +1697,7 @@ pub fn trade_dto(
         .market
         .warnings
         .iter()
-        .flat_map(|w| leg_pricing_warnings(w, contracts.iter().copied()));
+        .flat_map(|w| leg_pricing_warnings(priced, w, contracts.iter().copied()));
     for mut view in market_views.chain(held_leg_warnings(priced, contracts.iter().copied())) {
         view.trade_id = Some(assembled.trade.id.clone());
         if !warnings.contains(&view) {
@@ -1781,13 +1852,14 @@ fn quarantined_dtos(assembled: &AssembledTrade) -> Vec<QuarantinedOrderDto> {
 /// The views of one market-side pricing warning that concern `legs`.
 ///
 /// Market warnings (forward calibration, IV solve) are keyed by the *quoted*
-/// contract. A leg matches its own code directly; a proxied (XSP) leg also
-/// matches its SPXW [pricing proxy](OptionContract::pricing_proxy), and the
-/// view is then re-keyed to the leg's own code and says which quote it came
+/// contract. A leg matches its own code directly; an XSP leg **priced through
+/// its proxy** ([`PricedMarket::is_proxy_priced`]) also matches its SPXW
+/// [pricing proxy](OptionContract::pricing_proxy), and the view is then re-keyed to the leg's own code and says which quote it came
 /// through — `XSP261218P650: implied vol not solved (…) (via SPXW261218P6500)`
 /// — so a bad proxy quote flags the XSP trade priced off it, under the
 /// contract the user holds.
 pub fn leg_pricing_warnings<'a>(
+    priced: &PricedMarket,
     warning: &PricingWarning,
     legs: impl IntoIterator<Item = &'a OptionContract>,
 ) -> Vec<WarningView> {
@@ -1799,7 +1871,10 @@ pub fn leg_pricing_warnings<'a>(
         let own = leg.to_tos_code();
         let view = if own == quoted {
             pricing_warning(warning)
-        } else if leg.is_proxied() && leg.proxy_contract().to_tos_code() == quoted {
+        } else if leg.is_proxied()
+            && leg.proxy_contract().to_tos_code() == quoted
+            && priced.is_proxy_priced(leg)
+        {
             via_proxy(warning, &own, quoted)
         } else {
             continue;
@@ -1818,14 +1893,14 @@ pub fn leg_pricing_warnings<'a>(
 /// For every contract not yet settled at the snapshot instant (`t > 0`):
 ///
 /// * `missing_quote` (warn) when the snapshot has no quote for it — for an
-///   XSP contract, none for its SPXW proxy — so its mark is the model's
+///   XSP contract, none for its SPXW proxy either — so its mark is the model's
 ///   value alone;
 /// * `vol_fallback` (info) when it is priced off a neighbouring contract's
 ///   vol or the configured fallback vol, `vol_interpolated` (info) when its
 ///   vol is interpolated on its own smile
 ///   ([`Valuation::vol_warnings`](wingspan_pricing::Valuation::vol_warnings)).
 ///
-/// A proxied (XSP) contract's message ends `(via SPXW…)`, the same marker a
+/// The message of an XSP contract priced through its proxy ends `(via SPXW…)`, the same marker a
 /// market warning re-keyed by [`leg_pricing_warnings`] carries.
 ///
 /// A held contract that has **already settled** at the snapshot instant (an
@@ -1852,7 +1927,7 @@ pub fn held_leg_warnings<'a>(
             continue;
         }
         let mut found = Vec::new();
-        if priced.quotes.quote_for(contract).is_none() {
+        if priced.quote_for(contract).is_none() {
             found.push(PricingWarning::MissingQuote {
                 contract: contract.to_tos_code(),
             });
@@ -1866,7 +1941,7 @@ pub fn held_leg_warnings<'a>(
                 .filter(|w| !matches!(w, PricingWarning::MissingQuote { .. })),
         );
         for warning in &found {
-            let view = if contract.is_proxied() {
+            let view = if priced.is_proxy_priced(contract) {
                 via_proxy(
                     warning,
                     &contract.to_tos_code(),
@@ -2091,6 +2166,7 @@ mod tests {
                 })
                 .collect(),
             forwards: BTreeMap::new(),
+            product_spots: Vec::new(),
         }
     }
 

@@ -3,10 +3,10 @@
   "portfolio_all": {
     "count": 3,
     "greeks": {
-      "delta": -13.845869,
-      "gamma": -0.106043,
-      "theta": 275.123328,
-      "vega": -1245.219168
+      "delta": -14.130186,
+      "gamma": -0.105865,
+      "theta": 272.316145,
+      "vega": -1227.956118
     },
     "greeks_source": {
       "delta": "computed",
@@ -14,9 +14,9 @@
       "theta": "computed",
       "vega": "computed"
     },
-    "pnl_open": 1705.0,
-    "pnl_total": 1679.8,
-    "weighted_vega": -1087.698872,
+    "pnl_open": 1935.0,
+    "pnl_total": 1909.8,
+    "weighted_vega": -1078.650921,
     "weighted_vega_reference": "30d"
   },
   "trades": [
@@ -306,10 +306,10 @@
       "expired_legs": [],
       "fees": 12.6,
       "greeks": {
-        "delta": -7.438402,
-        "gamma": 0.013532,
-        "theta": -61.92931,
-        "vega": 595.809075
+        "delta": -7.722718,
+        "gamma": 0.01371,
+        "theta": -64.736493,
+        "vega": 613.072124
       },
       "greeks_source": {
         "delta": "computed",
@@ -320,9 +320,9 @@
       "id": "xsp-hedge-2026-08-26",
       "legs": [
         {
-          "ask": 3.665,
+          "ask": 3.9,
           "avg_cost": 3.8,
-          "bid": 3.635,
+          "bid": 3.86,
           "contract": {
             "expiry": "2026-12-18",
             "multiplier": 100,
@@ -336,10 +336,10 @@
           },
           "dte": 109,
           "greeks": {
-            "delta": -0.007438,
+            "delta": -0.007723,
             "gamma": 0.000014,
-            "theta": -0.061929,
-            "vega": 0.595809
+            "theta": -0.064736,
+            "vega": 0.613072
           },
           "greeks_source": {
             "delta": "computed",
@@ -347,8 +347,8 @@
             "theta": "computed",
             "vega": "computed"
           },
-          "iv": 0.244998,
-          "mark": 3.65,
+          "iv": 0.248828,
+          "mark": 3.88,
           "qty": 10,
           "quote_as_of": "2026-08-31T16:00:00Z",
           "quote_source": "fixture"
@@ -356,19 +356,20 @@
       ],
       "name": "XSP Hedge",
       "opened_on": "2026-08-26",
-      "pnl_open": -150.0,
-      "pnl_pct": -4.2789,
-      "pnl_total": -162.6,
+      "pnl_open": 80.0,
+      "pnl_pct": 1.7737,
+      "pnl_total": 67.4,
       "quarantined": [],
       "realized": 0.0,
       "staleness_partial": false,
       "staleness_secs": 0,
       "status": "open",
       "structure": "10x XSP 650P DEC26",
-      "value": 3650.0,
+      "value": 3880.0,
       "warnings": [],
-      "weighted_vega": 312.276894
+      "weighted_vega": 321.324845
     }
   ],
+  "underlying": "SPX",
   "warning_count": 0
 }

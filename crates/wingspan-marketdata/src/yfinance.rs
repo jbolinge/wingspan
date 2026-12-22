@@ -34,7 +34,9 @@
 //! Friday) plus, on a third Friday, an `SPX`/AM `monthly` entry. A third
 //! Friday that Yahoo lists is therefore offered under both roots, and a
 //! monthly that the exchange moved to the Thursday for a Friday holiday is
-//! labelled `SPXW` weekly (its `SPX` section is not offered).
+//! labelled `SPXW` weekly (its `SPX` section is not offered). An underlying
+//! with one PM root (XSP, a stock) needs no inference: every date is that
+//! root's, once.
 //!
 //! The inference stops at the listing. Every contract that is actually
 //! *quoted* takes its root, expiry, strike, right and settlement from its own
@@ -54,11 +56,15 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, NaiveDate, Utc, Weekday};
+use futures::future::join_all;
 use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
-use wingspan_core::contract::{settlement_for_root, weekly_root, OptionContract, Right};
+use wingspan_core::contract::{
+    has_single_pm_root, index_proxy, is_index, settlement_for_root, share_class, weekly_root,
+    OptionContract, Right, Settlement,
+};
 use wingspan_core::market::{Health, OptionQuote, UnderlyingQuote};
 
 use crate::clock::{system_clock, Clock};
@@ -88,8 +94,9 @@ pub const DEFAULT_DELAY_MINUTES: i64 = 15;
 /// uncancellable wait.
 pub const BRIDGE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// The multiplier of every contract this provider quotes: the SPX family is
-/// the only one with a settlement rule (`settlement_for_root`), and it is 100.
+/// The multiplier of every contract this provider quotes: the roots with a
+/// settlement rule (`settlement_for_root`) are index options and unadjusted
+/// stock options, and both are 100.
 const CONTRACT_MULTIPLIER: u32 = 100;
 
 /// The failure modes worth distinguishing to a user.
@@ -199,12 +206,18 @@ impl YFinanceConfig {
         self
     }
 
+    /// Yahoo's symbol for an underlying: the override if there is one, `^XSP`
+    /// for an index, `AAPL` for a stock, `BRK-B` for a share class.
     #[must_use]
     pub fn yahoo_symbol(&self, underlying: &str) -> String {
         self.symbols
             .get(underlying)
             .cloned()
-            .unwrap_or_else(|| underlying.to_string())
+            .unwrap_or_else(|| match share_class(underlying) {
+                Some((base, class)) => format!("{base}-{class}"),
+                None if is_index(underlying) => format!("^{underlying}"),
+                None => underlying.to_string(),
+            })
     }
 }
 
@@ -719,18 +732,53 @@ impl OptionQuoteSource for YFinance {
         if contracts.is_empty() {
             return Ok(Vec::new());
         }
-        let underlying = contracts[0].underlying.clone();
-        let outcome = self.call(&underlying, false, contracts).await?;
-        for warning in &outcome.warnings {
-            tracing::debug!(provider = YFINANCE, "{warning}");
+        // One Yahoo symbol per call: a batch may hold SPX and XSP contracts,
+        // and a chain asked of `^SPX` answers nothing about XSP.
+        let mut groups: BTreeMap<&str, Vec<OptionContract>> = BTreeMap::new();
+        for contract in contracts {
+            groups
+                .entry(contract.underlying.as_str())
+                .or_default()
+                .push(contract.clone());
         }
-        if outcome.quotes.is_empty() {
+        let answers = join_all(
+            groups
+                .iter()
+                .map(|(underlying, group)| self.call_inner(underlying, false, group)),
+        )
+        .await;
+        // XSP can always be priced off SPXW, so beside anything else its
+        // failure costs only its own quotes.
+        let main = groups.keys().any(|u| index_proxy(u).is_none());
+        let mut quotes = Vec::with_capacity(contracts.len());
+        for (underlying, answer) in groups.keys().zip(answers) {
+            match answer {
+                Ok(outcome) => {
+                    for warning in &outcome.warnings {
+                        tracing::debug!(provider = YFINANCE, "{warning}");
+                    }
+                    quotes.extend(outcome.quotes);
+                }
+                Err(err) if main && index_proxy(underlying).is_some() => {
+                    tracing::debug!(provider = YFINANCE, %err, underlying, "no quotes of its own");
+                }
+                Err(err) => {
+                    self.record(Some(err.to_string()));
+                    return Err(err.into());
+                }
+            }
+        }
+        self.record(None);
+        if !quotes
+            .iter()
+            .any(|q: &OptionQuote| !main || !q.contract.is_proxied())
+        {
             return Err(crate::error::MarketDataError::NoData {
                 provider: YFINANCE,
                 detail: format!("Yahoo listed none of the {} contracts", contracts.len()),
             });
         }
-        Ok(outcome.quotes)
+        Ok(quotes)
     }
 
     /// Yahoo's dates with the roots the calendar implies — see the module docs
@@ -817,7 +865,8 @@ fn is_third_friday(date: NaiveDate) -> bool {
 }
 
 /// The expirations Yahoo's bare dates stand for: one `SPXW`/PM entry per date
-/// and, on a third Friday, an `SPX`/AM monthly beside it.
+/// and, on a third Friday, an `SPX`/AM monthly beside it — or, for an
+/// underlying with one root, one entry per date.
 ///
 /// This is the calendar inference the module docs describe — the only place a
 /// root is guessed, and only for the listing. Dates that do not parse are
@@ -830,6 +879,15 @@ fn infer_expirations(underlying: &str, dates: &[String]) -> Vec<ChainExpiry> {
         let Ok(expiry) = NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
             continue;
         };
+        if has_single_pm_root(underlying) {
+            out.push(ChainExpiry {
+                expiry,
+                root: underlying.to_string(),
+                settlement: Settlement::Pm,
+                kind: ExpiryKind::of_single_root(expiry),
+            });
+            continue;
+        }
         let third_friday = is_third_friday(expiry);
         let mut push = |root: &str, kind: ExpiryKind| {
             if let Some(settlement) = settlement_for_root(underlying, root) {
@@ -1180,11 +1238,50 @@ mod tests {
     }
 
     #[test]
+    fn a_single_root_lists_every_date_once() {
+        for symbol in ["XSP", "AAPL"] {
+            let listed = infer_expirations(
+                symbol,
+                &dates(&["2026-10-19", "2026-10-16", "2026-10-02", "2026-10-16"]),
+            );
+            assert_eq!(
+                summary(&listed),
+                [
+                    ("2026-10-02", ExpiryKind::Weekly),
+                    ("2026-10-16", ExpiryKind::Monthly),
+                    ("2026-10-19", ExpiryKind::Daily),
+                ]
+                .map(|(date, kind)| (
+                    date.to_string(),
+                    symbol,
+                    Settlement::Pm,
+                    kind
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn yahoo_spells_an_index_with_a_caret_and_a_share_class_with_a_dash() {
+        let mut config = YFinanceConfig::new("/tmp");
+        for (symbol, yahoo) in [
+            ("SPX", "^SPX"),
+            ("XSP", "^XSP"),
+            ("AAPL", "AAPL"),
+            ("BRKB", "BRK-B"),
+        ] {
+            assert_eq!(config.yahoo_symbol(symbol), yahoo);
+        }
+        config.symbols.insert("AAPL".into(), "AAPL.X".into());
+        assert_eq!(config.yahoo_symbol("AAPL"), "AAPL.X");
+    }
+
+    #[test]
     fn an_unreadable_date_or_an_unknown_underlying_lists_nothing() {
         let listed = infer_expirations("SPX", &dates(&["soon", "2026-13-40", ""]));
         assert!(listed.is_empty());
         // No settlement rule for the root, so no guess at one.
-        assert!(infer_expirations("NDX", &dates(&["2026-10-16"])).is_empty());
+        assert!(infer_expirations("VIX", &dates(&["2026-10-16"])).is_empty());
     }
 
     /// What the bridge sends for `list_expirations`, with a date it should not

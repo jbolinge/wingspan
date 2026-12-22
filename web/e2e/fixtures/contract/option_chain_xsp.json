@@ -3,7 +3,7 @@
   "degraded": [],
   "dte": 109,
   "expiry": "2026-12-18",
-  "forward": 781.517537,
+  "forward": 781.537778,
   "greeks_source": {
     "delta": "computed",
     "gamma": "computed",
@@ -14,8 +14,8 @@
   "rows": [
     {
       "call": {
-        "ask": 196.34,
-        "bid": 194.78,
+        "ask": 196.49,
+        "bid": 194.93,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -28,10 +28,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.968613,
-          "gamma": 0.000522,
-          "theta": -0.071751,
-          "vega": 0.270589
+          "delta": 0.966808,
+          "gamma": 0.000541,
+          "theta": -0.074363,
+          "vega": 0.28532
         },
         "greeks_source": {
           "delta": "computed",
@@ -39,17 +39,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.288768,
-        "iv_hint": 0.29297,
-        "last": 195.56,
-        "mark": 195.56,
-        "open_interest": null,
+        "iv": 0.293465,
+        "iv_hint": 0.297094,
+        "last": 195.71,
+        "mark": 195.71,
+        "open_interest": 550,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 707
       },
       "put": {
-        "ask": 1.5,
-        "bid": 1.49,
+        "ask": 1.62,
+        "bid": 1.6,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -62,10 +62,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.029419,
-          "gamma": 0.000539,
-          "theta": -0.03596,
-          "vega": 0.283626
+          "delta": -0.030994,
+          "gamma": 0.000555,
+          "theta": -0.038067,
+          "vega": 0.296159
         },
         "greeks_source": {
           "delta": "computed",
@@ -73,20 +73,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.292904,
-        "iv_hint": 0.29297,
-        "last": 1.495,
-        "mark": 1.495,
-        "open_interest": null,
+        "iv": 0.296892,
+        "iv_hint": 0.297094,
+        "last": 1.61,
+        "mark": 1.61,
+        "open_interest": 449,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 145
       },
       "strike": 585.0
     },
     {
       "call": {
-        "ask": 191.495,
-        "bid": 189.965,
+        "ask": 191.65,
+        "bid": 190.13,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -99,10 +99,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.966358,
-          "gamma": 0.000563,
-          "theta": -0.074105,
-          "vega": 0.2887
+          "delta": 0.964428,
+          "gamma": 0.000583,
+          "theta": -0.076829,
+          "vega": 0.304162
         },
         "greeks_source": {
           "delta": "computed",
@@ -110,17 +110,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.285463,
-        "iv_hint": 0.289289,
-        "last": 190.73,
-        "mark": 190.73,
-        "open_interest": null,
+        "iv": 0.290207,
+        "iv_hint": 0.293386,
+        "last": 190.89,
+        "mark": 190.89,
+        "open_interest": 3845,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2020
       },
       "put": {
-        "ask": 1.61,
-        "bid": 1.6,
+        "ask": 1.74,
+        "bid": 1.72,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -133,10 +133,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.031656,
-          "gamma": 0.00058,
-          "theta": -0.037703,
-          "vega": 0.301371
+          "delta": -0.033358,
+          "gamma": 0.000597,
+          "theta": -0.039931,
+          "vega": 0.314677
         },
         "greeks_source": {
           "delta": "computed",
@@ -144,20 +144,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.28933,
-        "iv_hint": 0.289289,
-        "last": 1.605,
-        "mark": 1.605,
-        "open_interest": null,
+        "iv": 0.29341,
+        "iv_hint": 0.293386,
+        "last": 1.73,
+        "mark": 1.73,
+        "open_interest": 4160,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2890
       },
       "strike": 590.0
     },
     {
       "call": {
-        "ask": 186.655,
-        "bid": 185.165,
+        "ask": 186.81,
+        "bid": 185.33,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -170,10 +170,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.963909,
-          "gamma": 0.000607,
-          "theta": -0.076556,
-          "vega": 0.308019
+          "delta": 0.961993,
+          "gamma": 0.000627,
+          "theta": -0.079207,
+          "vega": 0.323092
         },
         "greeks_source": {
           "delta": "computed",
@@ -181,17 +181,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.28221,
-        "iv_hint": 0.285605,
-        "last": 185.91,
-        "mark": 185.91,
-        "open_interest": null,
+        "iv": 0.286668,
+        "iv_hint": 0.289676,
+        "last": 186.07,
+        "mark": 186.07,
+        "open_interest": 88,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 837
       },
       "put": {
-        "ask": 1.72,
-        "bid": 1.71,
+        "ask": 1.86,
+        "bid": 1.84,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -204,10 +204,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.033948,
-          "gamma": 0.000622,
-          "theta": -0.039368,
-          "vega": 0.319252
+          "delta": -0.035778,
+          "gamma": 0.00064,
+          "theta": -0.041709,
+          "vega": 0.333311
         },
         "greeks_source": {
           "delta": "computed",
@@ -215,20 +215,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.285513,
-        "iv_hint": 0.285605,
-        "last": 1.715,
-        "mark": 1.715,
-        "open_interest": null,
+        "iv": 0.289672,
+        "iv_hint": 0.289676,
+        "last": 1.85,
+        "mark": 1.85,
+        "open_interest": 151,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 275
       },
       "strike": 595.0
     },
     {
       "call": {
-        "ask": 181.815,
-        "bid": 180.365,
+        "ask": 181.99,
+        "bid": 180.53,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -241,10 +241,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.961402,
-          "gamma": 0.000654,
-          "theta": -0.078917,
-          "vega": 0.327433
+          "delta": 0.959361,
+          "gamma": 0.000675,
+          "theta": -0.081667,
+          "vega": 0.343183
         },
         "greeks_source": {
           "delta": "computed",
@@ -252,17 +252,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.278675,
-        "iv_hint": 0.281919,
-        "last": 181.09,
-        "mark": 181.09,
-        "open_interest": null,
+        "iv": 0.28317,
+        "iv_hint": 0.285965,
+        "last": 181.26,
+        "mark": 181.26,
+        "open_interest": 2355,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2670
       },
       "put": {
-        "ask": 1.845,
-        "bid": 1.835,
+        "ask": 1.99,
+        "bid": 1.97,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -275,10 +275,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.036509,
-          "gamma": 0.000669,
-          "theta": -0.041212,
-          "vega": 0.338869
+          "delta": -0.038395,
+          "gamma": 0.000687,
+          "theta": -0.043571,
+          "vega": 0.3531
         },
         "greeks_source": {
           "delta": "computed",
@@ -286,20 +286,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.281919,
-        "iv_hint": 0.281919,
-        "last": 1.84,
-        "mark": 1.84,
-        "open_interest": null,
+        "iv": 0.285987,
+        "iv_hint": 0.285965,
+        "last": 1.98,
+        "mark": 1.98,
+        "open_interest": 1850,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 4365
       },
       "strike": 600.0
     },
     {
       "call": {
-        "ask": 176.99,
-        "bid": 175.58,
+        "ask": 177.17,
+        "bid": 175.75,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -312,10 +312,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.958621,
-          "gamma": 0.000704,
-          "theta": -0.081442,
-          "vega": 0.348566
+          "delta": 0.956528,
+          "gamma": 0.000725,
+          "theta": -0.084199,
+          "vega": 0.364404
         },
         "greeks_source": {
           "delta": "computed",
@@ -323,17 +323,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.275319,
-        "iv_hint": 0.278231,
-        "last": 176.285,
-        "mark": 176.285,
-        "open_interest": null,
+        "iv": 0.279688,
+        "iv_hint": 0.282253,
+        "last": 176.46,
+        "mark": 176.46,
+        "open_interest": 690,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 231
       },
       "put": {
-        "ask": 1.98,
-        "bid": 1.96,
+        "ask": 2.13,
+        "bid": 2.11,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -346,10 +346,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.039204,
-          "gamma": 0.000718,
-          "theta": -0.04305,
-          "vega": 0.359141
+          "delta": -0.041212,
+          "gamma": 0.000737,
+          "theta": -0.045505,
+          "vega": 0.374016
         },
         "greeks_source": {
           "delta": "computed",
@@ -357,20 +357,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.278217,
-        "iv_hint": 0.278231,
-        "last": 1.97,
-        "mark": 1.97,
-        "open_interest": null,
+        "iv": 0.282331,
+        "iv_hint": 0.282253,
+        "last": 2.12,
+        "mark": 2.12,
+        "open_interest": 589,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 570
       },
       "strike": 605.0
     },
     {
       "call": {
-        "ask": 172.17,
-        "bid": 170.8,
+        "ask": 172.36,
+        "bid": 170.98,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -383,10 +383,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.955702,
-          "gamma": 0.000758,
-          "theta": -0.083948,
-          "vega": 0.370323
+          "delta": 0.953489,
+          "gamma": 0.000779,
+          "theta": -0.086789,
+          "vega": 0.386727
         },
         "greeks_source": {
           "delta": "computed",
@@ -394,17 +394,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.271821,
-        "iv_hint": 0.274541,
-        "last": 171.485,
-        "mark": 171.485,
-        "open_interest": null,
+        "iv": 0.276203,
+        "iv_hint": 0.278539,
+        "last": 171.67,
+        "mark": 171.67,
+        "open_interest": 45,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 4140
       },
       "put": {
-        "ask": 2.12,
-        "bid": 2.1,
+        "ask": 2.27,
+        "bid": 2.25,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -417,10 +417,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.042107,
-          "gamma": 0.000771,
-          "theta": -0.044956,
-          "vega": 0.380572
+          "delta": -0.044104,
+          "gamma": 0.00079,
+          "theta": -0.04734,
+          "vega": 0.395085
         },
         "greeks_source": {
           "delta": "computed",
@@ -428,20 +428,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.274539,
-        "iv_hint": 0.274541,
-        "last": 2.11,
-        "mark": 2.11,
-        "open_interest": null,
+        "iv": 0.278429,
+        "iv_hint": 0.278539,
+        "last": 2.26,
+        "mark": 2.26,
+        "open_interest": 4040,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1335
       },
       "strike": 610.0
     },
     {
       "call": {
-        "ask": 167.365,
-        "bid": 166.035,
+        "ask": 167.56,
+        "bid": 166.22,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -454,10 +454,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.9525,
-          "gamma": 0.000816,
-          "theta": -0.086589,
-          "vega": 0.39371
+          "delta": 0.950239,
+          "gamma": 0.000837,
+          "theta": -0.089425,
+          "vega": 0.410125
         },
         "greeks_source": {
           "delta": "computed",
@@ -465,17 +465,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.268442,
-        "iv_hint": 0.270849,
-        "last": 166.7,
-        "mark": 166.7,
-        "open_interest": null,
+        "iv": 0.272694,
+        "iv_hint": 0.274825,
+        "last": 166.89,
+        "mark": 166.89,
+        "open_interest": 228,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 525
       },
       "put": {
-        "ask": 2.27,
-        "bid": 2.25,
+        "ask": 2.43,
+        "bid": 2.41,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -488,10 +488,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.045223,
-          "gamma": 0.000828,
-          "theta": -0.046917,
-          "vega": 0.403137
+          "delta": -0.047338,
+          "gamma": 0.000847,
+          "theta": -0.049385,
+          "vega": 0.418204
         },
         "greeks_source": {
           "delta": "computed",
@@ -499,20 +499,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.270865,
-        "iv_hint": 0.270849,
-        "last": 2.26,
-        "mark": 2.26,
-        "open_interest": null,
+        "iv": 0.274784,
+        "iv_hint": 0.274825,
+        "last": 2.42,
+        "mark": 2.42,
+        "open_interest": 291,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 864
       },
       "strike": 615.0
     },
     {
       "call": {
-        "ask": 162.57,
-        "bid": 161.27,
+        "ask": 162.77,
+        "bid": 161.47,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -525,10 +525,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.949147,
-          "gamma": 0.000877,
-          "theta": -0.08919,
-          "vega": 0.417696
+          "delta": 0.946772,
+          "gamma": 0.000899,
+          "theta": -0.092094,
+          "vega": 0.434575
         },
         "greeks_source": {
           "delta": "computed",
@@ -536,17 +536,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.264902,
-        "iv_hint": 0.267156,
-        "last": 161.92,
-        "mark": 161.92,
-        "open_interest": null,
+        "iv": 0.269149,
+        "iv_hint": 0.27111,
+        "last": 162.12,
+        "mark": 162.12,
+        "open_interest": 2235,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1110
       },
       "put": {
-        "ask": 2.43,
-        "bid": 2.41,
+        "ask": 2.6,
+        "bid": 2.58,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -559,10 +559,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.048559,
-          "gamma": 0.000889,
-          "theta": -0.048923,
-          "vega": 0.426812
+          "delta": -0.050789,
+          "gamma": 0.000908,
+          "theta": -0.051464,
+          "vega": 0.442376
         },
         "greeks_source": {
           "delta": "computed",
@@ -570,20 +570,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.267176,
-        "iv_hint": 0.267156,
-        "last": 2.42,
-        "mark": 2.42,
-        "open_interest": null,
+        "iv": 0.27111,
+        "iv_hint": 0.27111,
+        "last": 2.59,
+        "mark": 2.59,
+        "open_interest": 2550,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2805
       },
       "strike": 620.0
     },
     {
       "call": {
-        "ask": 157.785,
-        "bid": 156.525,
+        "ask": 157.99,
+        "bid": 156.73,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -596,10 +596,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.9455,
-          "gamma": 0.000943,
-          "theta": -0.091896,
-          "vega": 0.443235
+          "delta": 0.943081,
+          "gamma": 0.000964,
+          "theta": -0.094785,
+          "vega": 0.460057
         },
         "greeks_source": {
           "delta": "computed",
@@ -607,17 +607,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.261433,
-        "iv_hint": 0.263462,
-        "last": 157.155,
-        "mark": 157.155,
-        "open_interest": null,
+        "iv": 0.265553,
+        "iv_hint": 0.267396,
+        "last": 157.36,
+        "mark": 157.36,
+        "open_interest": 830,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 819
       },
       "put": {
-        "ask": 2.6,
-        "bid": 2.58,
+        "ask": 2.78,
+        "bid": 2.76,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -630,10 +630,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.052121,
-          "gamma": 0.000954,
-          "theta": -0.050959,
-          "vega": 0.451574
+          "delta": -0.054463,
+          "gamma": 0.000973,
+          "theta": -0.053566,
+          "vega": 0.467584
         },
         "greeks_source": {
           "delta": "computed",
@@ -641,20 +641,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.263456,
-        "iv_hint": 0.263462,
-        "last": 2.59,
-        "mark": 2.59,
-        "open_interest": null,
+        "iv": 0.267396,
+        "iv_hint": 0.267396,
+        "last": 2.77,
+        "mark": 2.77,
+        "open_interest": 729,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 94
       },
       "strike": 625.0
     },
     {
       "call": {
-        "ask": 153.01,
-        "bid": 151.79,
+        "ask": 153.23,
+        "bid": 152.01,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -667,10 +667,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.941621,
-          "gamma": 0.001014,
-          "theta": -0.094615,
-          "vega": 0.469813
+          "delta": 0.93903,
+          "gamma": 0.001035,
+          "theta": -0.097627,
+          "vega": 0.487414
         },
         "greeks_source": {
           "delta": "computed",
@@ -678,17 +678,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.257898,
-        "iv_hint": 0.259767,
-        "last": 152.4,
-        "mark": 152.4,
-        "open_interest": null,
+        "iv": 0.2621,
+        "iv_hint": 0.263683,
+        "last": 152.62,
+        "mark": 152.62,
+        "open_interest": 745,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1760
       },
       "put": {
-        "ask": 2.78,
-        "bid": 2.76,
+        "ask": 2.97,
+        "bid": 2.95,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -701,10 +701,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.055917,
-          "gamma": 0.001023,
-          "theta": -0.053015,
-          "vega": 0.477407
+          "delta": -0.058369,
+          "gamma": 0.001042,
+          "theta": -0.05568,
+          "vega": 0.493809
         },
         "greeks_source": {
           "delta": "computed",
@@ -712,20 +712,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.259692,
-        "iv_hint": 0.259767,
-        "last": 2.77,
-        "mark": 2.77,
-        "open_interest": null,
+        "iv": 0.263629,
+        "iv_hint": 0.263683,
+        "last": 2.96,
+        "mark": 2.96,
+        "open_interest": 240,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3455
       },
       "strike": 630.0
     },
     {
       "call": {
-        "ask": 148.25,
-        "bid": 147.07,
+        "ask": 148.48,
+        "bid": 147.3,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -738,10 +738,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.937434,
-          "gamma": 0.001089,
-          "theta": -0.097404,
-          "vega": 0.497849
+          "delta": 0.934742,
+          "gamma": 0.00111,
+          "theta": -0.100458,
+          "vega": 0.515715
         },
         "greeks_source": {
           "delta": "computed",
@@ -749,17 +749,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.254387,
-        "iv_hint": 0.256074,
-        "last": 147.66,
-        "mark": 147.66,
-        "open_interest": null,
+        "iv": 0.258555,
+        "iv_hint": 0.259972,
+        "last": 147.89,
+        "mark": 147.89,
+        "open_interest": 368,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 49
       },
       "put": {
-        "ask": 2.98,
-        "bid": 2.96,
+        "ask": 3.18,
+        "bid": 3.16,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -772,10 +772,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.060085,
-          "gamma": 0.001098,
-          "theta": -0.055215,
-          "vega": 0.505151
+          "delta": -0.062641,
+          "gamma": 0.001117,
+          "theta": -0.057927,
+          "vega": 0.521856
         },
         "greeks_source": {
           "delta": "computed",
@@ -783,20 +783,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.256071,
-        "iv_hint": 0.256074,
-        "last": 2.97,
-        "mark": 2.97,
-        "open_interest": null,
+        "iv": 0.25999,
+        "iv_hint": 0.259972,
+        "last": 3.17,
+        "mark": 3.17,
+        "open_interest": 267,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 388
       },
       "strike": 635.0
     },
     {
       "call": {
-        "ask": 143.5,
-        "bid": 142.36,
+        "ask": 143.74,
+        "bid": 142.6,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -809,10 +809,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.932999,
-          "gamma": 0.001169,
-          "theta": -0.100177,
-          "vega": 0.526865
+          "delta": 0.930207,
+          "gamma": 0.00119,
+          "theta": -0.103266,
+          "vega": 0.544948
         },
         "greeks_source": {
           "delta": "computed",
@@ -820,17 +820,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.250781,
-        "iv_hint": 0.252382,
-        "last": 142.93,
-        "mark": 142.93,
-        "open_interest": null,
+        "iv": 0.25491,
+        "iv_hint": 0.256264,
+        "last": 143.17,
+        "mark": 143.17,
+        "open_interest": 2935,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3230
       },
       "put": {
-        "ask": 3.195,
-        "bid": 3.165,
+        "ask": 3.4,
+        "bid": 3.38,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -843,10 +843,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.064503,
-          "gamma": 0.001177,
-          "theta": -0.057401,
-          "vega": 0.533881
+          "delta": -0.06716,
+          "gamma": 0.001196,
+          "theta": -0.060153,
+          "vega": 0.550842
         },
         "greeks_source": {
           "delta": "computed",
@@ -854,20 +854,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.252364,
-        "iv_hint": 0.252382,
-        "last": 3.18,
-        "mark": 3.18,
-        "open_interest": null,
+        "iv": 0.25626,
+        "iv_hint": 0.256264,
+        "last": 3.39,
+        "mark": 3.39,
+        "open_interest": 3250,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 425
       },
       "strike": 640.0
     },
     {
       "call": {
-        "ask": 138.775,
-        "bid": 137.665,
+        "ask": 139.02,
+        "bid": 137.92,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -880,10 +880,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.928174,
-          "gamma": 0.001255,
-          "theta": -0.103052,
-          "vega": 0.557665
+          "delta": 0.925289,
+          "gamma": 0.001275,
+          "theta": -0.106166,
+          "vega": 0.57588
         },
         "greeks_source": {
           "delta": "computed",
@@ -891,17 +891,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.247253,
-        "iv_hint": 0.248693,
-        "last": 138.22,
-        "mark": 138.22,
-        "open_interest": null,
+        "iv": 0.251335,
+        "iv_hint": 0.25256,
+        "last": 138.47,
+        "mark": 138.47,
+        "open_interest": 806,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 343
       },
       "put": {
-        "ask": 3.42,
-        "bid": 3.39,
+        "ask": 3.63,
+        "bid": 3.61,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -914,10 +914,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.069245,
-          "gamma": 0.001262,
-          "theta": -0.059624,
-          "vega": 0.563989
+          "delta": -0.071936,
+          "gamma": 0.00128,
+          "theta": -0.062346,
+          "vega": 0.580759
         },
         "greeks_source": {
           "delta": "computed",
@@ -925,20 +925,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.248651,
-        "iv_hint": 0.248693,
-        "last": 3.405,
-        "mark": 3.405,
-        "open_interest": null,
+        "iv": 0.252432,
+        "iv_hint": 0.25256,
+        "last": 3.62,
+        "mark": 3.62,
+        "open_interest": 870,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 682
       },
       "strike": 645.0
     },
     {
       "call": {
-        "ask": 134.06,
-        "bid": 132.99,
+        "ask": 134.33,
+        "bid": 133.25,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -951,10 +951,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.923016,
-          "gamma": 0.001347,
-          "theta": -0.105941,
-          "vega": 0.589762
+          "delta": 0.919982,
+          "gamma": 0.001366,
+          "theta": -0.109133,
+          "vega": 0.60842
         },
         "greeks_source": {
           "delta": "computed",
@@ -962,17 +962,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.243684,
-        "iv_hint": 0.245008,
-        "last": 133.525,
-        "mark": 133.525,
-        "open_interest": null,
+        "iv": 0.247798,
+        "iv_hint": 0.248862,
+        "last": 133.79,
+        "mark": 133.79,
+        "open_interest": 1450,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 200
       },
       "put": {
-        "ask": 3.665,
-        "bid": 3.635,
+        "ask": 3.9,
+        "bid": 3.86,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -985,10 +985,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.074384,
-          "gamma": 0.001353,
-          "theta": -0.061929,
-          "vega": 0.595809
+          "delta": -0.077227,
+          "gamma": 0.001371,
+          "theta": -0.064736,
+          "vega": 0.613072
         },
         "greeks_source": {
           "delta": "computed",
@@ -996,20 +996,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.244998,
-        "iv_hint": 0.245008,
-        "last": 3.65,
-        "mark": 3.65,
-        "open_interest": null,
+        "iv": 0.248828,
+        "iv_hint": 0.248862,
+        "last": 3.88,
+        "mark": 3.88,
+        "open_interest": 945,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1895
       },
       "strike": 650.0
     },
     {
       "call": {
-        "ask": 129.365,
-        "bid": 128.335,
+        "ask": 129.64,
+        "bid": 128.6,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1022,10 +1022,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.917451,
-          "gamma": 0.001445,
-          "theta": -0.108885,
-          "vega": 0.623485
+          "delta": 0.914397,
+          "gamma": 0.001463,
+          "theta": -0.112025,
+          "vega": 0.641763
         },
         "greeks_source": {
           "delta": "computed",
@@ -1033,17 +1033,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.240138,
-        "iv_hint": 0.24133,
-        "last": 128.85,
-        "mark": 128.85,
-        "open_interest": null,
+        "iv": 0.244115,
+        "iv_hint": 0.245171,
+        "last": 129.12,
+        "mark": 129.12,
+        "open_interest": 509,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 637
       },
       "put": {
-        "ask": 3.925,
-        "bid": 3.895,
+        "ask": 4.17,
+        "bid": 4.13,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1056,10 +1056,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.079867,
-          "gamma": 0.00145,
-          "theta": -0.06423,
-          "vega": 0.628882
+          "delta": -0.082796,
+          "gamma": 0.001467,
+          "theta": -0.067053,
+          "vega": 0.646197
         },
         "greeks_source": {
           "delta": "computed",
@@ -1067,20 +1067,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.241294,
-        "iv_hint": 0.24133,
-        "last": 3.91,
-        "mark": 3.91,
-        "open_interest": null,
+        "iv": 0.245084,
+        "iv_hint": 0.245171,
+        "last": 4.15,
+        "mark": 4.15,
+        "open_interest": 408,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 76
       },
       "strike": 655.0
     },
     {
       "call": {
-        "ask": 124.69,
-        "bid": 123.7,
+        "ask": 124.98,
+        "bid": 123.98,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1093,10 +1093,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.911468,
-          "gamma": 0.00155,
-          "theta": -0.111859,
-          "vega": 0.658743
+          "delta": 0.908279,
+          "gamma": 0.001567,
+          "theta": -0.115056,
+          "vega": 0.677283
         },
         "greeks_source": {
           "delta": "computed",
@@ -1104,17 +1104,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.236589,
-        "iv_hint": 0.237659,
-        "last": 124.195,
-        "mark": 124.195,
-        "open_interest": null,
+        "iv": 0.240581,
+        "iv_hint": 0.24149,
+        "last": 124.48,
+        "mark": 124.48,
+        "open_interest": 3640,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1670
       },
       "put": {
-        "ask": 4.205,
-        "bid": 4.175,
+        "ask": 4.47,
+        "bid": 4.43,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1127,10 +1127,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.085769,
-          "gamma": 0.001554,
-          "theta": -0.066566,
-          "vega": 0.663521
+          "delta": -0.088896,
+          "gamma": 0.00157,
+          "theta": -0.06951,
+          "vega": 0.681491
         },
         "greeks_source": {
           "delta": "computed",
@@ -1138,20 +1138,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.2376,
-        "iv_hint": 0.237659,
-        "last": 4.19,
-        "mark": 4.19,
-        "open_interest": null,
+        "iv": 0.241492,
+        "iv_hint": 0.24149,
+        "last": 4.45,
+        "mark": 4.45,
+        "open_interest": 3135,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2545
       },
       "strike": 660.0
     },
     {
       "call": {
-        "ask": 120.04,
-        "bid": 119.08,
+        "ask": 120.34,
+        "bid": 119.38,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1164,10 +1164,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.905056,
-          "gamma": 0.001661,
-          "theta": -0.114837,
-          "vega": 0.695448
+          "delta": 0.901741,
+          "gamma": 0.001677,
+          "theta": -0.118081,
+          "vega": 0.714152
         },
         "greeks_source": {
           "delta": "computed",
@@ -1175,17 +1175,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.233012,
-        "iv_hint": 0.233998,
-        "last": 119.56,
-        "mark": 119.56,
-        "open_interest": null,
+        "iv": 0.237012,
+        "iv_hint": 0.237821,
+        "last": 119.86,
+        "mark": 119.86,
+        "open_interest": 47,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 767
       },
       "put": {
-        "ask": 4.515,
-        "bid": 4.475,
+        "ask": 4.78,
+        "bid": 4.74,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1198,10 +1198,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.092162,
-          "gamma": 0.001665,
-          "theta": -0.068967,
-          "vega": 0.699979
+          "delta": -0.0953,
+          "gamma": 0.001679,
+          "theta": -0.071853,
+          "vega": 0.71749
         },
         "greeks_source": {
           "delta": "computed",
@@ -1209,20 +1209,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.233964,
-        "iv_hint": 0.233998,
-        "last": 4.495,
-        "mark": 4.495,
-        "open_interest": null,
+        "iv": 0.237729,
+        "iv_hint": 0.237821,
+        "last": 4.76,
+        "mark": 4.76,
+        "open_interest": 110,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 206
       },
       "strike": 665.0
     },
     {
       "call": {
-        "ask": 115.41,
-        "bid": 114.49,
+        "ask": 115.72,
+        "bid": 114.8,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1235,10 +1235,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.89814,
-          "gamma": 0.00178,
-          "theta": -0.117847,
-          "vega": 0.733845
+          "delta": 0.894767,
+          "gamma": 0.001794,
+          "theta": -0.121075,
+          "vega": 0.752289
         },
         "greeks_source": {
           "delta": "computed",
@@ -1246,17 +1246,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.229457,
-        "iv_hint": 0.230349,
-        "last": 114.95,
-        "mark": 114.95,
-        "open_interest": null,
+        "iv": 0.233387,
+        "iv_hint": 0.234166,
+        "last": 115.26,
+        "mark": 115.26,
+        "open_interest": 1330,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2320
       },
       "put": {
-        "ask": 4.84,
-        "bid": 4.8,
+        "ask": 5.12,
+        "bid": 5.08,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1269,10 +1269,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.098998,
-          "gamma": 0.001783,
-          "theta": -0.071349,
-          "vega": 0.737804
+          "delta": -0.102257,
+          "gamma": 0.001796,
+          "theta": -0.074277,
+          "vega": 0.755436
         },
         "greeks_source": {
           "delta": "computed",
@@ -1280,20 +1280,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.230284,
-        "iv_hint": 0.230349,
-        "last": 4.82,
-        "mark": 4.82,
-        "open_interest": null,
+        "iv": 0.234061,
+        "iv_hint": 0.234166,
+        "last": 5.1,
+        "mark": 5.1,
+        "open_interest": 1645,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 4015
       },
       "strike": 670.0
     },
     {
       "call": {
-        "ask": 110.805,
-        "bid": 109.925,
+        "ask": 111.13,
+        "bid": 110.25,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1306,10 +1306,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.890708,
-          "gamma": 0.001906,
-          "theta": -0.12086,
-          "vega": 0.773804
+          "delta": 0.887229,
+          "gamma": 0.001918,
+          "theta": -0.124113,
+          "vega": 0.792206
         },
         "greeks_source": {
           "delta": "computed",
@@ -1317,17 +1317,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.225894,
-        "iv_hint": 0.226716,
-        "last": 110.365,
-        "mark": 110.365,
-        "open_interest": null,
+        "iv": 0.229817,
+        "iv_hint": 0.230529,
+        "last": 110.69,
+        "mark": 110.69,
+        "open_interest": 485,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 161
       },
       "put": {
-        "ask": 5.195,
-        "bid": 5.155,
+        "ask": 5.49,
+        "bid": 5.45,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1340,10 +1340,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.10641,
-          "gamma": 0.001909,
-          "theta": -0.073788,
-          "vega": 0.77753
+          "delta": -0.109778,
+          "gamma": 0.00192,
+          "theta": -0.076748,
+          "vega": 0.795162
         },
         "greeks_source": {
           "delta": "computed",
@@ -1351,20 +1351,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.226672,
-        "iv_hint": 0.226716,
-        "last": 5.175,
-        "mark": 5.175,
-        "open_interest": null,
+        "iv": 0.230451,
+        "iv_hint": 0.230529,
+        "last": 5.47,
+        "mark": 5.47,
+        "open_interest": 548,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 500
       },
       "strike": 675.0
     },
     {
       "call": {
-        "ask": 106.235,
-        "bid": 105.385,
+        "ask": 106.57,
+        "bid": 105.73,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1377,10 +1377,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.882687,
-          "gamma": 0.002041,
-          "theta": -0.123891,
-          "vega": 0.815493
+          "delta": 0.879115,
+          "gamma": 0.00205,
+          "theta": -0.127159,
+          "vega": 0.833736
         },
         "greeks_source": {
           "delta": "computed",
@@ -1388,17 +1388,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.222359,
-        "iv_hint": 0.223102,
-        "last": 105.81,
-        "mark": 105.81,
-        "open_interest": null,
+        "iv": 0.226268,
+        "iv_hint": 0.226912,
+        "last": 106.15,
+        "mark": 106.15,
+        "open_interest": 4340,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3790
       },
       "put": {
-        "ask": 5.575,
-        "bid": 5.535,
+        "ask": 5.89,
+        "bid": 5.85,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1411,10 +1411,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.114354,
-          "gamma": 0.002043,
-          "theta": -0.076198,
-          "vega": 0.818695
+          "delta": -0.117874,
+          "gamma": 0.002052,
+          "theta": -0.079226,
+          "vega": 0.8365
         },
         "greeks_source": {
           "delta": "computed",
@@ -1422,20 +1422,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.22303,
-        "iv_hint": 0.223102,
-        "last": 5.555,
-        "mark": 5.555,
-        "open_interest": null,
+        "iv": 0.226864,
+        "iv_hint": 0.226912,
+        "last": 5.87,
+        "mark": 5.87,
+        "open_interest": 3835,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 985
       },
       "strike": 680.0
     },
     {
       "call": {
-        "ask": 101.69,
-        "bid": 100.88,
+        "ask": 102.05,
+        "bid": 101.23,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1448,10 +1448,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.874063,
-          "gamma": 0.002184,
-          "theta": -0.126903,
-          "vega": 0.858736
+          "delta": 0.87041,
+          "gamma": 0.002191,
+          "theta": -0.130176,
+          "vega": 0.87671
         },
         "greeks_source": {
           "delta": "computed",
@@ -1459,17 +1459,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.218821,
-        "iv_hint": 0.21951,
-        "last": 101.285,
-        "mark": 101.285,
-        "open_interest": null,
+        "iv": 0.22271,
+        "iv_hint": 0.22332,
+        "last": 101.64,
+        "mark": 101.64,
+        "open_interest": 187,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 455
       },
       "put": {
-        "ask": 5.995,
-        "bid": 5.945,
+        "ask": 6.33,
+        "bid": 6.27,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1482,10 +1482,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.122958,
-          "gamma": 0.002185,
-          "theta": -0.078641,
-          "vega": 0.861724
+          "delta": -0.126561,
+          "gamma": 0.002191,
+          "theta": -0.081677,
+          "vega": 0.879284
         },
         "greeks_source": {
           "delta": "computed",
@@ -1493,20 +1493,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.219452,
-        "iv_hint": 0.21951,
-        "last": 5.97,
-        "mark": 5.97,
-        "open_interest": null,
+        "iv": 0.223272,
+        "iv_hint": 0.22332,
+        "last": 6.3,
+        "mark": 6.3,
+        "open_interest": 86,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 794
       },
       "strike": 685.0
     },
     {
       "call": {
-        "ask": 97.18,
-        "bid": 96.41,
+        "ask": 97.56,
+        "bid": 96.78,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1519,10 +1519,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.864763,
-          "gamma": 0.002335,
-          "theta": -0.129904,
-          "vega": 0.903622
+          "delta": 0.860993,
+          "gamma": 0.002339,
+          "theta": -0.133216,
+          "vega": 0.921453
         },
         "greeks_source": {
           "delta": "computed",
@@ -1530,17 +1530,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.215307,
-        "iv_hint": 0.215944,
-        "last": 96.795,
-        "mark": 96.795,
-        "open_interest": null,
+        "iv": 0.219226,
+        "iv_hint": 0.219756,
+        "last": 97.17,
+        "mark": 97.17,
+        "open_interest": 2030,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 760
       },
       "put": {
-        "ask": 6.445,
-        "bid": 6.395,
+        "ask": 6.79,
+        "bid": 6.73,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1553,10 +1553,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.132236,
-          "gamma": 0.002336,
-          "theta": -0.081074,
-          "vega": 0.906395
+          "delta": -0.135853,
+          "gamma": 0.002339,
+          "theta": -0.084063,
+          "vega": 0.92335
         },
         "greeks_source": {
           "delta": "computed",
@@ -1564,20 +1564,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.215901,
-        "iv_hint": 0.215944,
-        "last": 6.42,
-        "mark": 6.42,
-        "open_interest": null,
+        "iv": 0.219647,
+        "iv_hint": 0.219756,
+        "last": 6.76,
+        "mark": 6.76,
+        "open_interest": 2345,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2455
       },
       "strike": 690.0
     },
     {
       "call": {
-        "ask": 92.715,
-        "bid": 91.975,
+        "ask": 93.11,
+        "bid": 92.37,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1590,10 +1590,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.854719,
+          "delta": 0.850852,
           "gamma": 0.002496,
-          "theta": -0.132893,
-          "vega": 0.950171
+          "theta": -0.136231,
+          "vega": 0.967702
         },
         "greeks_source": {
           "delta": "computed",
@@ -1601,17 +1601,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.211837,
-        "iv_hint": 0.21241,
-        "last": 92.345,
-        "mark": 92.345,
-        "open_interest": null,
+        "iv": 0.215777,
+        "iv_hint": 0.216226,
+        "last": 92.74,
+        "mark": 92.74,
+        "open_interest": 625,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 749
       },
       "put": {
-        "ask": 6.935,
-        "bid": 6.875,
+        "ask": 7.3,
+        "bid": 7.24,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1624,10 +1624,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.142205,
-          "gamma": 0.002496,
-          "theta": -0.083452,
-          "vega": 0.95249
+          "delta": -0.145977,
+          "gamma": 0.002495,
+          "theta": -0.086517,
+          "vega": 0.969444
         },
         "greeks_source": {
           "delta": "computed",
@@ -1635,20 +1635,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.212344,
-        "iv_hint": 0.21241,
-        "last": 6.905,
-        "mark": 6.905,
-        "open_interest": null,
+        "iv": 0.216173,
+        "iv_hint": 0.216226,
+        "last": 7.27,
+        "mark": 7.27,
+        "open_interest": 688,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 24
       },
       "strike": 695.0
     },
     {
       "call": {
-        "ask": 88.29,
-        "bid": 87.59,
+        "ask": 88.7,
+        "bid": 88.0,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1661,10 +1661,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.843865,
-          "gamma": 0.002665,
-          "theta": -0.135862,
-          "vega": 0.998332
+          "delta": 0.839974,
+          "gamma": 0.002661,
+          "theta": -0.139172,
+          "vega": 1.015194
         },
         "greeks_source": {
           "delta": "computed",
@@ -1672,17 +1672,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.208424,
-        "iv_hint": 0.208913,
-        "last": 87.94,
-        "mark": 87.94,
-        "open_interest": null,
+        "iv": 0.212328,
+        "iv_hint": 0.212734,
+        "last": 88.35,
+        "mark": 88.35,
+        "open_interest": 4220,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1410
       },
       "put": {
-        "ask": 7.465,
-        "bid": 7.405,
+        "ask": 7.85,
+        "bid": 7.79,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1695,10 +1695,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.152987,
-          "gamma": 0.002665,
-          "theta": -0.085815,
-          "vega": 1.000234
+          "delta": -0.156838,
+          "gamma": 0.00266,
+          "theta": -0.088898,
+          "vega": 1.016784
         },
         "greeks_source": {
           "delta": "computed",
@@ -1706,20 +1706,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.208852,
-        "iv_hint": 0.208913,
-        "last": 7.435,
-        "mark": 7.435,
-        "open_interest": null,
+        "iv": 0.2127,
+        "iv_hint": 0.212734,
+        "last": 7.82,
+        "mark": 7.82,
+        "open_interest": 35,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3105
       },
       "strike": 700.0
     },
     {
       "call": {
-        "ask": 83.91,
-        "bid": 83.24,
+        "ask": 84.35,
+        "bid": 83.67,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1732,10 +1732,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.832237,
-          "gamma": 0.002844,
-          "theta": -0.138717,
-          "vega": 1.047575
+          "delta": 0.828244,
+          "gamma": 0.002834,
+          "theta": -0.14207,
+          "vega": 1.064056
         },
         "greeks_source": {
           "delta": "computed",
@@ -1743,17 +1743,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.204981,
-        "iv_hint": 0.205458,
-        "last": 83.575,
-        "mark": 83.575,
-        "open_interest": null,
+        "iv": 0.208942,
+        "iv_hint": 0.209287,
+        "last": 84.01,
+        "mark": 84.01,
+        "open_interest": 327,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 879
       },
       "put": {
-        "ask": 8.045,
-        "bid": 7.985,
+        "ask": 8.44,
+        "bid": 8.38,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1766,10 +1766,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.164644,
-          "gamma": 0.002843,
-          "theta": -0.088147,
-          "vega": 1.049507
+          "delta": -0.168454,
+          "gamma": 0.002833,
+          "theta": -0.09116,
+          "vega": 1.065109
         },
         "greeks_source": {
           "delta": "computed",
@@ -1777,20 +1777,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.205431,
-        "iv_hint": 0.205458,
-        "last": 8.015,
-        "mark": 8.015,
-        "open_interest": null,
+        "iv": 0.209198,
+        "iv_hint": 0.209287,
+        "last": 8.41,
+        "mark": 8.41,
+        "open_interest": 226,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 318
       },
       "strike": 705.0
     },
     {
       "call": {
-        "ask": 79.585,
-        "bid": 78.955,
+        "ask": 80.04,
+        "bid": 79.4,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1803,10 +1803,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.819621,
-          "gamma": 0.003031,
-          "theta": -0.141557,
-          "vega": 1.098378
+          "delta": 0.815653,
+          "gamma": 0.003015,
+          "theta": -0.144865,
+          "vega": 1.113922
         },
         "greeks_source": {
           "delta": "computed",
@@ -1814,17 +1814,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.201659,
-        "iv_hint": 0.202051,
-        "last": 79.27,
-        "mark": 79.27,
-        "open_interest": null,
+        "iv": 0.205579,
+        "iv_hint": 0.20589,
+        "last": 79.72,
+        "mark": 79.72,
+        "open_interest": 2730,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2880
       },
       "put": {
-        "ask": 8.675,
-        "bid": 8.605,
+        "ask": 9.1,
+        "bid": 9.02,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1837,10 +1837,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.177141,
-          "gamma": 0.00303,
-          "theta": -0.090351,
-          "vega": 1.099747
+          "delta": -0.18103,
+          "gamma": 0.003014,
+          "theta": -0.0934,
+          "vega": 1.114863
         },
         "greeks_source": {
           "delta": "computed",
@@ -1848,20 +1848,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.201994,
-        "iv_hint": 0.202051,
-        "last": 8.64,
-        "mark": 8.64,
-        "open_interest": null,
+        "iv": 0.205819,
+        "iv_hint": 0.20589,
+        "last": 9.06,
+        "mark": 9.06,
+        "open_interest": 2230,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 75
       },
       "strike": 710.0
     },
     {
       "call": {
-        "ask": 75.315,
-        "bid": 74.715,
+        "ask": 75.79,
+        "bid": 75.19,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1874,10 +1874,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.806105,
-          "gamma": 0.003226,
-          "theta": -0.144244,
-          "vega": 1.149917
+          "delta": 0.802098,
+          "gamma": 0.003204,
+          "theta": -0.147571,
+          "vega": 1.164748
         },
         "greeks_source": {
           "delta": "computed",
@@ -1885,17 +1885,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.198323,
-        "iv_hint": 0.1987,
-        "last": 75.015,
-        "mark": 75.015,
-        "open_interest": null,
+        "iv": 0.202288,
+        "iv_hint": 0.20255,
+        "last": 75.49,
+        "mark": 75.49,
+        "open_interest": 766,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 273
       },
       "put": {
-        "ask": 9.36,
-        "bid": 9.29,
+        "ask": 9.81,
+        "bid": 9.73,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1908,10 +1908,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.190637,
-          "gamma": 0.003225,
-          "theta": -0.092479,
-          "vega": 1.151136
+          "delta": -0.194569,
+          "gamma": 0.003203,
+          "theta": -0.095551,
+          "vega": 1.16558
         },
         "greeks_source": {
           "delta": "computed",
@@ -1919,20 +1919,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.198638,
-        "iv_hint": 0.1987,
-        "last": 9.325,
-        "mark": 9.325,
-        "open_interest": null,
+        "iv": 0.202513,
+        "iv_hint": 0.20255,
+        "last": 9.77,
+        "mark": 9.77,
+        "open_interest": 829,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 612
       },
       "strike": 715.0
     },
     {
       "call": {
-        "ask": 71.11,
-        "bid": 70.54,
+        "ask": 71.61,
+        "bid": 71.03,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1945,10 +1945,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.79154,
-          "gamma": 0.00343,
-          "theta": -0.146817,
-          "vega": 1.202266
+          "delta": 0.787573,
+          "gamma": 0.0034,
+          "theta": -0.150119,
+          "vega": 1.216067
         },
         "greeks_source": {
           "delta": "computed",
@@ -1956,17 +1956,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.195063,
-        "iv_hint": 0.195412,
-        "last": 70.825,
-        "mark": 70.825,
-        "open_interest": null,
+        "iv": 0.199026,
+        "iv_hint": 0.199275,
+        "last": 71.32,
+        "mark": 71.32,
+        "open_interest": 425,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 4350
       },
       "put": {
-        "ask": 10.115,
-        "bid": 10.035,
+        "ask": 10.58,
+        "bid": 10.5,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -1979,10 +1979,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.205181,
-          "gamma": 0.003428,
-          "theta": -0.094495,
-          "vega": 1.203338
+          "delta": -0.209078,
+          "gamma": 0.003399,
+          "theta": -0.097546,
+          "vega": 1.216794
         },
         "greeks_source": {
           "delta": "computed",
@@ -1990,20 +1990,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.19536,
-        "iv_hint": 0.195412,
-        "last": 10.075,
-        "mark": 10.075,
-        "open_interest": null,
+        "iv": 0.199237,
+        "iv_hint": 0.199275,
+        "last": 10.54,
+        "mark": 10.54,
+        "open_interest": 740,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1545
       },
       "strike": 720.0
     },
     {
       "call": {
-        "ask": 66.97,
-        "bid": 66.44,
+        "ask": 67.49,
+        "bid": 66.95,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2016,10 +2016,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.775878,
-          "gamma": 0.00364,
-          "theta": -0.149236,
-          "vega": 1.255018
+          "delta": 0.771989,
+          "gamma": 0.003602,
+          "theta": -0.152508,
+          "vega": 1.267662
         },
         "greeks_source": {
           "delta": "computed",
@@ -2027,17 +2027,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.191872,
-        "iv_hint": 0.192195,
-        "last": 66.705,
-        "mark": 66.705,
-        "open_interest": null,
+        "iv": 0.195832,
+        "iv_hint": 0.196072,
+        "last": 67.22,
+        "mark": 67.22,
+        "open_interest": 304,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 567
       },
       "put": {
-        "ask": 10.94,
-        "bid": 10.85,
+        "ask": 11.43,
+        "bid": 11.33,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2050,10 +2050,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.220821,
-          "gamma": 0.003637,
-          "theta": -0.096358,
-          "vega": 1.255948
+          "delta": -0.224646,
+          "gamma": 0.0036,
+          "theta": -0.099382,
+          "vega": 1.268289
         },
         "greeks_source": {
           "delta": "computed",
@@ -2061,20 +2061,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.192152,
-        "iv_hint": 0.192195,
-        "last": 10.895,
-        "mark": 10.895,
-        "open_interest": null,
+        "iv": 0.19603,
+        "iv_hint": 0.196072,
+        "last": 11.38,
+        "mark": 11.38,
+        "open_interest": 367,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 6
       },
       "strike": 725.0
     },
     {
       "call": {
-        "ask": 62.915,
-        "bid": 62.415,
+        "ask": 63.45,
+        "bid": 62.95,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2087,10 +2087,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.759042,
-          "gamma": 0.003855,
-          "theta": -0.151485,
-          "vega": 1.307809
+          "delta": 0.755272,
+          "gamma": 0.003809,
+          "theta": -0.154723,
+          "vega": 1.319184
         },
         "greeks_source": {
           "delta": "computed",
@@ -2098,17 +2098,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.188781,
-        "iv_hint": 0.189057,
-        "last": 62.665,
-        "mark": 62.665,
-        "open_interest": null,
+        "iv": 0.192738,
+        "iv_hint": 0.19295,
+        "last": 63.2,
+        "mark": 63.2,
+        "open_interest": 3435,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1320
       },
       "put": {
-        "ask": 11.835,
-        "bid": 11.745,
+        "ask": 12.34,
+        "bid": 12.24,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2121,10 +2121,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.237596,
-          "gamma": 0.003853,
-          "theta": -0.098021,
-          "vega": 1.308489
+          "delta": -0.241274,
+          "gamma": 0.003807,
+          "theta": -0.100986,
+          "vega": 1.3195
         },
         "greeks_source": {
           "delta": "computed",
@@ -2132,20 +2132,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.189007,
-        "iv_hint": 0.189057,
-        "last": 11.79,
-        "mark": 11.79,
-        "open_interest": null,
+        "iv": 0.192849,
+        "iv_hint": 0.19295,
+        "last": 12.29,
+        "mark": 12.29,
+        "open_interest": 2930,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2195
       },
       "strike": 730.0
     },
     {
       "call": {
-        "ask": 58.945,
-        "bid": 58.475,
+        "ask": 59.5,
+        "bid": 59.02,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2158,10 +2158,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.741005,
-          "gamma": 0.004074,
-          "theta": -0.15351,
-          "vega": 1.360045
+          "delta": 0.737431,
+          "gamma": 0.004019,
+          "theta": -0.156684,
+          "vega": 1.369968
         },
         "greeks_source": {
           "delta": "computed",
@@ -2169,17 +2169,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.185775,
-        "iv_hint": 0.186007,
-        "last": 58.71,
-        "mark": 58.71,
-        "open_interest": null,
+        "iv": 0.189696,
+        "iv_hint": 0.189916,
+        "last": 59.26,
+        "mark": 59.26,
+        "open_interest": 6,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 697
       },
       "put": {
-        "ask": 12.82,
-        "bid": 12.72,
+        "ask": 13.34,
+        "bid": 13.24,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2192,10 +2192,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.255577,
-          "gamma": 0.004071,
-          "theta": -0.099464,
-          "vega": 1.360515
+          "delta": -0.259102,
+          "gamma": 0.004017,
+          "theta": -0.102398,
+          "vega": 1.370226
         },
         "greeks_source": {
           "delta": "computed",
@@ -2203,20 +2203,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.185953,
-        "iv_hint": 0.186007,
-        "last": 12.77,
-        "mark": 12.77,
-        "open_interest": null,
+        "iv": 0.189799,
+        "iv_hint": 0.189916,
+        "last": 13.29,
+        "mark": 13.29,
+        "open_interest": 805,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 136
       },
       "strike": 735.0
     },
     {
       "call": {
-        "ask": 55.065,
-        "bid": 54.625,
+        "ask": 55.64,
+        "bid": 55.2,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2229,10 +2229,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.72175,
-          "gamma": 0.004294,
-          "theta": -0.155252,
-          "vega": 1.411067
+          "delta": 0.718352,
+          "gamma": 0.004229,
+          "theta": -0.158421,
+          "vega": 1.419661
         },
         "greeks_source": {
           "delta": "computed",
@@ -2240,17 +2240,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.182842,
-        "iv_hint": 0.183054,
-        "last": 54.845,
-        "mark": 54.845,
-        "open_interest": null,
+        "iv": 0.186802,
+        "iv_hint": 0.186979,
+        "last": 55.42,
+        "mark": 55.42,
+        "open_interest": 1125,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1970
       },
       "put": {
-        "ask": 13.895,
-        "bid": 13.785,
+        "ask": 14.45,
+        "bid": 14.33,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2263,10 +2263,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.274782,
-          "gamma": 0.004292,
-          "theta": -0.100628,
-          "vega": 1.411368
+          "delta": -0.27817,
+          "gamma": 0.004227,
+          "theta": -0.103586,
+          "vega": 1.419867
         },
         "greeks_source": {
           "delta": "computed",
@@ -2274,20 +2274,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.182974,
-        "iv_hint": 0.183054,
-        "last": 13.84,
-        "mark": 13.84,
-        "open_interest": null,
+        "iv": 0.186898,
+        "iv_hint": 0.186979,
+        "last": 14.39,
+        "mark": 14.39,
+        "open_interest": 1440,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3665
       },
       "strike": 740.0
     },
     {
       "call": {
-        "ask": 51.285,
-        "bid": 50.875,
+        "ask": 51.89,
+        "bid": 51.47,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2300,10 +2300,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.701237,
-          "gamma": 0.004514,
-          "theta": -0.156678,
-          "vega": 1.46023
+          "delta": 0.698072,
+          "gamma": 0.004438,
+          "theta": -0.159844,
+          "vega": 1.46743
         },
         "greeks_source": {
           "delta": "computed",
@@ -2311,17 +2311,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.180001,
-        "iv_hint": 0.180207,
-        "last": 51.08,
-        "mark": 51.08,
-        "open_interest": null,
+        "iv": 0.184004,
+        "iv_hint": 0.184149,
+        "last": 51.68,
+        "mark": 51.68,
+        "open_interest": 444,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 91
       },
       "put": {
-        "ask": 15.075,
-        "bid": 14.955,
+        "ask": 15.65,
+        "bid": 15.53,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2334,10 +2334,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.295279,
-          "gamma": 0.004512,
-          "theta": -0.101506,
-          "vega": 1.460465
+          "delta": -0.298439,
+          "gamma": 0.004436,
+          "theta": -0.104462,
+          "vega": 1.467589
         },
         "greeks_source": {
           "delta": "computed",
@@ -2345,20 +2345,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.180125,
-        "iv_hint": 0.180207,
-        "last": 15.015,
-        "mark": 15.015,
-        "open_interest": null,
+        "iv": 0.184093,
+        "iv_hint": 0.184149,
+        "last": 15.59,
+        "mark": 15.59,
+        "open_interest": 507,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 430
       },
       "strike": 745.0
     },
     {
       "call": {
-        "ask": 47.62,
-        "bid": 47.24,
+        "ask": 48.24,
+        "bid": 47.86,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2371,10 +2371,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.679425,
-          "gamma": 0.004729,
-          "theta": -0.157776,
-          "vega": 1.506827
+          "delta": 0.676578,
+          "gamma": 0.004642,
+          "theta": -0.160918,
+          "vega": 1.51256
         },
         "greeks_source": {
           "delta": "computed",
@@ -2382,17 +2382,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.177304,
-        "iv_hint": 0.177475,
-        "last": 47.43,
-        "mark": 47.43,
-        "open_interest": null,
+        "iv": 0.181321,
+        "iv_hint": 0.181433,
+        "last": 48.05,
+        "mark": 48.05,
+        "open_interest": 3315,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3440
       },
       "put": {
-        "ask": 16.37,
-        "bid": 16.24,
+        "ask": 16.96,
+        "bid": 16.82,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2405,10 +2405,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.317076,
-          "gamma": 0.004726,
-          "theta": -0.102055,
-          "vega": 1.507003
+          "delta": -0.319873,
+          "gamma": 0.004641,
+          "theta": -0.10494,
+          "vega": 1.512584
         },
         "greeks_source": {
           "delta": "computed",
@@ -2416,20 +2416,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.177421,
-        "iv_hint": 0.177475,
-        "last": 16.305,
-        "mark": 16.305,
-        "open_interest": null,
+        "iv": 0.181338,
+        "iv_hint": 0.181433,
+        "last": 16.89,
+        "mark": 16.89,
+        "open_interest": 3630,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 635
       },
       "strike": 750.0
     },
     {
       "call": {
-        "ask": 44.07,
-        "bid": 43.72,
+        "ask": 44.71,
+        "bid": 44.35,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2442,10 +2442,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.656376,
-          "gamma": 0.004937,
-          "theta": -0.158452,
-          "vega": 1.549901
+          "delta": 0.653925,
+          "gamma": 0.004839,
+          "theta": -0.161559,
+          "vega": 1.554184
         },
         "greeks_source": {
           "delta": "computed",
@@ -2453,17 +2453,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.174698,
-        "iv_hint": 0.174867,
-        "last": 43.895,
-        "mark": 43.895,
-        "open_interest": null,
+        "iv": 0.178704,
+        "iv_hint": 0.178839,
+        "last": 44.53,
+        "mark": 44.53,
+        "open_interest": 146,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 385
       },
       "put": {
-        "ask": 17.78,
-        "bid": 17.64,
+        "ask": 18.38,
+        "bid": 18.24,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2476,10 +2476,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.34011,
-          "gamma": 0.004934,
-          "theta": -0.102185,
-          "vega": 1.550026
+          "delta": -0.342522,
+          "gamma": 0.004839,
+          "theta": -0.105036,
+          "vega": 1.554198
         },
         "greeks_source": {
           "delta": "computed",
@@ -2487,20 +2487,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.174808,
-        "iv_hint": 0.174867,
-        "last": 17.71,
-        "mark": 17.71,
-        "open_interest": null,
+        "iv": 0.178718,
+        "iv_hint": 0.178839,
+        "last": 18.31,
+        "mark": 18.31,
+        "open_interest": 45,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 724
       },
       "strike": 755.0
     },
     {
       "call": {
-        "ask": 40.655,
-        "bid": 40.335,
+        "ask": 41.3,
+        "bid": 40.98,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2513,10 +2513,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.632081,
-          "gamma": 0.005132,
-          "theta": -0.158716,
-          "vega": 1.588634
+          "delta": 0.630098,
+          "gamma": 0.005025,
+          "theta": -0.16178,
+          "vega": 1.591563
         },
         "greeks_source": {
           "delta": "computed",
@@ -2524,17 +2524,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.172262,
-        "iv_hint": 0.172391,
-        "last": 40.495,
-        "mark": 40.495,
-        "open_interest": null,
+        "iv": 0.176239,
+        "iv_hint": 0.176376,
+        "last": 41.14,
+        "mark": 41.14,
+        "open_interest": 1825,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 415
       },
       "put": {
-        "ask": 19.315,
-        "bid": 19.165,
+        "ask": 19.94,
+        "bid": 19.78,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2547,10 +2547,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.364355,
-          "gamma": 0.005131,
-          "theta": -0.101856,
-          "vega": 1.588667
+          "delta": -0.366346,
+          "gamma": 0.005025,
+          "theta": -0.104713,
+          "vega": 1.59157
         },
         "greeks_source": {
           "delta": "computed",
@@ -2558,20 +2558,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.172303,
-        "iv_hint": 0.172391,
-        "last": 19.24,
-        "mark": 19.24,
-        "open_interest": null,
+        "iv": 0.176248,
+        "iv_hint": 0.176376,
+        "last": 19.86,
+        "mark": 19.86,
+        "open_interest": 1320,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2105
       },
       "strike": 760.0
     },
     {
       "call": {
-        "ask": 37.375,
-        "bid": 37.075,
+        "ask": 38.04,
+        "bid": 37.74,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2584,10 +2584,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.60666,
-          "gamma": 0.005312,
-          "theta": -0.15846,
-          "vega": 1.622012
+          "delta": 0.605167,
+          "gamma": 0.005195,
+          "theta": -0.161547,
+          "vega": 1.62381
         },
         "greeks_source": {
           "delta": "computed",
@@ -2595,17 +2595,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.169917,
-        "iv_hint": 0.170055,
-        "last": 37.225,
-        "mark": 37.225,
-        "open_interest": null,
+        "iv": 0.173939,
+        "iv_hint": 0.17405,
+        "last": 37.89,
+        "mark": 37.89,
+        "open_interest": 584,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 680
       },
       "put": {
-        "ask": 21.0,
-        "bid": 20.83,
+        "ask": 21.64,
+        "bid": 21.46,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2618,10 +2618,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.389781,
-          "gamma": 0.00531,
-          "theta": -0.101078,
-          "vega": 1.622045
+          "delta": -0.391275,
+          "gamma": 0.005194,
+          "theta": -0.103937,
+          "vega": 1.623813
         },
         "greeks_source": {
           "delta": "computed",
@@ -2629,20 +2629,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.169985,
-        "iv_hint": 0.170055,
-        "last": 20.915,
-        "mark": 20.915,
-        "open_interest": null,
+        "iv": 0.173946,
+        "iv_hint": 0.17405,
+        "last": 21.55,
+        "mark": 21.55,
+        "open_interest": 647,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 118
       },
       "strike": 765.0
     },
     {
       "call": {
-        "ask": 34.24,
-        "bid": 33.97,
+        "ask": 34.92,
+        "bid": 34.64,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2655,10 +2655,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.580176,
-          "gamma": 0.005471,
-          "theta": -0.157701,
-          "vega": 1.649172
+          "delta": 0.579252,
+          "gamma": 0.005346,
+          "theta": -0.16079,
+          "vega": 1.650036
         },
         "greeks_source": {
           "delta": "computed",
@@ -2666,17 +2666,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.167742,
-        "iv_hint": 0.167865,
-        "last": 34.105,
-        "mark": 34.105,
-        "open_interest": null,
+        "iv": 0.171764,
+        "iv_hint": 0.171868,
+        "last": 34.78,
+        "mark": 34.78,
+        "open_interest": 4015,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1885
       },
       "put": {
-        "ask": 22.82,
-        "bid": 22.64,
+        "ask": 23.47,
+        "bid": 23.29,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2689,10 +2689,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.416246,
-          "gamma": 0.00547,
-          "theta": -0.099751,
-          "vega": 1.649179
+          "delta": -0.417187,
+          "gamma": 0.005346,
+          "theta": -0.102636,
+          "vega": 1.650037
         },
         "greeks_source": {
           "delta": "computed",
@@ -2700,20 +2700,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.167776,
-        "iv_hint": 0.167865,
-        "last": 22.73,
-        "mark": 22.73,
-        "open_interest": null,
+        "iv": 0.171767,
+        "iv_hint": 0.171868,
+        "last": 23.38,
+        "mark": 23.38,
+        "open_interest": 4330,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2755
       },
       "strike": 770.0
     },
     {
       "call": {
-        "ask": 31.265,
-        "bid": 31.015,
+        "ask": 31.95,
+        "bid": 31.69,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2726,10 +2726,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.552774,
-          "gamma": 0.005605,
-          "theta": -0.156396,
-          "vega": 1.669225
+          "delta": 0.552471,
+          "gamma": 0.005473,
+          "theta": -0.159493,
+          "vega": 1.669453
         },
         "greeks_source": {
           "delta": "computed",
@@ -2737,17 +2737,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.165729,
-        "iv_hint": 0.165826,
-        "last": 31.14,
-        "mark": 31.14,
-        "open_interest": null,
+        "iv": 0.169736,
+        "iv_hint": 0.169835,
+        "last": 31.82,
+        "mark": 31.82,
+        "open_interest": 122,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 810
       },
       "put": {
-        "ask": 24.8,
-        "bid": 24.6,
+        "ask": 25.46,
+        "bid": 25.26,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2760,10 +2760,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.443639,
-          "gamma": 0.005605,
-          "theta": -0.097881,
-          "vega": 1.669225
+          "delta": -0.443968,
+          "gamma": 0.005473,
+          "theta": -0.100795,
+          "vega": 1.669453
         },
         "greeks_source": {
           "delta": "computed",
@@ -2771,20 +2771,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.165729,
-        "iv_hint": 0.165826,
-        "last": 24.7,
-        "mark": 24.7,
-        "open_interest": null,
+        "iv": 0.169736,
+        "iv_hint": 0.169835,
+        "last": 25.36,
+        "mark": 25.36,
+        "open_interest": 185,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 248
       },
       "strike": 775.0
     },
     {
       "call": {
-        "ask": 28.445,
-        "bid": 28.215,
+        "ask": 29.14,
+        "bid": 28.9,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2797,10 +2797,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.524621,
-          "gamma": 0.00571,
-          "theta": -0.154497,
-          "vega": 1.681405
+          "delta": 0.524978,
+          "gamma": 0.005573,
+          "theta": -0.157654,
+          "vega": 1.681351
         },
         "greeks_source": {
           "delta": "computed",
@@ -2808,17 +2808,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.163844,
-        "iv_hint": 0.163944,
-        "last": 28.33,
-        "mark": 28.33,
-        "open_interest": null,
+        "iv": 0.167885,
+        "iv_hint": 0.167955,
+        "last": 29.02,
+        "mark": 29.02,
+        "open_interest": 2525,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2535
       },
       "put": {
-        "ask": 26.935,
-        "bid": 26.725,
+        "ask": 27.6,
+        "bid": 27.38,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2831,10 +2831,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.471792,
-          "gamma": 0.00571,
-          "theta": -0.095438,
-          "vega": 1.681405
+          "delta": -0.471465,
+          "gamma": 0.005575,
+          "theta": -0.098367,
+          "vega": 1.681352
         },
         "greeks_source": {
           "delta": "computed",
@@ -2842,20 +2842,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.163841,
-        "iv_hint": 0.163944,
-        "last": 26.83,
-        "mark": 26.83,
-        "open_interest": null,
+        "iv": 0.167823,
+        "iv_hint": 0.167955,
+        "last": 27.49,
+        "mark": 27.49,
+        "open_interest": 2025,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 4225
       },
       "strike": 780.0
     },
     {
       "call": {
-        "ask": 25.795,
-        "bid": 25.585,
+        "ask": 26.49,
+        "bid": 26.27,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2868,10 +2868,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.495908,
-          "gamma": 0.005783,
-          "theta": -0.152039,
-          "vega": 1.685099
+          "delta": 0.496957,
+          "gamma": 0.005643,
+          "theta": -0.155243,
+          "vega": 1.685162
         },
         "greeks_source": {
           "delta": "computed",
@@ -2879,17 +2879,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.162149,
-        "iv_hint": 0.162221,
-        "last": 25.69,
-        "mark": 25.69,
-        "open_interest": null,
+        "iv": 0.166185,
+        "iv_hint": 0.16623,
+        "last": 26.38,
+        "mark": 26.38,
+        "open_interest": 725,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 204
       },
       "put": {
-        "ask": 29.24,
-        "bid": 29.01,
+        "ask": 29.9,
+        "bid": 29.66,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2902,10 +2902,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.500513,
-          "gamma": 0.005784,
-          "theta": -0.092413,
-          "vega": 1.685098
+          "delta": -0.49951,
+          "gamma": 0.005647,
+          "theta": -0.095366,
+          "vega": 1.685162
         },
         "greeks_source": {
           "delta": "computed",
@@ -2913,20 +2913,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.162114,
-        "iv_hint": 0.162221,
-        "last": 29.125,
-        "mark": 29.125,
-        "open_interest": null,
+        "iv": 0.16606,
+        "iv_hint": 0.16623,
+        "last": 29.78,
+        "mark": 29.78,
+        "open_interest": 624,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 542
       },
       "strike": 785.0
     },
     {
       "call": {
-        "ask": 23.31,
-        "bid": 23.12,
+        "ask": 24.0,
+        "bid": 23.8,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2939,10 +2939,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.466849,
-          "gamma": 0.005821,
-          "theta": -0.148986,
-          "vega": 1.679881
+          "delta": 0.4686,
+          "gamma": 0.005681,
+          "theta": -0.152248,
+          "vega": 1.680491
         },
         "greeks_source": {
           "delta": "computed",
@@ -2950,17 +2950,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.160597,
-        "iv_hint": 0.160659,
-        "last": 23.215,
-        "mark": 23.215,
-        "open_interest": null,
+        "iv": 0.164618,
+        "iv_hint": 0.164663,
+        "last": 23.9,
+        "mark": 23.9,
+        "open_interest": 220,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 4005
       },
       "put": {
-        "ask": 31.71,
-        "bid": 31.46,
+        "ask": 32.37,
+        "bid": 32.11,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -2973,10 +2973,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.529593,
-          "gamma": 0.005823,
-          "theta": -0.088792,
-          "vega": 1.679871
+          "delta": -0.527889,
+          "gamma": 0.005685,
+          "theta": -0.091825,
+          "vega": 1.680474
         },
         "greeks_source": {
           "delta": "computed",
@@ -2984,20 +2984,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.160528,
-        "iv_hint": 0.160659,
-        "last": 31.585,
-        "mark": 31.585,
-        "open_interest": null,
+        "iv": 0.16449,
+        "iv_hint": 0.164663,
+        "last": 32.24,
+        "mark": 32.24,
+        "open_interest": 4215,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1195
       },
       "strike": 790.0
     },
     {
       "call": {
-        "ask": 20.99,
-        "bid": 20.82,
+        "ask": 21.68,
+        "bid": 21.5,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3010,10 +3010,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.437657,
-          "gamma": 0.005822,
-          "theta": -0.145348,
-          "vega": 1.66554
+          "delta": 0.440139,
+          "gamma": 0.005683,
+          "theta": -0.148724,
+          "vega": 1.667151
         },
         "greeks_source": {
           "delta": "computed",
@@ -3021,17 +3021,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.159177,
-        "iv_hint": 0.159257,
-        "last": 20.905,
-        "mark": 20.905,
-        "open_interest": null,
+        "iv": 0.163235,
+        "iv_hint": 0.163252,
+        "last": 21.59,
+        "mark": 21.59,
+        "open_interest": 263,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 498
       },
       "put": {
-        "ask": 34.355,
-        "bid": 34.085,
+        "ask": 35.01,
+        "bid": 34.73,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3044,10 +3044,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.558781,
-          "gamma": 0.005824,
-          "theta": -0.084632,
-          "vega": 1.665524
+          "delta": -0.556375,
+          "gamma": 0.005688,
+          "theta": -0.087754,
+          "vega": 1.667105
         },
         "greeks_source": {
           "delta": "computed",
@@ -3055,20 +3055,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.159135,
-        "iv_hint": 0.159257,
-        "last": 34.22,
-        "mark": 34.22,
-        "open_interest": null,
+        "iv": 0.163102,
+        "iv_hint": 0.163252,
+        "last": 34.87,
+        "mark": 34.87,
+        "open_interest": 326,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 836
       },
       "strike": 795.0
     },
     {
       "call": {
-        "ask": 18.845,
-        "bid": 18.695,
+        "ask": 19.52,
+        "bid": 19.36,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3081,10 +3081,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.408606,
-          "gamma": 0.005785,
-          "theta": -0.141202,
-          "vega": 1.642136
+          "delta": 0.411764,
+          "gamma": 0.005652,
+          "theta": -0.144653,
+          "vega": 1.645158
         },
         "greeks_source": {
           "delta": "computed",
@@ -3092,17 +3092,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.157948,
-        "iv_hint": 0.158015,
-        "last": 18.77,
-        "mark": 18.77,
-        "open_interest": null,
+        "iv": 0.161974,
+        "iv_hint": 0.161997,
+        "last": 19.44,
+        "mark": 19.44,
+        "open_interest": 2410,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 975
       },
       "put": {
-        "ask": 37.17,
-        "bid": 36.87,
+        "ask": 37.81,
+        "bid": 37.51,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3115,10 +3115,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.587866,
-          "gamma": 0.005788,
-          "theta": -0.079916,
-          "vega": 1.642079
+          "delta": -0.584776,
+          "gamma": 0.005656,
+          "theta": -0.083133,
+          "vega": 1.645063
         },
         "greeks_source": {
           "delta": "computed",
@@ -3126,20 +3126,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.157872,
-        "iv_hint": 0.158015,
-        "last": 37.02,
-        "mark": 37.02,
-        "open_interest": null,
+        "iv": 0.161837,
+        "iv_hint": 0.161997,
+        "last": 37.66,
+        "mark": 37.66,
+        "open_interest": 2725,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2665
       },
       "strike": 800.0
     },
     {
       "call": {
-        "ask": 16.865,
-        "bid": 16.735,
+        "ask": 17.52,
+        "bid": 17.38,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3152,10 +3152,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.379906,
-          "gamma": 0.005711,
-          "theta": -0.136556,
-          "vega": 1.60994
+          "delta": 0.383692,
+          "gamma": 0.005587,
+          "theta": -0.140079,
+          "vega": 1.61474
         },
         "greeks_source": {
           "delta": "computed",
@@ -3163,17 +3163,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.15686,
-        "iv_hint": 0.156929,
-        "last": 16.8,
-        "mark": 16.8,
-        "open_interest": null,
+        "iv": 0.160843,
+        "iv_hint": 0.160895,
+        "last": 17.45,
+        "mark": 17.45,
+        "open_interest": 865,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 792
       },
       "put": {
-        "ask": 40.15,
-        "bid": 39.83,
+        "ask": 40.77,
+        "bid": 40.45,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3186,10 +3186,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.616584,
-          "gamma": 0.005714,
-          "theta": -0.074721,
-          "vega": 1.609842
+          "delta": -0.612875,
+          "gamma": 0.005591,
+          "theta": -0.07801,
+          "vega": 1.61458
         },
         "greeks_source": {
           "delta": "computed",
@@ -3197,20 +3197,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.156778,
-        "iv_hint": 0.156929,
-        "last": 39.99,
-        "mark": 39.99,
-        "open_interest": null,
+        "iv": 0.1607,
+        "iv_hint": 0.160895,
+        "last": 40.61,
+        "mark": 40.61,
+        "open_interest": 764,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 66
       },
       "strike": 805.0
     },
     {
       "call": {
-        "ask": 15.055,
-        "bid": 14.935,
+        "ask": 15.69,
+        "bid": 15.57,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3223,10 +3223,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.351803,
-          "gamma": 0.005601,
-          "theta": -0.131482,
-          "vega": 1.569503
+          "delta": 0.356214,
+          "gamma": 0.005486,
+          "theta": -0.135129,
+          "vega": 1.576469
         },
         "greeks_source": {
           "delta": "computed",
@@ -3234,17 +3234,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.15593,
-        "iv_hint": 0.155996,
-        "last": 14.995,
-        "mark": 14.995,
-        "open_interest": null,
+        "iv": 0.159922,
+        "iv_hint": 0.159943,
+        "last": 15.63,
+        "mark": 15.63,
+        "open_interest": 920,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1625
       },
       "put": {
-        "ask": 43.29,
-        "bid": 42.95,
+        "ask": 43.89,
+        "bid": 43.55,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3257,10 +3257,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.64474,
-          "gamma": 0.005604,
-          "theta": -0.06907,
-          "vega": 1.569294
+          "delta": -0.640449,
+          "gamma": 0.005491,
+          "theta": -0.072451,
+          "vega": 1.57612
         },
         "greeks_source": {
           "delta": "computed",
@@ -3268,20 +3268,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.155811,
-        "iv_hint": 0.155996,
-        "last": 43.12,
-        "mark": 43.12,
-        "open_interest": null,
+        "iv": 0.159708,
+        "iv_hint": 0.159943,
+        "last": 43.72,
+        "mark": 43.72,
+        "open_interest": 415,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3315
       },
       "strike": 810.0
     },
     {
       "call": {
-        "ask": 13.405,
-        "bid": 13.295,
+        "ask": 14.02,
+        "bid": 13.9,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3294,10 +3294,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.324516,
-          "gamma": 0.005457,
-          "theta": -0.12605,
-          "vega": 1.521584
+          "delta": 0.329443,
+          "gamma": 0.005354,
+          "theta": -0.12978,
+          "vega": 1.530902
         },
         "greeks_source": {
           "delta": "computed",
@@ -3305,17 +3305,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.155156,
-        "iv_hint": 0.15521,
-        "last": 13.35,
-        "mark": 13.35,
-        "open_interest": null,
+        "iv": 0.15911,
+        "iv_hint": 0.159136,
+        "last": 13.96,
+        "mark": 13.96,
+        "open_interest": 403,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 22
       },
       "put": {
-        "ask": 46.6,
-        "bid": 46.23,
+        "ask": 47.18,
+        "bid": 46.8,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3328,10 +3328,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.672053,
-          "gamma": 0.005461,
-          "theta": -0.063087,
-          "vega": 1.521284
+          "delta": -0.667261,
+          "gamma": 0.00536,
+          "theta": -0.066546,
+          "vega": 1.530408
         },
         "greeks_source": {
           "delta": "computed",
@@ -3339,20 +3339,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.155031,
-        "iv_hint": 0.15521,
-        "last": 46.415,
-        "mark": 46.415,
-        "open_interest": null,
+        "iv": 0.158887,
+        "iv_hint": 0.159136,
+        "last": 46.99,
+        "mark": 46.99,
+        "open_interest": 302,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 360
       },
       "strike": 815.0
     },
     {
       "call": {
-        "ask": 11.9,
-        "bid": 11.81,
+        "ask": 12.49,
+        "bid": 12.39,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3365,10 +3365,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.298208,
-          "gamma": 0.005284,
-          "theta": -0.120312,
-          "vega": 1.467054
+          "delta": 0.303595,
+          "gamma": 0.005194,
+          "theta": -0.124135,
+          "vega": 1.478922
         },
         "greeks_source": {
           "delta": "computed",
@@ -3376,17 +3376,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.154511,
-        "iv_hint": 0.154567,
-        "last": 11.855,
-        "mark": 11.855,
-        "open_interest": null,
+        "iv": 0.158442,
+        "iv_hint": 0.158467,
+        "last": 12.44,
+        "mark": 12.44,
+        "open_interest": 3110,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3095
       },
       "put": {
-        "ask": 50.055,
-        "bid": 49.655,
+        "ask": 50.61,
+        "bid": 50.21,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3399,10 +3399,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.698435,
-          "gamma": 0.005287,
-          "theta": -0.056763,
-          "vega": 1.46654
+          "delta": -0.693152,
+          "gamma": 0.005199,
+          "theta": -0.060342,
+          "vega": 1.478252
         },
         "greeks_source": {
           "delta": "computed",
@@ -3410,20 +3410,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.154343,
-        "iv_hint": 0.154567,
-        "last": 49.855,
-        "mark": 49.855,
-        "open_interest": null,
+        "iv": 0.158207,
+        "iv_hint": 0.158467,
+        "last": 50.41,
+        "mark": 50.41,
+        "open_interest": 3425,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 285
       },
       "strike": 820.0
     },
     {
       "call": {
-        "ask": 10.545,
-        "bid": 10.465,
+        "ask": 11.1,
+        "bid": 11.02,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3436,10 +3436,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.273059,
-          "gamma": 0.005084,
-          "theta": -0.11436,
-          "vega": 1.407001
+          "delta": 0.278797,
+          "gamma": 0.005009,
+          "theta": -0.118247,
+          "vega": 1.42142
         },
         "greeks_source": {
           "delta": "computed",
@@ -3447,17 +3447,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.154006,
-        "iv_hint": 0.154059,
-        "last": 10.505,
-        "mark": 10.505,
-        "open_interest": null,
+        "iv": 0.157892,
+        "iv_hint": 0.157933,
+        "last": 11.06,
+        "mark": 11.06,
+        "open_interest": 841,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 316
       },
       "put": {
-        "ask": 53.66,
-        "bid": 53.23,
+        "ask": 54.19,
+        "bid": 53.75,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3470,10 +3470,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.723618,
-          "gamma": 0.005087,
-          "theta": -0.050253,
-          "vega": 1.406328
+          "delta": -0.717994,
+          "gamma": 0.005014,
+          "theta": -0.053892,
+          "vega": 1.420548
         },
         "greeks_source": {
           "delta": "computed",
@@ -3481,20 +3481,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153828,
-        "iv_hint": 0.154059,
-        "last": 53.445,
-        "mark": 53.445,
-        "open_interest": null,
+        "iv": 0.157644,
+        "iv_hint": 0.157933,
+        "last": 53.97,
+        "mark": 53.97,
+        "open_interest": 904,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 654
       },
       "strike": 825.0
     },
     {
       "call": {
-        "ask": 9.325,
-        "bid": 9.255,
+        "ask": 9.86,
+        "bid": 9.78,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3507,10 +3507,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.249184,
-          "gamma": 0.004863,
-          "theta": -0.108261,
-          "vega": 1.342514
+          "delta": 0.255255,
+          "gamma": 0.004803,
+          "theta": -0.112244,
+          "vega": 1.359639
         },
         "greeks_source": {
           "delta": "computed",
@@ -3518,17 +3518,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153626,
-        "iv_hint": 0.153679,
-        "last": 9.29,
-        "mark": 9.29,
-        "open_interest": null,
+        "iv": 0.157511,
+        "iv_hint": 0.157524,
+        "last": 9.82,
+        "mark": 9.82,
+        "open_interest": 1620,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 65
       },
       "put": {
-        "ask": 57.395,
-        "bid": 56.935,
+        "ask": 57.89,
+        "bid": 57.43,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3541,10 +3541,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.747587,
-          "gamma": 0.004867,
-          "theta": -0.043558,
-          "vega": 1.341491
+          "delta": -0.741692,
+          "gamma": 0.004808,
+          "theta": -0.047253,
+          "vega": 1.358226
         },
         "greeks_source": {
           "delta": "computed",
@@ -3552,20 +3552,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153397,
-        "iv_hint": 0.153679,
-        "last": 57.165,
-        "mark": 57.165,
-        "open_interest": null,
+        "iv": 0.157175,
+        "iv_hint": 0.157524,
+        "last": 57.66,
+        "mark": 57.66,
+        "open_interest": 1115,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1755
       },
       "strike": 830.0
     },
     {
       "call": {
-        "ask": 8.24,
-        "bid": 8.17,
+        "ask": 8.73,
+        "bid": 8.67,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3578,10 +3578,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.226727,
-          "gamma": 0.004625,
-          "theta": -0.102123,
-          "vega": 1.274897
+          "delta": 0.232946,
+          "gamma": 0.004581,
+          "theta": -0.106119,
+          "vega": 1.294331
         },
         "greeks_source": {
           "delta": "computed",
@@ -3589,17 +3589,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153394,
-        "iv_hint": 0.15342,
-        "last": 8.205,
-        "mark": 8.205,
-        "open_interest": null,
+        "iv": 0.157211,
+        "iv_hint": 0.157236,
+        "last": 8.7,
+        "mark": 8.7,
+        "open_interest": 543,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 610
       },
       "put": {
-        "ask": 61.26,
-        "bid": 60.77,
+        "ask": 61.73,
+        "bid": 61.23,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3612,10 +3612,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.770149,
-          "gamma": 0.004628,
-          "theta": -0.036817,
-          "vega": 1.273429
+          "delta": -0.764057,
+          "gamma": 0.004585,
+          "theta": -0.040557,
+          "vega": 1.292591
         },
         "greeks_source": {
           "delta": "computed",
@@ -3623,20 +3623,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.15311,
-        "iv_hint": 0.15342,
-        "last": 61.015,
-        "mark": 61.015,
-        "open_interest": null,
+        "iv": 0.156854,
+        "iv_hint": 0.157236,
+        "last": 61.48,
+        "mark": 61.48,
+        "open_interest": 442,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 48
       },
       "strike": 835.0
     },
     {
       "call": {
-        "ask": 7.265,
-        "bid": 7.205,
+        "ask": 7.73,
+        "bid": 7.67,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3649,10 +3649,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.205687,
-          "gamma": 0.004375,
-          "theta": -0.095976,
-          "vega": 1.205096
+          "delta": 0.212034,
+          "gamma": 0.004347,
+          "theta": -0.100005,
+          "vega": 1.226842
         },
         "greeks_source": {
           "delta": "computed",
@@ -3660,17 +3660,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153264,
-        "iv_hint": 0.153276,
-        "last": 7.235,
-        "mark": 7.235,
-        "open_interest": null,
+        "iv": 0.157053,
+        "iv_hint": 0.15706,
+        "last": 7.7,
+        "mark": 7.7,
+        "open_interest": 3810,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1535
       },
       "put": {
-        "ask": 65.24,
-        "bid": 64.72,
+        "ask": 65.68,
+        "bid": 65.16,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3683,10 +3683,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.791307,
-          "gamma": 0.004378,
-          "theta": -0.030058,
-          "vega": 1.203077
+          "delta": -0.785026,
+          "gamma": 0.00435,
+          "theta": -0.033871,
+          "vega": 1.224743
         },
         "greeks_source": {
           "delta": "computed",
@@ -3694,20 +3694,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.152918,
-        "iv_hint": 0.153276,
-        "last": 64.98,
-        "mark": 64.98,
-        "open_interest": null,
+        "iv": 0.156672,
+        "iv_hint": 0.15706,
+        "last": 65.42,
+        "mark": 65.42,
+        "open_interest": 3305,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2405
       },
       "strike": 840.0
     },
     {
       "call": {
-        "ask": 6.395,
-        "bid": 6.345,
+        "ask": 6.83,
+        "bid": 6.77,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3720,10 +3720,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.186081,
-          "gamma": 0.004119,
-          "theta": -0.089876,
-          "vega": 1.134113
+          "delta": 0.192412,
+          "gamma": 0.004105,
+          "theta": -0.093875,
+          "vega": 1.157691
         },
         "greeks_source": {
           "delta": "computed",
@@ -3731,17 +3731,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153223,
-        "iv_hint": 0.153237,
-        "last": 6.37,
-        "mark": 6.37,
-        "open_interest": null,
+        "iv": 0.156942,
+        "iv_hint": 0.156989,
+        "last": 6.8,
+        "mark": 6.8,
+        "open_interest": 81,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 740
       },
       "put": {
-        "ask": 69.33,
-        "bid": 68.78,
+        "ask": 69.74,
+        "bid": 69.18,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3754,10 +3754,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.810966,
-          "gamma": 0.00412,
-          "theta": -0.023384,
-          "vega": 1.131716
+          "delta": -0.804705,
+          "gamma": 0.004107,
+          "theta": -0.027165,
+          "vega": 1.155198
         },
         "greeks_source": {
           "delta": "computed",
@@ -3765,20 +3765,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.15285,
-        "iv_hint": 0.153237,
-        "last": 69.055,
-        "mark": 69.055,
-        "open_interest": null,
+        "iv": 0.156533,
+        "iv_hint": 0.156989,
+        "last": 69.46,
+        "mark": 69.46,
+        "open_interest": 145,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 178
       },
       "strike": 845.0
     },
     {
       "call": {
-        "ask": 5.62,
-        "bid": 5.58,
+        "ask": 6.03,
+        "bid": 5.99,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3791,10 +3791,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.167896,
-          "gamma": 0.003859,
-          "theta": -0.083869,
-          "vega": 1.062833
+          "delta": 0.174359,
+          "gamma": 0.003858,
+          "theta": -0.087954,
+          "vega": 1.088796
         },
         "greeks_source": {
           "delta": "computed",
@@ -3802,17 +3802,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153255,
-        "iv_hint": 0.153296,
-        "last": 5.6,
-        "mark": 5.6,
-        "open_interest": null,
+        "iv": 0.157034,
+        "iv_hint": 0.157017,
+        "last": 6.01,
+        "mark": 6.01,
+        "open_interest": 1505,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2185
       },
       "put": {
-        "ask": 73.52,
-        "bid": 72.93,
+        "ask": 73.89,
+        "bid": 73.31,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3825,10 +3825,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.829205,
+          "delta": -0.822968,
           "gamma": 0.003859,
-          "theta": -0.016802,
-          "vega": 1.060026
+          "theta": -0.020569,
+          "vega": 1.08527
         },
         "greeks_source": {
           "delta": "computed",
@@ -3836,20 +3836,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.152852,
-        "iv_hint": 0.153296,
-        "last": 73.225,
-        "mark": 73.225,
-        "open_interest": null,
+        "iv": 0.156502,
+        "iv_hint": 0.157017,
+        "last": 73.6,
+        "mark": 73.6,
+        "open_interest": 1820,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3875
       },
       "strike": 850.0
     },
     {
       "call": {
-        "ask": 4.945,
-        "bid": 4.905,
+        "ask": 5.32,
+        "bid": 5.28,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3862,10 +3862,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.15126,
-          "gamma": 0.0036,
-          "theta": -0.078097,
-          "vega": 0.992731
+          "delta": 0.157553,
+          "gamma": 0.003612,
+          "theta": -0.082096,
+          "vega": 1.019826
         },
         "greeks_source": {
           "delta": "computed",
@@ -3873,17 +3873,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153441,
-        "iv_hint": 0.153447,
-        "last": 4.925,
-        "mark": 4.925,
-        "open_interest": null,
+        "iv": 0.157136,
+        "iv_hint": 0.157135,
+        "last": 5.3,
+        "mark": 5.3,
+        "open_interest": 684,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 134
       },
       "put": {
-        "ask": 77.795,
-        "bid": 77.175,
+        "ask": 78.14,
+        "bid": 77.52,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3896,10 +3896,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.845981,
-          "gamma": 0.003598,
-          "theta": -0.010399,
-          "vega": 0.989113
+          "delta": -0.839841,
+          "gamma": 0.00361,
+          "theta": -0.014124,
+          "vega": 1.01576
         },
         "greeks_source": {
           "delta": "computed",
@@ -3907,20 +3907,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.152954,
-        "iv_hint": 0.153447,
-        "last": 77.485,
-        "mark": 77.485,
-        "open_interest": null,
+        "iv": 0.156564,
+        "iv_hint": 0.157135,
+        "last": 77.83,
+        "mark": 77.83,
+        "open_interest": 583,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 472
       },
       "strike": 855.0
     },
     {
       "call": {
-        "ask": 4.34,
-        "bid": 4.31,
+        "ask": 4.69,
+        "bid": 4.65,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3933,10 +3933,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.135948,
-          "gamma": 0.003345,
-          "theta": -0.072485,
-          "vega": 0.923784
+          "delta": 0.142081,
+          "gamma": 0.003367,
+          "theta": -0.076415,
+          "vega": 0.951934
         },
         "greeks_source": {
           "delta": "computed",
@@ -3944,17 +3944,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153666,
-        "iv_hint": 0.153682,
-        "last": 4.325,
-        "mark": 4.325,
-        "open_interest": null,
+        "iv": 0.157314,
+        "iv_hint": 0.157338,
+        "last": 4.67,
+        "mark": 4.67,
+        "open_interest": 4515,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 3655
       },
       "put": {
-        "ask": 82.15,
-        "bid": 81.5,
+        "ask": 82.47,
+        "bid": 81.81,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -3967,10 +3967,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.861352,
-          "gamma": 0.003342,
-          "theta": -0.004203,
-          "vega": 0.919654
+          "delta": -0.85538,
+          "gamma": 0.003364,
+          "theta": -0.007854,
+          "vega": 0.947295
         },
         "greeks_source": {
           "delta": "computed",
@@ -3978,20 +3978,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153137,
-        "iv_hint": 0.153682,
-        "last": 81.825,
-        "mark": 81.825,
-        "open_interest": null,
+        "iv": 0.156695,
+        "iv_hint": 0.157338,
+        "last": 82.14,
+        "mark": 82.14,
+        "open_interest": 4010,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 845
       },
       "strike": 860.0
     },
     {
       "call": {
-        "ask": 3.81,
-        "bid": 3.78,
+        "ask": 4.14,
+        "bid": 4.1,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4004,10 +4004,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.121952,
-          "gamma": 0.003097,
-          "theta": -0.067092,
-          "vega": 0.856776
+          "delta": 0.12804,
+          "gamma": 0.003129,
+          "theta": -0.071037,
+          "vega": 0.886417
         },
         "greeks_source": {
           "delta": "computed",
@@ -4015,17 +4015,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153951,
-        "iv_hint": 0.153993,
-        "last": 3.795,
-        "mark": 3.795,
-        "open_interest": null,
+        "iv": 0.157651,
+        "iv_hint": 0.157618,
+        "last": 4.12,
+        "mark": 4.12,
+        "open_interest": 222,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 428
       },
       "put": {
-        "ask": 86.58,
-        "bid": 85.89,
+        "ask": 86.87,
+        "bid": 86.17,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4038,10 +4038,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.875406,
-          "gamma": 0.003092,
-          "theta": 0.001776,
-          "vega": 0.852105
+          "delta": -0.869669,
+          "gamma": 0.003122,
+          "theta": -0.001766,
+          "vega": 0.880294
         },
         "greeks_source": {
           "delta": "computed",
@@ -4049,20 +4049,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.153374,
-        "iv_hint": 0.153993,
-        "last": 86.235,
-        "mark": 86.235,
-        "open_interest": null,
+        "iv": 0.156866,
+        "iv_hint": 0.157618,
+        "last": 86.52,
+        "mark": 86.52,
+        "open_interest": 121,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 766
       },
       "strike": 865.0
     },
     {
       "call": {
-        "ask": 3.35,
-        "bid": 3.32,
+        "ask": 3.64,
+        "bid": 3.62,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4075,10 +4075,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.109354,
-          "gamma": 0.002858,
-          "theta": -0.062037,
-          "vega": 0.792952
+          "delta": 0.115153,
+          "gamma": 0.002898,
+          "theta": -0.065847,
+          "vega": 0.822767
         },
         "greeks_source": {
           "delta": "computed",
@@ -4086,17 +4086,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.154384,
-        "iv_hint": 0.154376,
-        "last": 3.335,
-        "mark": 3.335,
-        "open_interest": null,
+        "iv": 0.158007,
+        "iv_hint": 0.157969,
+        "last": 3.63,
+        "mark": 3.63,
+        "open_interest": 2205,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 625
       },
       "put": {
-        "ask": 91.075,
-        "bid": 90.345,
+        "ask": 91.33,
+        "bid": 90.61,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4109,10 +4109,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.888163,
-          "gamma": 0.00285,
-          "theta": 0.007484,
-          "vega": 0.787192
+          "delta": -0.882631,
+          "gamma": 0.002889,
+          "theta": 0.004026,
+          "vega": 0.815919
         },
         "greeks_source": {
           "delta": "computed",
@@ -4120,20 +4120,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.15369,
-        "iv_hint": 0.154376,
-        "last": 90.71,
-        "mark": 90.71,
-        "open_interest": null,
+        "iv": 0.157155,
+        "iv_hint": 0.157969,
+        "last": 90.97,
+        "mark": 90.97,
+        "open_interest": 2520,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2315
       },
       "strike": 870.0
     },
     {
       "call": {
-        "ask": 2.935,
-        "bid": 2.915,
+        "ask": 3.2,
+        "bid": 3.18,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4146,10 +4146,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.097824,
-          "gamma": 0.002629,
-          "theta": -0.057173,
-          "vega": 0.731391
+          "delta": 0.103277,
+          "gamma": 0.002674,
+          "theta": -0.060809,
+          "vega": 0.760899
         },
         "greeks_source": {
           "delta": "computed",
@@ -4157,17 +4157,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.154801,
-        "iv_hint": 0.154823,
-        "last": 2.925,
-        "mark": 2.925,
-        "open_interest": null,
+        "iv": 0.158325,
+        "iv_hint": 0.158386,
+        "last": 3.19,
+        "mark": 3.19,
+        "open_interest": 660,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 722
       },
       "put": {
-        "ask": 95.62,
-        "bid": 94.86,
+        "ask": 95.86,
+        "bid": 95.1,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4180,10 +4180,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.899755,
-          "gamma": 0.002619,
-          "theta": 0.012941,
-          "vega": 0.724986
+          "delta": -0.894379,
+          "gamma": 0.002665,
+          "theta": 0.009532,
+          "vega": 0.754374
         },
         "greeks_source": {
           "delta": "computed",
@@ -4191,20 +4191,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.154041,
-        "iv_hint": 0.154823,
-        "last": 95.24,
-        "mark": 95.24,
-        "open_interest": null,
+        "iv": 0.157529,
+        "iv_hint": 0.158386,
+        "last": 95.48,
+        "mark": 95.48,
+        "open_interest": 723,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 896
       },
       "strike": 875.0
     },
     {
       "call": {
-        "ask": 2.58,
-        "bid": 2.56,
+        "ask": 2.82,
+        "bid": 2.8,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4217,10 +4217,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.087515,
-          "gamma": 0.002413,
-          "theta": -0.052661,
-          "vega": 0.673582
+          "delta": 0.09266,
+          "gamma": 0.002463,
+          "theta": -0.056149,
+          "vega": 0.702778
         },
         "greeks_source": {
           "delta": "computed",
@@ -4228,17 +4228,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.155346,
-        "iv_hint": 0.15533,
-        "last": 2.57,
-        "mark": 2.57,
-        "open_interest": null,
+        "iv": 0.158807,
+        "iv_hint": 0.158863,
+        "last": 2.81,
+        "mark": 2.81,
+        "open_interest": 715,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 1275
       },
       "put": {
-        "ask": 100.22,
-        "bid": 99.42,
+        "ask": 100.43,
+        "bid": 99.63,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4251,10 +4251,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.910236,
-          "gamma": 0.002399,
-          "theta": 0.018123,
-          "vega": 0.665881
+          "delta": -0.905271,
+          "gamma": 0.002449,
+          "theta": 0.014934,
+          "vega": 0.694382
         },
         "greeks_source": {
           "delta": "computed",
@@ -4262,20 +4262,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.154437,
-        "iv_hint": 0.15533,
-        "last": 99.82,
-        "mark": 99.82,
-        "open_interest": null,
+        "iv": 0.157793,
+        "iv_hint": 0.158863,
+        "last": 100.03,
+        "mark": 100.03,
+        "open_interest": 210,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2965
       },
       "strike": 880.0
     },
     {
       "call": {
-        "ask": 2.265,
-        "bid": 2.245,
+        "ask": 2.49,
+        "bid": 2.47,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4288,10 +4288,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.078147,
-          "gamma": 0.002208,
-          "theta": -0.048374,
-          "vega": 0.618601
+          "delta": 0.083157,
+          "gamma": 0.002263,
+          "theta": -0.05183,
+          "vega": 0.648317
         },
         "greeks_source": {
           "delta": "computed",
@@ -4299,17 +4299,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.155884,
-        "iv_hint": 0.155889,
-        "last": 2.255,
-        "mark": 2.255,
-        "open_interest": null,
+        "iv": 0.15941,
+        "iv_hint": 0.159394,
+        "last": 2.48,
+        "mark": 2.48,
+        "open_interest": 362,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 852
       },
       "put": {
-        "ask": 104.86,
-        "bid": 104.02,
+        "ask": 105.06,
+        "bid": 104.22,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4322,10 +4322,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.919784,
-          "gamma": 0.002191,
-          "theta": 0.023091,
-          "vega": 0.60946
+          "delta": -0.914844,
+          "gamma": 0.002247,
+          "theta": 0.019861,
+          "vega": 0.639129
         },
         "greeks_source": {
           "delta": "computed",
@@ -4333,20 +4333,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.154803,
-        "iv_hint": 0.155889,
-        "last": 104.44,
-        "mark": 104.44,
-        "open_interest": null,
+        "iv": 0.158301,
+        "iv_hint": 0.159394,
+        "last": 104.64,
+        "mark": 104.64,
+        "open_interest": 261,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 290
       },
       "strike": 885.0
     },
     {
       "call": {
-        "ask": 1.99,
-        "bid": 1.97,
+        "ask": 2.19,
+        "bid": 2.17,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4359,10 +4359,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": 0.069752,
-          "gamma": 0.002017,
-          "theta": -0.044385,
-          "vega": 0.567166
+          "delta": 0.07437,
+          "gamma": 0.002073,
+          "theta": -0.047629,
+          "vega": 0.595728
         },
         "greeks_source": {
           "delta": "computed",
@@ -4370,17 +4370,17 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.156486,
-        "iv_hint": 0.156497,
-        "last": 1.98,
-        "mark": 1.98,
-        "open_interest": null,
+        "iv": 0.1599,
+        "iv_hint": 0.159974,
+        "last": 2.18,
+        "mark": 2.18,
+        "open_interest": 2905,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 2745
       },
       "put": {
-        "ask": 109.54,
-        "bid": 108.67,
+        "ask": 109.72,
+        "bid": 108.84,
         "contract": {
           "expiry": "2026-12-18",
           "multiplier": 100,
@@ -4393,10 +4393,10 @@
           "underlying": "XSP"
         },
         "greeks": {
-          "delta": -0.928247,
-          "gamma": 0.001997,
-          "theta": 0.027687,
-          "vega": 0.557206
+          "delta": -0.923703,
+          "gamma": 0.002054,
+          "theta": 0.024673,
+          "vega": 0.585698
         },
         "greeks_source": {
           "delta": "computed",
@@ -4404,20 +4404,20 @@
           "theta": "computed",
           "vega": "computed"
         },
-        "iv": 0.155296,
-        "iv_hint": 0.156497,
-        "last": 109.105,
-        "mark": 109.105,
-        "open_interest": null,
+        "iv": 0.158684,
+        "iv_hint": 0.159974,
+        "last": 109.28,
+        "mark": 109.28,
+        "open_interest": 2400,
         "quote_as_of": "2026-08-31T16:00:00Z",
-        "volume": null
+        "volume": 4435
       },
       "strike": 890.0
     }
   ],
   "settlement": "pm",
   "source": "fixture",
-  "spot": 775.0,
+  "spot": 775.03,
   "stale": false,
   "underlying": "XSP",
   "warnings": []

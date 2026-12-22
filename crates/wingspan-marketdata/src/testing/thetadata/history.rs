@@ -17,12 +17,13 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde_json::{json, Value};
-use wingspan_core::calendar::{is_trading_day, market_date, open_instant};
-use wingspan_core::contract::{settlement_for_root, OptionContract, Right, Settlement};
+use wingspan_core::calendar::{close_instant, is_trading_day, market_date, open_instant};
+use wingspan_core::contract::{OptionContract, Right, Settlement};
 
 use super::{
-    before_first_date_options, contract_entry, first_date_indices, first_date_options, greeks_row,
-    no_data, quote_row, render, round_cents, FakeState, Params,
+    before_first_date_options, contract_entry, first_date_indices, first_date_options,
+    first_date_stocks, greeks_row, no_data, quote_row, render, round_cents, stock_quote_row,
+    FakeState, Params,
 };
 use crate::thetadata::wire::ny_to_utc;
 use crate::thetadata::Endpoint;
@@ -42,6 +43,7 @@ pub(super) fn respond(
 ) -> wiremock::ResponseTemplate {
     let answer = match endpoint {
         Endpoint::IndexAtTimePrice => index_at_time(state, params),
+        Endpoint::StockAtTimeQuote => stock_at_time(state, params),
         Endpoint::OptionListContractsQuote => list_contracts(state, params),
         Endpoint::OptionAtTimeQuote => at_time_quote(state, params),
         Endpoint::OptionHistoryGreeksFirstOrder => history_greeks(state, params, false),
@@ -89,7 +91,7 @@ fn index_at_time(state: &FakeState, params: &Params) -> Answer {
         .to_ascii_uppercase();
     let (start, end) = day_range(params)?;
     let tau = params.time("time_of_day")?;
-    if symbol != "SPX" {
+    if !state.has_symbol(&symbol, true) {
         return Err(no_data());
     }
     let first = first_date_indices(state.indices_tier());
@@ -101,13 +103,48 @@ fn index_at_time(state: &FakeState, params: &Params) -> Answer {
         if !is_trading_day(day) || day < first || at > now || tau == OPEN {
             continue;
         }
-        let price = round_cents(state.fixture().history_spot(at));
+        let price = round_cents(state.spot_of(&symbol, at));
         rows.push(json!({
             "sequence": 0, "condition": 0, "size": 0, "exchange": 5,
             "price": price,
             "timestamp": super::ny(at),
             "ext": 0,
         }));
+    }
+    if rows.is_empty() {
+        return Err(no_data());
+    }
+    Ok(rows)
+}
+
+/// `/stock/at_time/quote`: the last consolidated quote at the time of day —
+/// tight in the session, absurdly wide after it.
+fn stock_at_time(state: &FakeState, params: &Params) -> Answer {
+    let symbol = params
+        .get("symbol")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let (start, end) = day_range(params)?;
+    let tau = params.time("time_of_day")?;
+    params.venue()?;
+    if start < first_date_stocks(state.stocks_tier(), false) {
+        return Err(state.refusal(Endpoint::StockAtTimeQuote));
+    }
+    if !state.has_symbol(&symbol, false) {
+        return Err(no_data());
+    }
+    let now = state.now();
+    let mut rows = Vec::new();
+    for day in days(start, end) {
+        let at = instant(day, tau);
+        if !is_trading_day(day) || at > now {
+            continue;
+        }
+        let open = open_instant(day).with_timezone(&Utc);
+        let close = close_instant(day).with_timezone(&Utc);
+        let price = round_cents(state.spot_of(&symbol, at.min(close)));
+        rows.push(stock_quote_row(price, at, at > open && at <= close));
     }
     if rows.is_empty() {
         return Err(no_data());
@@ -125,20 +162,29 @@ fn list_contracts(state: &FakeState, params: &Params) -> Answer {
         return Err(no_data());
     }
     let fixture = state.fixture();
-    let spot = fixture.history_spot(open_instant(date).with_timezone(&Utc));
-    let grid = |lo: f64, hi: f64| -> Vec<Decimal> {
-        let first = (lo / 25.0).ceil() as i64;
-        let last = (hi / 25.0).floor() as i64;
-        (first..=last).map(|k| Decimal::from(k * 25)).collect()
+    let open = open_instant(date).with_timezone(&Utc);
+    let near = |underlying: &str| -> Vec<Decimal> {
+        let spot = state.spot_of(underlying, open);
+        let (lo, hi) = (spot * 0.98, spot * 1.02);
+        if underlying == "SPX" {
+            let first = (lo / 25.0).ceil() as i64;
+            let last = (hi / 25.0).floor() as i64;
+            return (first..=last).map(|k| Decimal::from(k * 25)).collect();
+        }
+        fixture
+            .strikes_of(underlying, spot, 0)
+            .into_iter()
+            .filter(|k| k.to_f64().is_some_and(|k| (lo..=hi).contains(&k)))
+            .collect()
     };
-    let strikes = grid(spot * 0.98, spot * 1.02);
     let mut rows = Vec::new();
     for root in params.symbols() {
-        if settlement_for_root("SPX", &root).is_none() {
+        let Some((underlying, _)) = state.served(&root) else {
             continue;
-        }
+        };
+        let strikes = near(&underlying);
         let mut expiries: BTreeSet<NaiveDate> = fixture
-            .listed_expirations(date)
+            .listed_expirations_of(&underlying, date)
             .into_iter()
             .filter(|e| e.root == root)
             .map(|e| e.expiry)
@@ -187,10 +233,17 @@ fn contracts_at(
     at: DateTime<Utc>,
 ) -> Result<Vec<OptionContract>, wiremock::ResponseTemplate> {
     let day = market_date(at);
-    if settlement_for_root("SPX", root) == Some(Settlement::Am) && expiry == day {
+    if state.served(root).is_some_and(|(_, s)| s == Settlement::Am) && expiry == day {
         return Ok(Vec::new());
     }
     params.filter(state.contracts_for(root, expiry, at))
+}
+
+/// The level of the underlying `root` belongs to.
+fn root_spot(state: &FakeState, root: &str, at: DateTime<Utc>) -> f64 {
+    state
+        .served(root)
+        .map_or(0.0, |(underlying, _)| state.spot_of(&underlying, at))
 }
 
 fn at_time_quote(state: &FakeState, params: &Params) -> Answer {
@@ -213,7 +266,7 @@ fn at_time_quote(state: &FakeState, params: &Params) -> Answer {
         if !is_trading_day(day) || at > now {
             continue;
         }
-        let spot = state.fixture().history_spot(at);
+        let spot = root_spot(state, &root, at);
         // "At or before": at the bell the latest quote is the last one of
         // the overnight session, five minutes old.
         let stamped = if tau == OPEN {
@@ -265,7 +318,7 @@ fn history_greeks(state: &FakeState, params: &Params, all: bool) -> Answer {
         }
         let at = instant(day, time);
         if at <= now {
-            let spot = state.fixture().history_spot(at);
+            let spot = root_spot(state, &root, at);
             for contract in contracts_at(state, params, &root, expiry, at)? {
                 let q = state.fixture().quote_at_spot(&contract, spot, at);
                 let row = greeks_row(&q, spot, at, all);

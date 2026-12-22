@@ -54,6 +54,14 @@ pub const MAX_ACCOUNTS: usize = 64;
 pub const MAX_SLUG_CHARS: usize = 48;
 /// The longest display name.
 pub const MAX_NAME_CHARS: usize = 64;
+/// The same for everything else — a stock, an ETF, NDX and RUT: $0.65 (since
+/// 0.9.0). Also what an account registered before then gets.
+pub const DEFAULT_FEE_PER_CONTRACT_OTHER: Decimal = Decimal::from_parts(65, 0, 0, false, 2);
+
+fn default_fee_other() -> Decimal {
+    DEFAULT_FEE_PER_CONTRACT_OTHER
+}
+
 /// The largest fee, in dollars.
 pub const MAX_FEE: Decimal = Decimal::from_parts(100, 0, 0, false, 0);
 
@@ -74,6 +82,8 @@ pub enum AccountKind {
 pub struct Fees {
     pub fee_per_contract: Decimal,
     pub fee_per_contract_xsp: Decimal,
+    /// Every underlying but SPX and XSP.
+    pub fee_per_contract_other: Decimal,
 }
 
 impl Default for Fees {
@@ -81,6 +91,7 @@ impl Default for Fees {
         Self {
             fee_per_contract: DEFAULT_FEE_PER_CONTRACT,
             fee_per_contract_xsp: DEFAULT_FEE_PER_CONTRACT_XSP,
+            fee_per_contract_other: DEFAULT_FEE_PER_CONTRACT_OTHER,
         }
     }
 }
@@ -94,6 +105,9 @@ pub struct ModelAccount {
     pub created_at: DateTime<Utc>,
     pub fee_per_contract: Decimal,
     pub fee_per_contract_xsp: Decimal,
+    /// Absent in a registry written before 0.9.0.
+    #[serde(default = "default_fee_other")]
+    pub fee_per_contract_other: Decimal,
 }
 
 impl ModelAccount {
@@ -102,6 +116,7 @@ impl ModelAccount {
         Fees {
             fee_per_contract: self.fee_per_contract,
             fee_per_contract_xsp: self.fee_per_contract_xsp,
+            fee_per_contract_other: self.fee_per_contract_other,
         }
     }
 }
@@ -393,6 +408,7 @@ pub fn create(
         created_at: now.trunc_subsecs(0),
         fee_per_contract: fees.fee_per_contract,
         fee_per_contract_xsp: fees.fee_per_contract_xsp,
+        fee_per_contract_other: fees.fee_per_contract_other,
     };
     registry.accounts.push(account.clone());
     if let Err(err) = write(state_dir, &registry) {
@@ -434,8 +450,7 @@ pub fn update(
     state_dir: &Path,
     id: &str,
     name: Option<&str>,
-    fee_per_contract: Option<Decimal>,
-    fee_per_contract_xsp: Option<Decimal>,
+    fees: Option<Fees>,
 ) -> ApiResult<ModelAccount> {
     let _guard = REGISTRY_LOCK
         .lock()
@@ -459,11 +474,11 @@ pub fn update(
         }
         registry.accounts[at].name = name;
     }
-    if let Some(fee) = fee_per_contract {
-        registry.accounts[at].fee_per_contract = fee;
-    }
-    if let Some(fee) = fee_per_contract_xsp {
-        registry.accounts[at].fee_per_contract_xsp = fee;
+    if let Some(fees) = fees {
+        let account = &mut registry.accounts[at];
+        account.fee_per_contract = fees.fee_per_contract;
+        account.fee_per_contract_xsp = fees.fee_per_contract_xsp;
+        account.fee_per_contract_other = fees.fee_per_contract_other;
     }
     write(state_dir, &registry).map_err(|err| {
         internal(format!(
@@ -846,8 +861,10 @@ mod tests {
             dir.path(),
             "iron-fly-lab",
             Some("Iron fly II"),
-            Some(Decimal::new(110, 2)),
-            None,
+            Some(Fees {
+                fee_per_contract: Decimal::new(110, 2),
+                ..Fees::default()
+            }),
         )
         .unwrap();
         assert_eq!(updated.name, "Iron fly II");
@@ -855,9 +872,7 @@ mod tests {
         assert_eq!(updated.fee_per_contract_xsp, DEFAULT_FEE_PER_CONTRACT_XSP);
         assert_eq!(read(dir.path()).unwrap().accounts.len(), 1);
         assert_eq!(
-            update(dir.path(), "nope", None, None, None)
-                .unwrap_err()
-                .slug,
+            update(dir.path(), "nope", None, None).unwrap_err().slug,
             "not-found"
         );
         assert!(model_for_path(dir.path(), &file).is_some());

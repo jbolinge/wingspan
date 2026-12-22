@@ -58,13 +58,15 @@
 //!   it would not parse back to the same root — see [`is_writable`]. The
 //!   underlying is part of the family, so an `XSP` leg and an `SPX` leg
 //!   never share an order.
-//! * **XSP.** XSP has one root, `XSP`, always PM-settled, so the parser
-//!   reads `XSP 100 (Weeklys) …` and `XSP 100 …` alike and nothing decides
-//!   settlement but the root. The token is written the way TOS labels
-//!   Mini-SPX expirations — `(Weeklys)` when any expiry of the order is not
-//!   the third Friday of its month, none when every one is — which is a
-//!   display convention for the order string only. `[AM]` is never written
-//!   for XSP (the parser refuses it).
+//! * **One-root underlyings: XSP and every stock.** They list everything on
+//!   one PM-settled root, so the parser reads `XSP 100 (Weeklys) …` and `XSP
+//!   100 …` alike and nothing decides settlement but the root. The token is
+//!   written the way TOS labels their expirations — `(Weeklys)` when any
+//!   expiry of the order is not a standard monthly ([`is_monthly_expiry`]:
+//!   the third Friday, or the Thursday before a holiday one), none when
+//!   every one is — which is a display convention for the order string only.
+//!   `[AM]` is never written for them (the parser refuses it). NDX (`NDXP`)
+//!   and RUT (`RUTW`) have an AM and a PM root and are written like SPX.
 //! * **The first strike is the nearer-the-money one.** That is what TOS
 //!   prints: calls ascending, puts descending (`7325/6975/6625 PUT`,
 //!   `8400/8500/7000/6900 CALL/PUT`), calendars and diagonals far expiry
@@ -101,8 +103,10 @@ use std::collections::BTreeMap;
 use chrono::NaiveDate;
 use rust_decimal::{Decimal, RoundingStrategy};
 
-use crate::contract::{has_single_pm_root, weekly_root, OptionContract, Right, Settlement};
-use crate::dates::is_third_friday;
+use crate::contract::{
+    has_single_pm_root, is_index, weekly_root, OptionContract, Right, Settlement,
+};
+use crate::dates::is_monthly_expiry;
 use crate::order::Side;
 use crate::strategy::Strategy;
 
@@ -238,9 +242,9 @@ pub fn group(legs: &[(OptionContract, i32)]) -> Vec<TosOrder> {
 /// is always written for an AM-settled expiry: without it the parser has to
 /// *infer* the settlement and says so with a warning. `(Weeklys)` is written
 /// once when any leg is on the weekly root, so a diagonal across the roots
-/// reads `SPX 100 (Weeklys) 30 JUN 27/21 MAY 27 [AM] …`. An XSP order (one
-/// PM root) carries `(Weeklys)` exactly when some expiry is not a third
-/// Friday, and never `[AM]`.
+/// reads `SPX 100 (Weeklys) 30 JUN 27/21 MAY 27 [AM] …`. An XSP or stock
+/// order (one PM root) carries `(Weeklys)` exactly when some expiry is not a
+/// standard monthly, and never `[AM]`.
 ///
 /// An order with no legs renders as an empty string.
 #[must_use]
@@ -252,7 +256,7 @@ pub fn render(order: &TosOrder, net_price: Option<Decimal>) -> String {
     let single_root = has_single_pm_root(&first.underlying);
     let weeklys = if single_root {
         // Display only: the parser maps both spellings to the one PM root.
-        order.legs.iter().any(|(c, _)| !is_third_friday(c.expiry))
+        order.legs.iter().any(|(c, _)| !is_monthly_expiry(c.expiry))
     } else {
         order
             .legs
@@ -358,20 +362,24 @@ pub fn limit_price(
 ///
 /// Multi-leg orders round to the cent: CBOE lists SPX complex orders in
 /// $0.01 increments. A single leg snaps to the product's simple-order tick:
-/// for SPX/SPXW $0.05 below $3.00 and $0.10 at or above; for XSP $0.01 at
-/// every premium (Cboe lists Mini-SPX options in pennies). A positive value
-/// never rounds down to `0.00`, which TOS would refuse as a limit; it
+/// for SPX, NDX and RUT $0.05 below $3.00 and $0.10 at or above; for XSP
+/// $0.01 at every premium (Cboe lists Mini-SPX options in pennies); for a
+/// stock $0.01 below $3.00 and $0.05 at or above (the penny program — a name
+/// outside it needs $0.05/$0.10, which TOS will ask to adjust). A positive
+/// value never rounds down to `0.00`, which TOS would refuse as a limit; it
 /// becomes one tick (`0.01` on XSP). Halves round away from zero.
 #[must_use]
 pub fn round_tos_price_for(underlying: &str, value: Decimal, legs_in_order: usize) -> Decimal {
     let mut rounded = if legs_in_order <= 1 {
-        let tick = if underlying == "XSP" {
-            Decimal::new(1, 2)
-        } else if value.abs() < Decimal::from(3) {
-            Decimal::new(5, 2)
-        } else {
-            Decimal::new(10, 2)
+        let below_three = value.abs() < Decimal::from(3);
+        let cents = match (underlying, is_index(underlying)) {
+            ("XSP", _) => 1,
+            (_, true) if below_three => 5,
+            (_, true) => 10,
+            (_, false) if below_three => 1,
+            (_, false) => 5,
         };
+        let tick = Decimal::new(cents, 2);
         let snapped =
             (value / tick).round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero) * tick;
         if snapped.is_zero() && !value.is_zero() {
@@ -411,8 +419,8 @@ pub fn fmt_strike(strike: Decimal) -> String {
 
 /// Whether the grammar can spell this contract's root at all, so that the
 /// parser reads back the same contract: the underlying's weekly root
-/// (PM-settled, written `(Weeklys)`; for `XSP` that is `XSP` itself, see
-/// [`weekly_root`]), or the underlying's own root when it is AM-settled
+/// (PM-settled, written `(Weeklys)`; for `XSP` and a stock that is the
+/// underlying itself, see [`weekly_root`]), or the underlying's own root when it is AM-settled
 /// (written `[AM]`). Anything else — a PM contract on the underlying's own
 /// SPX root, an AM `XSP` contract, or an unrelated root — is still rendered
 /// (as a single) but would not parse back to the same contract.
@@ -1523,6 +1531,53 @@ mod tests {
         assert!(!render(o, None).contains("[AM]"), "{}", render(o, None));
     }
 
+    /// A contract of any underlying from its TOS code.
+    fn any(code: &str) -> OptionContract {
+        OptionContract::from_tos_code_any(code, 100).unwrap()
+    }
+
+    #[test]
+    fn stocks_write_weeklys_off_the_monthly_and_never_am() {
+        let monthly = [(any("AAPL270115P192.5"), -1), (any("AAPL270115P187.5"), 1)];
+        assert_eq!(
+            lines(&monthly, dec!(0.42)),
+            ["SELL -1 VERTICAL AAPL 100 15 JAN 27 192.5/187.5 PUT @0.42 LMT"]
+        );
+        let diagonal = [(any("AAPL270115C200"), 1), (any("AAPL261211C205"), -1)];
+        assert_eq!(
+            lines(&diagonal, dec!(3)),
+            ["BUY +1 DIAGONAL AAPL 100 (Weeklys) 15 JAN 27/11 DEC 26 200/205 CALL @3.00 LMT"]
+        );
+        // Juneteenth 2026 shuts the third Friday: Thursday is the monthly.
+        let thursday = [(any("AAPL260618C200"), 1)];
+        assert_eq!(
+            lines(&thursday, dec!(1)),
+            ["BUY +1 AAPL 100 18 JUN 26 200 CALL @1.00 LMT"]
+        );
+        for legs in [&monthly[..], &diagonal[..], &thursday[..]] {
+            for order in group(legs) {
+                assert_round_trip(&order, dec!(1.23));
+            }
+        }
+    }
+
+    #[test]
+    fn ndx_and_rut_are_written_like_spx() {
+        let ndx = [(any("NDX261218P20000"), 1), (any("NDXP270115P20100"), -1)];
+        assert_eq!(
+            lines(&ndx, dec!(3)),
+            ["SELL -1 DIAGONAL NDX 100 (Weeklys) 15 JAN 27/18 DEC 26 [AM] 20100/20000 PUT @3.00 LMT"]
+        );
+        let rut = [(any("RUTW261218C2000"), 1)];
+        assert_eq!(
+            lines(&rut, dec!(3)),
+            ["BUY +1 RUT 100 (Weeklys) 18 DEC 26 2000 CALL @3.00 LMT"]
+        );
+        for order in group(&ndx).iter().chain(&group(&rut)) {
+            assert_round_trip(order, dec!(1.23));
+        }
+    }
+
     #[test]
     fn xsp_and_spx_never_share_an_order() {
         // Same expiry, right and (proxy) strike: a vertical in every respect
@@ -1664,27 +1719,70 @@ mod tests {
             "0.00"
         );
         assert_eq!(round_tos_price_for("SPX", dec!(4.9), 1).to_string(), "4.90");
+        // NDX and RUT tick like SPX; a stock in pennies below $3, nickels above.
+        for index in ["NDX", "RUT"] {
+            assert_eq!(round_tos_price_for(index, dec!(1.234), 1), dec!(1.25));
+            assert_eq!(round_tos_price_for(index, dec!(4.37), 1), dec!(4.40));
+        }
+        for (value, want) in [
+            (dec!(1.234), dec!(1.23)),
+            (dec!(2.994), dec!(2.99)),
+            (dec!(2.996), dec!(3.00)),
+            (dec!(3.02), dec!(3.00)),
+            (dec!(4.37), dec!(4.35)),
+            (dec!(0.004), dec!(0.01)),
+            (dec!(-4.38), dec!(-4.40)),
+        ] {
+            assert_eq!(round_tos_price_for("AAPL", value, 1), want, "{value}");
+        }
+        assert_eq!(round_tos_price_for("AAPL", dec!(4.37), 2), dec!(4.37));
     }
 
     // ------------------------------------------------------------ property
 
-    /// Underlying ∈ {SPX, XSP}: SPX on its AM or weekly root, XSP on its one
-    /// root with half-point strikes; the last expiry is not a third Friday,
-    /// so XSP orders exercise both `(Weeklys)` spellings.
+    /// Every spelling: the three AM/PM index pairs, XSP and two stocks with
+    /// half-point strikes, over standard monthlies, plain weeklies and the
+    /// Thursday monthly before a holiday Friday (Juneteenth 2026).
     fn arb_contract() -> impl proptest::strategy::Strategy<Value = OptionContract> {
-        const EXPIRIES: [&str; 4] = ["2026-11-20", "2026-12-18", "2027-01-15", "2026-12-11"];
-        (0..3u8, 0..EXPIRIES.len(), 0..6i64, prop::bool::ANY).prop_map(|(kind, e, k, call)| {
-            let right = if call { C } else { P };
-            match kind {
-                0 => contract("SPX", EXPIRIES[e], Decimal::from(6000 + 25 * k), right),
-                1 => contract("SPXW", EXPIRIES[e], Decimal::from(6000 + 25 * k), right),
-                _ => xsp(EXPIRIES[e], Decimal::new(6000 + 25 * k, 1), right),
-            }
+        const EXPIRIES: [&str; 5] = [
+            "2026-11-20",
+            "2026-12-18",
+            "2027-01-15",
+            "2026-12-11",
+            "2026-06-18",
+        ];
+        const ROOTS: [(&str, i64, i64); 9] = [
+            // (root, first strike in tenths, step in tenths)
+            ("SPX", 60_000, 250),
+            ("SPXW", 60_000, 250),
+            ("XSP", 6_000, 25),
+            ("NDX", 200_000, 1_000),
+            ("NDXP", 200_000, 1_000),
+            ("RUT", 20_000, 50),
+            ("RUTW", 20_000, 50),
+            ("AAPL", 1_900, 25),
+            ("BRKB", 4_800, 25),
+        ];
+        (0..ROOTS.len(), 0..EXPIRIES.len(), 0..6i64, prop::bool::ANY).prop_map(|(r, e, k, call)| {
+            let (root, first, step) = ROOTS[r];
+            let code = format!(
+                "{root}{}{}{}",
+                date(EXPIRIES[e]).format("%y%m%d"),
+                if call { 'C' } else { 'P' },
+                Decimal::new(first + step * k, 1).normalize()
+            );
+            any(&code)
         })
     }
 
     fn arb_bag() -> impl proptest::strategy::Strategy<Value = Vec<(OptionContract, i32)>> {
-        prop::collection::vec((arb_contract(), -5..=5i32), 0..=12)
+        // Two underlyings per bag at most, so spreads actually form.
+        (arb_contract(), arb_contract()).prop_flat_map(|(a, b)| {
+            let leg = arb_contract().prop_filter("the bag's underlyings", move |c| {
+                c.underlying == a.underlying || c.underlying == b.underlying
+            });
+            prop::collection::vec((leg, -5..=5i32), 0..=12)
+        })
     }
 
     fn netted(legs: &[(OptionContract, i32)]) -> BTreeMap<OptionContract, i64> {

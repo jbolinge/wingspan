@@ -18,7 +18,7 @@ use wingspan_marketdata::{FixtureConfig, FixtureSource};
 /// The bundled synthetic book (`fixtures/demo/legs.csv`): it holds the
 /// `XSP261218P650` hedge and the `SPX261120P6900` condor wing.
 async fn demo_book_state() -> Arc<AppState> {
-    let mut options = demo::demo_options();
+    let mut options = demo::spx_only_options();
     options.source_override = Some(wingspan_app::source::SourceRef::Csv {
         path: demo::demo_book_root().join("legs.csv"),
     });

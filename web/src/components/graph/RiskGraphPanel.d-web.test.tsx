@@ -5,10 +5,11 @@
  * header says the axis is SPX points for a selection holding XSP.
  */
 
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { call } from '../../api/client'
 import { mockRequest, mockRiskGraph } from '../../api/mock'
+import { queryKeys } from '../../api/queries'
 import type { RiskGraphRequest, TradesResponse } from '../../api/types'
 import { fmtNumber, fmtPnl } from '../../lib/format'
 import { useAppStore } from '../../store/appStore'
@@ -40,6 +41,7 @@ afterEach(() => {
 
 function lastRiskGraphRequest(): RiskGraphRequest {
   const calls = vi.mocked(call).mock.calls.filter((args) => args[0] === 'risk_graph')
+  if (calls.length === 0) throw new Error('no risk_graph request yet')
   return (calls.at(-1)![1] as { request: RiskGraphRequest }).request
 }
 
@@ -92,5 +94,27 @@ describe('RiskGraphPanel over SPX + XSP', () => {
     for (const { value } of deltaBars.data as { value: [number, number] }[]) {
       expect(value[1]).toBe(expected.t0_greeks!.delta[expected.prices.indexOf(value[0])])
     }
+  })
+})
+
+describe('RiskGraphPanel across a switch of symbol', () => {
+  it("never sends the old symbol's debounced request after the switch", async () => {
+    const trades = (mockRequest('/trades') as TradesResponse).trades
+    const spx = trades.find((t) => t.name === 'Dec Fly')!
+    useAppStore.getState().setSelected([spx.id])
+    const { client } = renderWithClient(<RiskGraphPanel trades={trades} />)
+    await screen.findByTestId('risk-chart')
+    vi.mocked(call).mockClear()
+
+    const put = { method: 'PUT', body: JSON.stringify({ symbol: 'ACME' }) }
+    const answer = mockRequest('/underlyings/active', put)
+    act(() => {
+      client.setQueryData(queryKeys.underlyings, answer)
+      useAppStore.getState().adoptGroup('ACME')
+      useAppStore.getState().setSelected(['acme-put-spread-2026-08-25'])
+    })
+    await waitFor(() => expect(lastRiskGraphRequest().trade_ids).toEqual(['acme-put-spread-2026-08-25']))
+    const sent = vi.mocked(call).mock.calls.filter(([command]) => command === 'risk_graph')
+    expect(sent.some(([, args]) => (args as { request: RiskGraphRequest }).request.trade_ids.includes(spx.id))).toBe(false)
   })
 })

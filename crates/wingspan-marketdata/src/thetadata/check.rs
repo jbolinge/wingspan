@@ -35,7 +35,12 @@
 //! two single-contract history requests whose point is their *time* (a
 //! whole expiry at a past minute takes a real terminal about nine seconds —
 //! whether one contract is quicker decides how time travel should ask).
-//! Every
+//! Nine more optional ones ask about the symbols beside SPX: XSP's own index
+//! level, expirations and option quotes; and AAPL, for any stock — its quote
+//! on both venues (recorded, with the row's age: whether a Stocks Value
+//! terminal refuses the real-time venue or answers it late is not known), its
+//! close and its noon quote on `P`, its option quotes, and its last trade on
+//! the delayed venue (what the provider prices from off hours). Every
 //! answer that is not a 2xx carries the terminal's own words — status,
 //! content type and body — and a passing check says what its rows look like
 //! (contracts, data rows per contract, `0 x 0` quotes, the index print).
@@ -52,6 +57,7 @@ use wingspan_core::contract::{OptionContract, Right};
 use wingspan_core::market::{MarketSnapshot, OptionQuote, UnderlyingQuote};
 use wingspan_pricing::{Market, PositionLeg};
 
+use super::stock::{CONSOLIDATED_VENUE, REAL_TIME_VENUE};
 use super::wire::{
     self, ContractRows, ExpirationRow, GreeksRow, ListContractRow, PriceRow, QuoteRow,
 };
@@ -62,6 +68,10 @@ use crate::provider::THETADATA;
 /// The index, and the root whose expirations the check quotes.
 const INDEX: &str = "SPX";
 const WEEKLY: &str = "SPXW";
+/// The index with options of its own beside SPX's.
+const MINI: &str = "XSP";
+/// The stock the stock endpoints are asked about.
+const STOCK: &str = "AAPL";
 /// A sample row is cut to this many characters: enough for a whole
 /// `/greeks/all` row (40-odd fields), so no field a known unknown turns on
 /// is cut off.
@@ -178,7 +188,7 @@ impl SelfCheckReport {
     }
 }
 
-/// The dates and expirations checks 19–29 are asked about.
+/// The dates and expirations checks 19–38 are asked about.
 struct Session {
     /// The session the check is about (the latest SPX print's date).
     today: NaiveDate,
@@ -258,10 +268,32 @@ fn terminal_said(status: u16, content_type: Option<&str>, body: &str) -> String 
 }
 
 /// What the rows of a passing check look like, for the known unknowns: the
-/// index print (price and stamp), or how many contracts came back, how many
+/// index print (price and stamp), the stock quote (and, for a live one, how old
+/// it is at `now`), or how many contracts came back, how many
 /// data rows each had, and — for quotes — how many were `0 x 0`.
-fn pass_note(endpoint: Endpoint, rows: &[Value]) -> Option<String> {
+fn pass_note(endpoint: Endpoint, rows: &[Value], now: DateTime<Utc>) -> Option<String> {
     match endpoint {
+        Endpoint::StockSnapshotQuote | Endpoint::StockAtTimeQuote => {
+            let row = wire::flat_rows::<QuoteRow>(rows).into_iter().next()?;
+            let side =
+                |v: Option<Decimal>| v.map_or_else(|| "(none)".to_string(), |p| p.to_string());
+            let mut note = format!(
+                "the row says {} x {} stamped ",
+                side(row.bid),
+                side(row.ask)
+            );
+            match row.timestamp {
+                None => note.push_str("(no timestamp)"),
+                Some(t) => {
+                    let _ = write!(note, "{t}");
+                    if endpoint == Endpoint::StockSnapshotQuote {
+                        let age = (now - wire::ny_to_utc(t)).num_minutes();
+                        let _ = write!(note, ", {age} min old");
+                    }
+                }
+            }
+            Some(note)
+        }
         Endpoint::IndexSnapshotPrice | Endpoint::IndexAtTimePrice => {
             let row = wire::flat_rows::<PriceRow>(rows).into_iter().next()?;
             Some(format!(
@@ -353,7 +385,7 @@ impl ThetaData {
                 check.outcome = CheckOutcome::Pass;
                 check.rows = rows.len();
                 check.sample = sample_of(&rows);
-                check.detail = pass_note(endpoint, &rows);
+                check.detail = pass_note(endpoint, &rows, self.clock().now());
                 rows
             }
         };
@@ -618,13 +650,14 @@ impl ThetaData {
             ));
         }
 
-        // 19–29: optional — the rest of what the provider sends, and the
+        // 19–38: optional — the rest of what the provider sends, and the
         // known unknowns a pasted report can settle.
         let monthly_then = listed
             .iter()
             .filter(|r| r.symbol == INDEX && r.expiration >= earliest_then)
             .map(|r| r.expiration)
             .min();
+        let symbols = (today, prior, monthly);
         self.check_unknowns(
             &mut report,
             Session {
@@ -642,6 +675,7 @@ impl ThetaData {
             },
         )
         .await;
+        self.check_other_symbols(&mut report, symbols).await;
 
         // The cross-check, from checks 2, 6 and 9/10.
         match greeks {
@@ -659,7 +693,7 @@ impl ThetaData {
         report
     }
 
-    /// The names of checks 2–18 (for a terminal that did not answer).
+    /// The names of checks 2–38 (for a terminal that did not answer).
     fn remaining_names() -> Vec<(&'static str, Endpoint, bool)> {
         let mut names = vec![
             ("SPX live price", Endpoint::IndexSnapshotPrice, true),
@@ -715,6 +749,7 @@ impl ThetaData {
             ),
         ]);
         names.extend(Self::unknown_names());
+        names.extend(Self::other_symbol_names());
         names
     }
 
@@ -777,6 +812,167 @@ impl ThetaData {
                 false,
             ),
         ]
+    }
+
+    /// Checks 30–38, generically named (for a terminal that did not answer).
+    fn other_symbol_names() -> [(&'static str, Endpoint, bool); 9] {
+        [
+            ("XSP live price", Endpoint::IndexSnapshotPrice, false),
+            ("XSP expirations", Endpoint::OptionListExpirations, false),
+            ("option quotes, XSP", Endpoint::OptionSnapshotQuote, false),
+            (
+                "AAPL quote, venue nqb, real time (recorded)",
+                Endpoint::StockSnapshotQuote,
+                false,
+            ),
+            (
+                "AAPL quote, venue utp_cta, delayed (recorded)",
+                Endpoint::StockSnapshotQuote,
+                false,
+            ),
+            (
+                "AAPL close on the prior session",
+                Endpoint::StockHistoryEod,
+                false,
+            ),
+            (
+                "AAPL quote at 12:00 on the prior session",
+                Endpoint::StockAtTimeQuote,
+                false,
+            ),
+            ("option quotes, AAPL", Endpoint::OptionSnapshotQuote, false),
+            (
+                "AAPL last trade, venue utp_cta",
+                Endpoint::StockSnapshotOhlc,
+                false,
+            ),
+        ]
+    }
+
+    /// Checks 30–38: XSP on its own, and a stock. All optional. `session` is
+    /// the check's day, the one before it, and the SPX monthly expiration a
+    /// week out (every optionable stock lists that date too).
+    async fn check_other_symbols(
+        &self,
+        report: &mut SelfCheckReport,
+        session: (NaiveDate, NaiveDate, Option<NaiveDate>),
+    ) {
+        let (today, prior, monthly) = session;
+        // 30–32. Is there an index level called XSP, and does the root quote?
+        let level = self
+            .ask(
+                "XSP live price".to_string(),
+                Endpoint::IndexSnapshotPrice,
+                Query::new().symbol(MINI),
+                false,
+            )
+            .await;
+        report.checks.push(level.check);
+        let listed = self
+            .ask(
+                "XSP expirations".to_string(),
+                Endpoint::OptionListExpirations,
+                Query::new().symbol(MINI),
+                false,
+            )
+            .await;
+        let expiry = wire::flat_rows::<ExpirationRow>(&listed.rows)
+            .into_iter()
+            .map(|r| r.expiration)
+            .filter(|e| *e >= today + Duration::days(EXPIRY_OFFSET_DAYS))
+            .min();
+        report.checks.push(listed.check);
+        report.checks.push(
+            self.ask_expiry(MINI, expiry, "no XSP expiration a week out is listed")
+                .await,
+        );
+
+        // 33–34. Both venues, as answered: refused, late, or real time.
+        for (venue, what) in [
+            (REAL_TIME_VENUE, "real time"),
+            (CONSOLIDATED_VENUE, "delayed"),
+        ] {
+            report.checks.push(
+                self.record(
+                    format!("AAPL quote, venue {venue}, {what} (recorded)"),
+                    Endpoint::StockSnapshotQuote,
+                    Query::new().symbol(STOCK).param("venue", venue),
+                )
+                .await,
+            );
+        }
+
+        // 35–36. The prior session: its close, and its noon quote.
+        let on_prior = |query: Query| query.date("start_date", prior).date("end_date", prior);
+        for (name, endpoint, query) in [
+            (
+                format!("AAPL close on {prior}"),
+                Endpoint::StockHistoryEod,
+                on_prior(Query::new().symbol(STOCK)),
+            ),
+            (
+                format!("AAPL quote at 12:00 on {prior}"),
+                Endpoint::StockAtTimeQuote,
+                on_prior(
+                    Query::new()
+                        .symbol(STOCK)
+                        .param("venue", CONSOLIDATED_VENUE),
+                )
+                .time("time_of_day", at(12)),
+            ),
+        ] {
+            report
+                .checks
+                .push(self.ask(name, endpoint, query, false).await.check);
+        }
+
+        // 37. A stock's option quotes.
+        report.checks.push(
+            self.ask_expiry(
+                STOCK,
+                monthly,
+                "no SPX monthly expiration a week out is listed to ask AAPL about",
+            )
+            .await,
+        );
+
+        // 38. The last trade: the price when the quote is unusable (off hours).
+        report.checks.push(
+            self.ask(
+                format!("AAPL last trade, venue {CONSOLIDATED_VENUE}"),
+                Endpoint::StockSnapshotOhlc,
+                Query::new()
+                    .symbol(STOCK)
+                    .param("venue", CONSOLIDATED_VENUE),
+                false,
+            )
+            .await
+            .check,
+        );
+    }
+
+    /// The live quotes of `root`'s whole `expiry`, optional; `reason` says why
+    /// there is no expiry to ask about.
+    async fn ask_expiry(
+        &self,
+        root: &str,
+        expiry: Option<NaiveDate>,
+        reason: &str,
+    ) -> EndpointCheck {
+        let endpoint = Endpoint::OptionSnapshotQuote;
+        match expiry {
+            Some(e) => {
+                self.ask(
+                    format!("option quotes, {root} {e}"),
+                    endpoint,
+                    Query::new().symbol(root).expiration(e),
+                    false,
+                )
+                .await
+                .check
+            }
+            None => skipped(format!("option quotes, {root}"), endpoint, false, reason),
+        }
     }
 
     /// Checks 19–29. All optional; a missing input is a SKIP with its reason.
@@ -1231,6 +1427,7 @@ impl ThetaData {
             },
             quotes: vec![call.0.clone(), put.0.clone()],
             forwards: std::collections::BTreeMap::new(),
+            product_spots: Vec::new(),
         };
         let market = Market::from_snapshot(&snapshot, wingspan_pricing::PricingParams::default())
             .map_err(|err| format!("Wingspan could not price the two quotes: {err}"))?;

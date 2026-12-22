@@ -49,6 +49,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     ("clear_trade_source", "{}"),
     // The Model tab.
+    ("underlyings", "{}"),
+    ("set_underlying", r#"{"request": {"symbol": "SPX"}}"#),
     ("chain_expirations", "{}"),
     (
         "option_chain",
@@ -569,6 +571,41 @@ fn risk_graph_takes_seq_beside_request_and_answers_even_when_superseded() {
             .is_some_and(|s| s.contains("invalid args") && s.contains("seq")),
         "{rejection}"
     );
+}
+
+/// The active underlying over the real IPC: read it, change it, list a chain
+/// on it — `chain_expirations` with and without its optional request — and
+/// have a bad symbol refused as the typed problem.
+#[test]
+fn the_underlying_commands_round_trip_through_the_request_envelope() {
+    let (_app, window, _slot) = booted();
+    let set = |symbol: &str| {
+        let body = serde_json::json!({ "request": { "symbol": symbol } });
+        invoke(&window, "set_underlying", body)
+    };
+
+    let before = invoke(&window, "underlyings", json("{}")).expect("the symbols");
+    assert_eq!(before["active"], "SPX", "{before}");
+    assert_eq!(before["products"], serde_json::json!(["SPX", "XSP"]));
+    let xsp = json(r#"{"request": {"underlying": "XSP"}}"#);
+    let listing = invoke(&window, "chain_expirations", xsp.clone()).expect("an XSP listing");
+    assert_eq!(listing["underlying"], "XSP", "{listing}");
+
+    let after = set("ACME").expect("the demo market prices ACME");
+    assert_eq!(after["active"], "ACME", "{after}");
+    let listing = invoke(&window, "chain_expirations", json("{}")).expect("a listing");
+    assert_eq!(listing["underlying"], "ACME", "{listing}");
+    let refused = invoke(&window, "chain_expirations", xsp).expect_err("not ACME's");
+    assert_eq!(refused["detail"], "a chain must be on ACME, not XSP");
+
+    let refused = set("ZZZZ").expect_err("nothing prices ZZZZ");
+    assert_eq!(refused["status"], 422, "{refused}");
+    assert!(refused["type"]
+        .as_str()
+        .unwrap()
+        .ends_with("underlying-unavailable"));
+    let still = invoke(&window, "underlyings", json("{}")).expect("the symbols");
+    assert_eq!(still["active"], "ACME", "{still}");
 }
 
 /// The Model tab's round trip over the real IPC: list the chain, quote one

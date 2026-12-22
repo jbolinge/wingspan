@@ -133,8 +133,8 @@ describe('TradeDetail leg-row greek headers', () => {
 describe('the expired_leg_unknown_settlement hint', () => {
   it('describes the intrinsic valuation and asks for a Closed row, as the engine does', () => {
     const hint = EXPIRED_LEG_HINT
-    expect(hint).toMatch(/valued at intrinsic against the SPX level recorded for its expiry date/)
-    expect(hint).toMatch(/the current SPX level/)
+    expect(hint).toMatch(/valued at intrinsic against the underlying’s price recorded for its expiry date/)
+    expect(hint).toMatch(/the underlying’s current price/)
     expect(hint).toMatch(/Closed row in the Legs sheet/)
     expect(hint).not.toMatch(/^No settlement was recorded for an expired leg, so it was valued at zero/)
   })

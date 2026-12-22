@@ -14,6 +14,8 @@ import {
   resetMockTradeSource,
   resolveGraphDates,
   resolveGraphDays,
+  resetMockUnderlying,
+  setMockXspOwnQuotes,
   xspView,
 } from './mock'
 import type {
@@ -355,7 +357,8 @@ describe('the trade source (sheet / CSV)', () => {
     expect(body.kind).toBe('demo')
     expect(body.label).toBe('fixtures/demo/legs.csv')
     expect(body.tab).toBeNull()
-    expect(body.open_trades).toBe(trades().trades.length)
+    // The source counts the whole book: the SPX group's trades and ACME's one.
+    expect(body.open_trades).toBe(trades().trades.length + 1)
   })
 
   it('PUT a sheet url makes kind "sheet" with a masked label carrying no 20-char id', async () => {
@@ -748,6 +751,9 @@ describe('modeled legs', () => {
 
 describe('XSP (Mini-SPX): one tenth of SPX', () => {
   onDemoDay()
+  // These pin the fallback's arithmetic: XSP with no quotes of its own.
+  beforeEach(() => setMockXspOwnQuotes(false))
+  afterEach(() => resetMockUnderlying())
   const DEC = '2026-12-18'
   const xspLeg = (strike: number, right: 'call' | 'put', qty: number, expiry = DEC): ModelLeg => ({
     contract: { underlying: 'XSP', root: 'XSP', expiry, settlement: 'pm', strike, right, multiplier: 100 },

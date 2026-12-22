@@ -23,6 +23,7 @@ import type {
 import type { ModelLeg } from '../store/appStore'
 import { formatExpiry, parseIsoDate } from './dates'
 import { fmtMoney } from './format'
+import { underlyingOfRoot } from './symbols'
 
 /** U+2212: a real minus sign, the width of the `+` it pairs with in a mono
  *  column — a hyphen reads as a dash beside a `+2`. */
@@ -34,22 +35,15 @@ export function contractKey(contract: Pick<OptionContract, 'tos_code'>): string 
 }
 
 /** A chain section's identity: an expiration is the pair `(expiry, root)`,
- *  since a third Friday lists both `SPX`/AM and `SPXW`/PM.
- *
- *  The listing is SPX's, and XSP has no listing of its own: an XSP contract
- *  (root `XSP`, always PM) sits in the SPXW/PM section of its expiry — the
- *  one its chain is built from — so `XSP` reads as `SPXW` here, and the held
- *  and modeled marks on the expiry strip need no second vocabulary. */
+ *  since a third Friday lists both `SPX`/AM and `SPXW`/PM. Every product has
+ *  its own listing, so an XSP section is `<date>|XSP`. */
 export function expiryKey(expiration: Pick<ChainExpiry, 'expiry' | 'root'>): string {
-  return `${expiration.expiry}|${expiration.root === XSP_ROOT ? 'SPXW' : expiration.root}`
+  return `${expiration.expiry}|${expiration.root}`
 }
 
-/** The OPRA root of Mini-SPX options. */
-const XSP_ROOT = 'XSP'
-
-/** The index a contract is on — its `underlying`, read defensively. */
+/** The product a contract is on — its `underlying`, read defensively. */
 export function underlyingOf(contract: Pick<OptionContract, 'underlying'>): ChainUnderlying {
-  return contract.underlying === 'XSP' ? 'XSP' : 'SPX'
+  return contract.underlying || 'SPX'
 }
 
 export function parseExpiryKey(key: string): { expiry: IsoDate; root: string } | null {
@@ -265,9 +259,9 @@ export function parseTosCode(
 }
 
 /**
- * The legs of a position map on one product: an `XSP…` code is XSP, any
- * other (or an unreadable one) SPX — the root decides, as `underlying_of_root`
- * does on the server.
+ * The legs of a position map on one product: the code's root decides, as
+ * `underlying_of_root` does on the server (`SPXW…` is SPX, `XSP…` XSP). An
+ * unreadable code counts as SPX.
  */
 export function positionsOn(
   positions: ReadonlyMap<string, number>,
@@ -275,7 +269,8 @@ export function positionsOn(
 ): Map<string, number> {
   const out = new Map<string, number>()
   for (const [code, qty] of positions) {
-    const on: ChainUnderlying = parseTosCode(code)?.root === XSP_ROOT ? 'XSP' : 'SPX'
+    const root = parseTosCode(code)?.root
+    const on = root === undefined ? 'SPX' : underlyingOfRoot(root)
     if (on === underlying) out.set(code, qty)
   }
   return out

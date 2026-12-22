@@ -180,6 +180,41 @@ the previous one landed.
 - **Nothing persisted.** A rebuild (settings save, demo toggle) or a restart
   always comes back Live.
 
+## The active underlying
+
+Since 0.9.0 Wingspan takes any optionable symbol, **one group at a time**. A
+group is a base underlying plus the products quoted as a fraction of it:
+`SPX` = {SPX, XSP}, `AAPL` = {AAPL} (`group_of`/`products_of` in
+`wingspan_core::contract`; `normalize_symbol` is the only way a typed symbol
+gets in). Pricing stays single-underlying: one spot, one x-axis, one total.
+
+- **The book is whole, the view is not.** `BookState` holds every trade and
+  the active group; `positions` and `contracts` are that group's only. Being
+  one published value, book and symbol can never disagree. A trade whose rows
+  span groups is split at assembly, so nothing downstream has a special case.
+- **A switch is a move like time travel's**, not a restart:
+  `AppState::set_underlying` takes `source_change`, `reload_lock`, the model
+  registration lock and `travel_gate` in that order, fetches a market for the
+  new group first (the live snapshot this session last had of it, else
+  `MarketService::preview_underlying`; while travelling, the history ladder at
+  the same instant), and only then, with no `.await`, commits
+  (`MarketService::switch_underlying`, model contracts cleared, book
+  published, `trades_changed {underlying}`). A symbol nobody can price is a
+  422 and changes nothing. The epoch bump discards a fetch for the old group.
+- **What is remembered.** `<state_dir>/underlying.json` (`active_underlying.rs`),
+  written only by a finished switch and read only at a boot that honours the
+  saved trade source — never by the demo, `wingspan-cli` or tests, which start
+  on SPX. The snapshot cache and close ledger have one file per symbol
+  (`snapshot-AAPL.json`, `closes-AAPL.json`; SPX keeps the old names).
+- **XSP is priced off XSP.** `Market.products` holds XSP's own forward curve
+  and surface, solved with SPX ÷ 10 as the spot; `Valuation::own_product` uses
+  them for a contract that has a solved quote of its own, and everything else
+  goes through `pricing_proxy` (SPXW ÷ 10), reported as `priced_from`. The
+  SPX curve and surface never see an XSP quote. The axis stays in SPX points.
+- **The SPA** learns the group from `underlyings` (which never needs prices),
+  keys every group-scoped query by it, and parks what means nothing on another
+  symbol — model legs, selection, graph window — per group in its store.
+
 ## Displayed greeks (Theta Data's or Wingspan's)
 
 Every greek Wingspan shows is computed from its own solved IVs — unless
@@ -192,10 +227,10 @@ bit-for-bit what it was:
   `position_greeks_with`, `displayed_weighted_vega*` and
   `chain_analytics_with` consult it **per greek**: a finite provider value
   wins, anything else (gamma on Options Standard, no usable row, a settled
-  or expiring leg) is the computed value. XSP looks its SPXW proxy up and
-  scales by 0.1 (`pricing_proxy`), the same homogeneity the model uses; the
-  XSP chain's own-terms columns then go through the unchanged
-  `OptionChain::as_product`. With `None` — or an empty map — every function
+  or expiring leg) is the computed value. An XSP leg priced on its own quote
+  takes XSP's own provider greeks, converted to SPX points (delta × 0.1,
+  gamma × 0.01); one priced from SPXW looks its proxy up and
+  scales by 0.1 (`pricing_proxy`), the same homogeneity the model uses. With `None` — or an empty map — every function
   returns exactly (`==`) what the old one does; the golden numbers do not
   move.
 - `wingspan-app` decides whether to pass it: `provider_greeks_for(mode,
@@ -401,7 +436,7 @@ worst, never a registry entry that breaks boot.
 | an option-chain source (the Model tab) | override `expirations` + `chain` on that provider's `OptionQuoteSource` impl — both default to `Unsupported`, which the chain ladder skips with one sentence rather than counting as a failure |
 | a statistic/column | one function in core/pricing + one column def in the SPA table |
 | vol dynamics (e.g. sticky-delta) | one impl of the `VolDynamics` trait in pricing |
-| an underlying | one row in the settlement-rules table (`contract.rs`); an index priced as a fraction of another (XSP = SPX ÷ 10) is one more row in `INDEX_PROXIES` there |
+| an underlying | nothing for a stock or ETF; an index with its own roots is one row in the settlement-rules table (`contract.rs`), which also lists the reserved roots; an index priced as a fraction of another (XSP = SPX ÷ 10) is one more row in `INDEX_PROXIES` there |
 | a graph line type | one `GraphDate` variant + SPA legend entry |
 | a history provider (past dates, like `ThetaData`) | one impl of `HistorySource` in `wingspan-marketdata` + `ProviderRegistry::history` in `providers.rs`; the time bar enables itself |
 | a provider whose greeks can be displayed | fill `OptionQuote::greeks_hint` (Wingspan units) and widen `provider_greeks_for` in `state.rs` to that provider's name; `greeks_source` then reports it |

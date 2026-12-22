@@ -27,15 +27,20 @@
 //! That is a caller's job — [`StatementIv::from_statement`] takes it as an
 //! argument rather than inventing one, because an index level guessed from
 //! one-sided strikes would silently bias every vol on the surface.
+//!
+//! That one level is SPX's, so the surface holds the statement's SPX group
+//! and nothing else: a stock's marks solved against an index level would be
+//! nonsense. Asked about another symbol, the source says the statement has
+//! none of its options.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
-use wingspan_core::contract::{index_proxy, OptionContract};
+use wingspan_core::contract::{group_of, index_proxy, OptionContract, DEFAULT_UNDERLYING};
 use wingspan_core::market::{Health, MarketSnapshot, OptionQuote, UnderlyingQuote};
 use wingspan_core::statement::Statement;
 use wingspan_pricing::time::{year_fraction_to_expiry, ACT_365};
@@ -59,12 +64,16 @@ pub struct StatementIv {
     /// Current spot, as told to us by the chain; starts at the calibration
     /// spot so the source is usable on its own.
     spot: AtomicU64,
+    /// The symbol the chain last resolved a spot for — what a request with
+    /// no contracts in it is about.
+    observed: Mutex<String>,
     warnings: Vec<PricingWarning>,
     clock: Arc<dyn crate::clock::Clock>,
 }
 
 impl StatementIv {
-    /// Solve a surface from `(contract, mark)` pairs.
+    /// Solve a surface from `(contract, mark)` pairs; `spot` is SPX's level,
+    /// and marks outside the SPX group are left out.
     pub fn from_marks(
         marks: &[(OptionContract, Decimal)],
         statement_date: NaiveDate,
@@ -96,6 +105,7 @@ impl StatementIv {
             forwards,
             surface,
             spot: AtomicU64::new(spot.to_bits()),
+            observed: Mutex::new(DEFAULT_UNDERLYING.to_string()),
             warnings,
             clock: crate::clock::system_clock(),
         })
@@ -188,6 +198,20 @@ impl OptionQuoteSource for StatementIv {
     }
 
     async fn quotes(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>> {
+        let group = match contracts.first() {
+            Some(contract) => group_of(&contract.underlying).to_string(),
+            None => self
+                .observed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        };
+        if group != DEFAULT_UNDERLYING {
+            return Err(MarketDataError::NoData {
+                provider: STATEMENT,
+                detail: format!("{group}: the statement has no {group} options"),
+            });
+        }
         let spot = self.current_spot();
         let now = self.clock.now();
         let quotes: Vec<OptionQuote> = contracts
@@ -211,7 +235,17 @@ impl OptionQuoteSource for StatementIv {
         Health::Degraded(self.reason())
     }
 
+    /// Only SPX's level reprices this surface; another symbol's (a preview of
+    /// AAPL running beside an SPX refresh) is remembered as the subject and
+    /// moves nothing.
     fn observe_spot(&self, spot: &UnderlyingQuote) {
+        self.observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone_from(&spot.symbol);
+        if spot.symbol != DEFAULT_UNDERLYING {
+            return;
+        }
         if let Some(value) = spot.last.to_f64().filter(|v| v.is_finite() && *v > 0.0) {
             self.spot.store(value.to_bits(), Ordering::Relaxed);
         }
@@ -256,11 +290,13 @@ pub fn statement_marks(statement: &Statement) -> Vec<(OptionContract, Decimal)> 
 /// The marks as the contracts they price: an XSP mark becomes its SPXW
 /// proxy's (ten times the strike, ten times the price), so the surface is
 /// solved against the SPX spot it is handed and the market service — which
-/// only ever asks for proxies — finds the vol. When a statement holds both
+/// asks for the proxy alongside every XSP leg — finds the vol. (Asked for the
+/// XSP contract itself it has none, so the leg is priced off SPXW and says
+/// so.) When a statement holds both
 /// an XSP leg and its own proxy, the proxy's own mark wins wherever it sits
 /// in the statement: an XSP mark × 10 is a cent-rounded stand-in, and adding
 /// an XSP row must never move an SPX leg's IV. Otherwise the first mark of a
-/// contract wins. Order is kept.
+/// contract wins. Marks outside the SPX group are dropped. Order is kept.
 fn proxied_marks(marks: &[(OptionContract, Decimal)]) -> Vec<(OptionContract, Decimal)> {
     let direct: std::collections::BTreeSet<&OptionContract> = marks
         .iter()
@@ -270,6 +306,7 @@ fn proxied_marks(marks: &[(OptionContract, Decimal)]) -> Vec<(OptionContract, De
     let mut seen = std::collections::BTreeSet::new();
     marks
         .iter()
+        .filter(|(c, _)| group_of(&c.underlying) == DEFAULT_UNDERLYING)
         .filter_map(|(contract, mark)| match index_proxy(&contract.underlying) {
             Some((_, ratio)) => {
                 let proxy = contract.proxy_contract();
@@ -293,9 +330,7 @@ fn snapshot_of(
         option_source: STATEMENT.to_string(),
         degraded: vec![format!("marks from the {date} account statement")],
         spot: UnderlyingQuote {
-            symbol: marks
-                .first()
-                .map_or_else(|| "SPX".to_string(), |(c, _)| c.underlying.clone()),
+            symbol: DEFAULT_UNDERLYING.to_string(),
             last: crate::fixture::f64_to_decimal(spot).unwrap_or_default(),
             change: None,
             as_of,
@@ -316,6 +351,7 @@ fn snapshot_of(
             })
             .collect(),
         forwards: std::collections::BTreeMap::new(),
+        product_spots: Vec::new(),
     }
 }
 
@@ -513,6 +549,44 @@ mod tests {
             (p7500 - c8100).abs() < 0.05,
             "wings disagree: {p7500} vs {c8100}"
         );
+    }
+
+    /// A statement holding a stock next to the SPX book: the stock's marks
+    /// never reach a surface solved at the index level, the source refuses the
+    /// stock by name, and a stock's price never reprices the index vols.
+    #[tokio::test]
+    async fn only_the_spx_group_is_solved_and_another_symbol_is_refused_by_name() {
+        let aapl = OptionContract::from_tos_code_any("AAPL270219C200", 100).unwrap();
+        let mut marks = vec![(aapl.clone(), dec!(21.40))];
+        marks.extend(feb27_marks());
+        let iv =
+            StatementIv::from_marks(&marks, date(), 7750.0, &PricingParams::default()).unwrap();
+        assert_eq!(iv.surface().len(), 13);
+
+        let sentence = "the statement has no AAPL options";
+        let err = iv.quotes(std::slice::from_ref(&aapl)).await.unwrap_err();
+        assert!(err.to_string().contains(sentence), "{err}");
+        iv.observe_spot(&UnderlyingQuote {
+            symbol: "AAPL".into(),
+            last: dec!(187.50),
+            change: None,
+            as_of: iv.as_of,
+        });
+        approx::assert_relative_eq!(iv.current_spot(), 7750.0);
+        let err = iv.quotes(&[]).await.unwrap_err();
+        assert!(err.to_string().contains(sentence), "{err}");
+        // An SPX request is still answered, at SPX's own level.
+        let held = contract(7500, Right::Put, (2027, 2, 19));
+        assert_eq!(iv.quotes(&[held]).await.unwrap().len(), 1);
+        // Nothing but a stock: no surface at all.
+        let err = StatementIv::from_marks(
+            &[(aapl, dec!(21.40))],
+            date(),
+            7750.0,
+            &PricingParams::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, MarketDataError::NoData { .. }), "{err}");
     }
 
     #[tokio::test]

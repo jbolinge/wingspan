@@ -254,7 +254,7 @@ async fn an_options_pro_terminal_also_gives_gamma() {
     );
     assert!(text.contains("Result: PASS — "), "{text}");
     assert!(
-        text.trim_end().ends_with("0 of 14 optional checks failed"),
+        text.trim_end().ends_with("0 of 23 optional checks failed"),
         "{text}"
     );
     let contract = text
@@ -326,7 +326,7 @@ async fn no_indices_subscription_fails_the_spot_and_skips_what_needs_it() {
     let spot = line_with(text, "SPX live price");
     assert!(spot.starts_with("FAIL  403 "), "{spot}");
     assert!(
-        text.contains("does not include real-time SPX index data (Indices Standard or Pro)"),
+        text.contains("does not include real-time index data (Indices Standard or Pro)"),
         "{text}"
     );
 }

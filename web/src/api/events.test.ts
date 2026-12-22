@@ -122,12 +122,52 @@ describe('useEventStream inside Tauri', () => {
       handlers.get('snapshot')?.({ payload: { spot: { last: 7750 } } })
     })
 
-    expect(client.getQueryData(queryKeys.snapshot)).toEqual({ spot: { last: 7750 } })
+    expect(client.getQueryData(queryKeys.snapshot('SPX'))).toEqual({ spot: { last: 7750 } })
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
       ['chain-expirations'],
       ['option-chain'],
       ['model-orders'],
     ])
+  })
+
+  // The server switched and this window has not followed yet: refetching the
+  // old symbol's chain or orders would only be refused.
+  it("a snapshot of another group is kept under its own key and refetches nothing", async () => {
+    const { client, wrapper } = harness()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    renderHook(() => useEventStream(), { wrapper })
+    await settle()
+    invalidate.mockClear()
+
+    const payload = { spot: { symbol: 'ACME', last: 187.5 } }
+    act(() => {
+      handlers.get('snapshot')?.({ payload })
+    })
+
+    expect(client.getQueryData(queryKeys.snapshot('ACME'))).toEqual(payload)
+    expect(client.getQueryData(queryKeys.snapshot('SPX'))).toBeUndefined()
+    expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it("somebody else's switch asks for the symbol first, and leaves the old group's queries alone", async () => {
+    const { client, wrapper } = harness()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    renderHook(() => useEventStream(), { wrapper })
+    await settle()
+    invalidate.mockClear()
+    const epoch = useBookEpoch.getState().epoch
+
+    client.setQueryData(queryKeys.underlyings, { active: 'ACME' })
+    act(() => {
+      handlers.get('trades_changed')?.({ payload: { reason: 'underlying' } })
+    })
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([['underlyings']])
+    await settle()
+
+    // Now the clock, and the modeled contracts to register again: no chain,
+    // portfolio or graph of the group on its way out.
+    expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([['underlyings'], ['time']])
+    expect(useBookEpoch.getState().epoch).toBe(epoch + 1)
   })
 
   it('app_ready and trades_changed move the book epoch, so the model is re-registered', async () => {

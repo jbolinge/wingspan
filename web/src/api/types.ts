@@ -64,6 +64,47 @@ export interface MarketSnapshot {
   /** The `[thetadata] greeks` setting (additive since 0.8.0); absent on an
    *  older server = `computed`. */
   greeks_mode?: GreeksMode
+  /** Additive since 0.9.0: levels of the proxied products (XSP) when a
+   *  provider gave one. */
+  product_spots?: SpotQuote[]
+}
+
+/* ---------- the active underlying (additive since 0.9.0) ---------- */
+
+export interface BookUnderlying {
+  symbol: string
+  open_trades: number
+  closed_trades: number
+}
+
+/** `underlyings` — `GET /api/v1/underlyings`; also what `set_underlying`
+ *  answers. */
+export interface UnderlyingsResponse {
+  /** The active group, e.g. `SPX`. */
+  active: string
+  /** The active group's products, base first: `["SPX","XSP"]`. */
+  products: string[]
+  /** The exercise/dividend sentence; null for an index group. */
+  note: string | null
+  /** SPX first, then alphabetical. */
+  underlyings: BookUnderlying[]
+  /** Non-SPX groups switched to, newest first. */
+  recent: string[]
+}
+
+/** `set_underlying` — `PUT /api/v1/underlyings/active`. */
+export interface SetUnderlyingRequest {
+  symbol: string
+}
+
+/** `chain_expirations`' optional argument. */
+export interface ChainExpirationsRequest {
+  underlying?: string
+}
+
+/** The `trades_changed` event's payload (`reason: "underlying"` on a switch). */
+export interface TradesChangedEvent {
+  reason?: string
 }
 
 /**
@@ -109,6 +150,9 @@ export interface Leg {
   quote_source: QuoteSource | null
   /** Additive since 0.8.0: which of `greeks` are the provider's. */
   greeks_source?: GreeksSource
+  /** Additive since 0.9.0: `SPXW` when an XSP leg was priced from the
+   *  proxy; absent on its own quote. */
+  priced_from?: 'SPXW'
 }
 
 export type WarningSeverity = 'info' | 'warn' | 'error'
@@ -200,6 +244,8 @@ export interface TradesResponse {
   trades: Trade[]
   portfolio_all: PortfolioStats
   warning_count: number
+  /** Additive since 0.9.0: the group these trades are on. */
+  underlying?: string
 }
 
 export interface ClosedTotals {
@@ -216,6 +262,8 @@ export interface ClosedTotals {
 export interface ClosedTradesResponse {
   trades: Trade[]
   totals: ClosedTotals
+  /** Additive since 0.9.0: the group these trades are on. */
+  underlying?: string
 }
 
 export type PriceRange = { min: number; max: number } | { pct: number }
@@ -657,6 +705,9 @@ export interface AccountFees {
   /** XSP; the built-in default is 1.26, the same as SPX's (0.70 before
    *  0.6.1 — an account created then keeps what it stored). */
   fee_per_contract_xsp: number
+  /** Anything else (stocks, NDX, RUT); the built-in default is 0.65.
+   *  Additive since 0.9.0. */
+  fee_per_contract_other?: number
 }
 
 /** One row of the account menu — `accounts`. */
@@ -714,6 +765,8 @@ export interface CreateAccountRequest {
   fee_per_contract?: number
   /** Defaults to `default_fees.fee_per_contract_xsp`. 0–100, at most 2 decimals. */
   fee_per_contract_xsp?: number
+  /** Defaults to 0.65. 0–100, at most 2 decimals. */
+  fee_per_contract_other?: number
   /** Switch to the new account at once; defaults to true. */
   select?: boolean
 }
@@ -732,6 +785,7 @@ export interface UpdateAccountRequest {
   name?: string
   fee_per_contract?: number
   fee_per_contract_xsp?: number
+  fee_per_contract_other?: number
 }
 
 /** `delete_account` — `DELETE /api/v1/accounts/{id}`. Model accounts only:
@@ -889,8 +943,8 @@ export interface ChainExpirationsResponse {
  *  provider answers both with everything. */
 export type ChainScope = 'near' | 'all'
 
-/** The indices the Model tab can build a chain on. */
-export type ChainUnderlying = 'SPX' | 'XSP'
+/** The product a chain is on: `SPX`, `XSP`, `ACME`… */
+export type ChainUnderlying = string
 
 /** `option_chain` — `POST /api/v1/chain`. */
 export interface OptionChainRequest {
@@ -962,6 +1016,9 @@ export interface OptionChainResponse {
   rows: ChainRow[]
   /** Model-side only (`iv_solve_failed`, `iv_clamped`), keyed to a contract. */
   warnings: Warning[]
+  /** Additive since 0.9.0: `SPXW` when an XSP chain was built from the
+   *  proxy; absent on its own quotes. */
+  priced_from?: 'SPXW'
   /** Additive since 0.8.0: origin of the greeks across the whole chain. */
   greeks_source?: GreeksSource
 }

@@ -305,7 +305,7 @@ async fn subscription_tiers_and_mdds_reach_the_user_as_sentences() {
     let err = theta.spot("SPX").await.unwrap_err();
     assert_eq!(
         err.to_string(),
-        "thetadata returned HTTP 403: your Theta Data subscription does not include real-time SPX index data (Indices Standard or Pro)"
+        "thetadata returned HTTP 403: your Theta Data subscription does not include real-time index data (Indices Standard or Pro)"
     );
     // The options are fine.
     assert_eq!(theta.quotes(&book()).await.unwrap().len(), book().len());
@@ -385,7 +385,7 @@ async fn the_probe_names_the_terminal_and_the_subscriptions() {
     assert!(!index.ok);
     assert_eq!(
         index.detail,
-        "your Theta Data subscription does not include real-time SPX index data (Indices Standard or Pro) — spot comes from the next rung"
+        "your Theta Data subscription does not include real-time index data (Indices Standard or Pro) — spot comes from the next rung"
     );
     assert_eq!(
         probe.greeks.unwrap().detail,
@@ -469,7 +469,7 @@ async fn indices_value_has_no_live_spot_but_has_history() {
     assert!(!index.ok);
     assert_eq!(
         index.detail,
-        "your Theta Data subscription does not include real-time SPX index data (Indices \
+        "your Theta Data subscription does not include real-time index data (Indices \
          Standard or Pro) — spot comes from the next rung"
     );
     let at = fake_now() - chrono::Duration::days(3) - chrono::Duration::hours(1);
@@ -726,7 +726,7 @@ async fn the_fake_speaks_csv_by_default_and_logs_paths_outside_the_closed_set() 
         473
     );
     assert_eq!(
-        get("/v3/option/snapshot/quote?symbol=AAPL&expiration=20260918&format=json")
+        get("/v3/option/snapshot/quote?symbol=ZZZZ&expiration=20260918&format=json")
             .await
             .0,
         472
@@ -762,6 +762,11 @@ async fn a_whole_session_of_the_client_never_leaves_the_closed_set() {
     theta.quotes(&book()).await.unwrap();
     let listed = theta.expirations("SPX").await.unwrap();
     theta.chain("SPX", &listed[0], None).await.unwrap();
+    for symbol in ["XSP", "ACME"] {
+        theta.spot(symbol).await.unwrap();
+        let listed = theta.expirations(symbol).await.unwrap();
+        theta.chain(symbol, &listed[1], None).await.unwrap();
+    }
     let _ = theta.probe(true).await;
     let _ = theta.self_check().await;
     let log = fake.requests();

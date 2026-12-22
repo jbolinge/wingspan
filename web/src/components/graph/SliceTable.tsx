@@ -1,6 +1,7 @@
 /** Price-slice table: P&L per line at fixed offsets from spot and at each
  *  breakeven, for reading exact numbers off the graph. */
 
+import { priceDp } from '../../lib/steps'
 import type { RiskGraphResponse, RiskLine } from '../../api/types'
 import { lineLabel } from '../../lib/chartOption'
 import { fmtNumber, fmtPnl, pnlColorClass } from '../../lib/format'
@@ -30,7 +31,7 @@ export function SliceTable({ data, lines }: { data: RiskGraphResponse; lines: Ri
         <tbody>
           {rows.map((row) => (
             <tr key={`${row.price}-${row.label}`} className="border-t border-line/50">
-              <td className="num px-2 py-0.5 text-fg-strong">{fmtNumber(row.price, 0)}</td>
+              <td className="num px-2 py-0.5 text-fg-strong">{fmtNumber(row.price, priceDp(row.price))}</td>
               <td className="num px-2 py-0.5 text-muted">{row.label}</td>
               {row.values.map((value, index) => (
                 <td

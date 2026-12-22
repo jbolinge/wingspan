@@ -42,7 +42,7 @@ fn write_csv(rows: &[&str]) -> PathBuf {
 
 /// The demo wiring (fixture surface, pinned clock) over a Legs CSV.
 async fn csv_state(rows: &[&str]) -> Arc<AppState> {
-    let mut options = demo::demo_options();
+    let mut options = demo::spx_only_options();
     options.source_override = Some(SourceRef::Csv {
         path: write_csv(rows),
     });
@@ -54,7 +54,7 @@ async fn csv_state(rows: &[&str]) -> Arc<AppState> {
 
 /// The bundled synthetic book (`fixtures/demo/legs.csv`) with its XSP Hedge.
 async fn demo_book_state() -> Arc<AppState> {
-    let mut options = demo::demo_options();
+    let mut options = demo::spx_only_options();
     options.source_override = Some(SourceRef::Csv {
         path: demo::demo_book_root().join("legs.csv"),
     });
@@ -770,7 +770,7 @@ const SPXW_ROW: &str = "2,SPX Put,,BUY,1,2026-08-26,38.00,,,,Open,1.26,2026-12-1
 /// alone so nothing refreshes the bad quote away.
 async fn bad_proxy_state(rows: &[&str]) -> Arc<AppState> {
     let csv = write_csv(rows);
-    let mut options = demo::demo_options();
+    let mut options = demo::spx_only_options();
     options.source_override = Some(SourceRef::Csv { path: csv.clone() });
     options.saved_source = SavedSourcePolicy::Ignore;
     let good = AppState::build(demo::demo_config(demo::scratch_dir()), options)

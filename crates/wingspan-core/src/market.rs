@@ -83,6 +83,11 @@ pub struct MarketSnapshot {
     /// Per-expiry forwards calibrated by put-call parity (empty until
     /// calibration has run).
     pub forwards: BTreeMap<NaiveDate, f64>,
+    /// Levels of the proxied products (XSP) when a provider gave one — display
+    /// and settlement only: XSP is *priced* at a tenth of `spot`, whatever its
+    /// own print says. Absent in a snapshot cached before 0.9.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub product_spots: Vec<UnderlyingQuote>,
 }
 
 #[cfg(test)]
@@ -116,5 +121,27 @@ mod tests {
         let back: OptionQuote =
             serde_json::from_str(&serde_json::to_string(&quote).unwrap()).unwrap();
         assert_eq!(back, quote);
+    }
+
+    #[test]
+    fn a_snapshot_without_product_spots_loads_and_writes_the_same_shape() {
+        let json = r#"{
+            "as_of": "2026-08-31T16:00:00Z", "spot_source": "a", "option_source": "b",
+            "degraded": [],
+            "spot": {"symbol": "SPX", "last": "7750", "change": null,
+                     "as_of": "2026-08-31T16:00:00Z"},
+            "quotes": [], "forwards": {}
+        }"#;
+        let mut snapshot: MarketSnapshot = serde_json::from_str(json).unwrap();
+        assert!(snapshot.product_spots.is_empty());
+        let written = serde_json::to_string(&snapshot).unwrap();
+        assert!(!written.contains("product_spots"), "{written}");
+        snapshot.product_spots.push(UnderlyingQuote {
+            symbol: "XSP".into(),
+            ..snapshot.spot.clone()
+        });
+        let back: MarketSnapshot =
+            serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+        assert_eq!(back, snapshot);
     }
 }

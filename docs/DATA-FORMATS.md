@@ -97,8 +97,9 @@ position, banks nothing, and warns `sheet_close_price_missing`; `status`
 tests only — marks are never used for pricing**, live providers only);
 `structure`/`strategy` (first non-empty value per trade wins; absent means
 Wingspan summarises the legs itself, strikes and expiries, with no
-strategy name — an XSP group is named before its strikes, `10x XSP 650P
-DEC26`, and never shares a group with SPX legs); `expiry` (cross-check; the OCC code wins); `leg`/
+strategy name — a group on anything but SPX is named before its strikes,
+`10x XSP 650P DEC26`, `10x AAPL 200C JAN27`, and never shares a group with
+another underlying's legs); `expiry` (cross-check; the OCC code wins); `leg`/
 `description` (a human label); `pnl`/`p l` (cross-check). `Days`, `Band`
 and every unrecognised column are ignored silently.
 
@@ -119,13 +120,22 @@ warns). Both instants are on the `[trades] timezone` clock; only time travel
 reads them against a cut-off (`docs/DOMAIN.md` §Time travel). `OCC Symbol` is the
 compact TOS code (`SPX270219P6625`, `SPXW260821P5875`, `XSP261218P650`),
 with a fixed-width 21-character OSI string (`XSP   261218P00650000`)
-accepted as a fallback; the **root names the underlying** (`SPX`/`SPXW` →
-SPX, `XSP` → XSP), the root and settlement come from the code, never from
-the calendar, and a symbol whose root has no rule (an MES futures row, an
-`XSPW` that does not exist) skips with "not an SPX or XSP option". An XSP
-row is an XSP leg in its own prices (`Open Price`, `Close Price` are XSP
+accepted as a fallback; the **root names the underlying** (since 0.9.0 any
+optionable symbol — the table is in "Contract identity" below), the root and
+settlement come from the code, never from the calendar, and a symbol whose
+root is not supported (a VIX option, an MES futures row, an `XSPW` that does
+not exist) skips with "not a supported option symbol: …" and the reason. An
+XSP row is an XSP leg in its own prices (`Open Price`, `Close Price` are XSP
 premiums); the pricing layer values it through its SPX proxy (see
 `docs/DOMAIN.md`), so nothing converts it on import.
+
+**One trade, one underlying** (since 0.9.0). A trade's money, greeks and
+risk graph need one price axis, so a trade whose rows span underlying groups
+(SPX and XSP are one group; every other underlying is its own) is split into
+one trade per group. The group of the trade's first row keeps the name and
+id; each other becomes `<name> (<group>)` — `Hedge (AAPL)` — with an id made
+from that name, and warns `trade_split_by_underlying`. The parts' cash flow,
+fees and P&L sum to the whole.
 
 **Trade identity.** `#` — the Trades-tab ordinal, repeated on every leg
 row of that trade — groups rows when present; otherwise the ISO date
@@ -214,8 +224,18 @@ present. A missing one refuses the commit — the writer never adds a column.
 | `Status` | `Open` |
 | `Fees` | the quantity × the account's per-contract fee for the row's underlying, to the cent |
 | `Expiry` | the contract's expiry, `YYYY-MM-DD` |
-| `OCC Symbol` | the compact TOS code (`SPXW261218P6500`, `SPX270219P6625`, `XSP261218P650`) |
+| `OCC Symbol` | the compact TOS code (`SPXW261218P6500`, `SPX270219P6625`, `XSP261218P650`, `AAPL270115C200`) |
 | `Key` | `<name> <open date>`, two pipes, then `YYYY-MM-DD HH:MM:SS` (below) |
+
+The per-contract fee is the account's SPX fee for SPX/SPXW, its XSP fee for
+XSP and its fee for other symbols for everything else.
+
+**One underlying group per commit** (since 0.9.0). A commit whose legs span
+groups is refused, as is one that would add a leg to a trade of another group
+(`"Hedge" is an SPX trade; give the AAPL legs a new trade name`) — the file
+would read back as two trades. SPX and XSP legs may share a trade. A split
+trade (`Hedge (AAPL)`) is committed to under that name; its rows keep the
+`Trade` cell the file already has.
 
 **Closing a row.** An open row (a row the parser read with no `Closed`
 date) closed completely keeps every cell except: `Closed` = the valuation
@@ -305,7 +325,8 @@ input never panics.
 |---|---|---|
 | `error` | `sheet_column_missing` | a required column (`Trade`, `Side`, `Qty`, `OCC Symbol`) is not in the header — the import is refused and no rows are read |
 | `warn` | `sheet_column_absent` | an expected column (`Opened`, `Open Price`) is missing or entirely blank — the import is accepted, without cost basis or DIT |
-| `warn` | `sheet_row_skipped` | one row could not be used: a blank required cell, `Qty: 0`, an unreadable side, or an `OCC Symbol` that is not an SPX or XSP option |
+| `warn` | `sheet_row_skipped` | one row could not be used: a blank required cell, `Qty: 0`, an unreadable side, or an `OCC Symbol` that is not a supported option symbol |
+| `info` | `trade_split_by_underlying` | one trade's rows span underlying groups; the legs outside the first row's group are shown as a trade of their own |
 | `warn` | `sheet_leg_unpriced` | a leg with no `Open Price` — quantity only, zero cost basis |
 | `warn` | `sheet_close_price_missing` | a row with `Closed` but no `Close Price` — the leg leaves the position and banks nothing |
 | `warn` | `sheet_trade_instance_unverified` | a trade name repeated with neither `#` nor `Key` to separate the instances — every row sharing the name becomes one trade |
@@ -388,6 +409,10 @@ SELL -2 IRON CONDOR SPX 100 20 NOV 26 [AM] 8400/8500/7000/6900 CALL/PUT @22.20 L
   DEC 26 650 PUT` and `XSP 100 18 DEC 26 650 PUT` both read as root `XSP`,
   PM, with **no** `SettlementInferred` warning (there is nothing to infer),
   and `[AM]` on an XSP expiry is a parse error.
+- Any other symbol (since 0.9.0): `BUY +1 AAPL 100 15 JAN 27 200 CALL`. A
+  stock or ETF has one root, itself, always PM; `(Weeklys)` changes nothing
+  and `[AM]` is a parse error. NDX and RUT read like SPX: `(Weeklys)` →
+  `NDXP`/`RUTW` (PM), `[AM]` → `NDX`/`RUT`.
 - `@price` may be negative (net-credit diagonals written as negative debit).
 - Tolerant tail: order type (`LMT|MKT|WLKLMT|MOC`), an optional
   `CANCEL AT m/d/yy hh:mm:ss` clause (used as an execution **date hint**),
@@ -430,12 +455,14 @@ BUY +1 SPX 100 18 SEP 26 [AM] 5050 PUT @4.90 LMT
   never share an order (legs are partitioned by underlying first). A root
   the grammar cannot spell (not the underlying's own AM root nor its weekly
   PM root) is written as singles and would not parse back to the same root.
-- An XSP order is written `XSP 100 (Weeklys) …` when any of its expiries
-  is **not** the third Friday of its month and `XSP 100 …` when every one
-  is (`BUY +10 XSP 100 18 DEC 26 650 PUT @4.10 LMT`) — how TOS labels
+- An order on a single-root product — XSP, a stock, an ETF — is written
+  `XSP 100 (Weeklys) …` when any of its expiries
+  is **not** a standard monthly (the third Friday of its month, or the
+  Thursday before when that Friday is a market holiday, as on 18 JUN 26) and
+  `XSP 100 …` when every one is (`BUY +10 XSP 100 18 DEC 26 650 PUT @4.10 LMT`) — how TOS labels
   Mini-SPX expirations. That is a display convention for the order string
   only: the parser reads both spellings as root `XSP`, PM, and settlement
-  still never comes from the calendar. `[AM]` is never written for XSP;
+  still never comes from the calendar. `[AM]` is never written for one;
   strikes keep their half points (`652.5`); a spread's price rounds to the
   cent as SPX's does, and a single leg's to the cent too (XSP's $0.01
   minimum increment), not to SPX's $0.05/$0.10 tick.
@@ -446,8 +473,9 @@ BUY +1 SPX 100 18 SEP 26 [AM] 5050 PUT @4.90 LMT
 - `@price` is the per-unit net mark as TOS writes it (side-relative, so a
   sold credit spread is positive and a diagonal bought for a credit
   negative), to the cent for spreads and on the SPX simple-order tick
-  ($0.05 below $3.00, $0.10 above) for a single SPX/SPXW leg — to the cent
-  for a single XSP leg.
+  ($0.05 below $3.00, $0.10 above) for a single SPX, NDX or RUT leg — to the
+  cent for a single XSP leg, and for a stock or ETF to the cent below $3.00
+  and $0.05 above (some names trade in finer ticks; this one is always valid).
 
 `STRADDLE`, `STRANGLE`, `CONDOR` and `IRON CONDOR` — the **Documented**
 rows of the strategy registry — are now exercised by the formatter's
@@ -462,7 +490,8 @@ order string (the Model tab's XSP chain lists whole-dollar strikes only, so
 one comes only from a sheet leg that holds it). The price tick is Cboe's
 listed one: an XSP single is written to the cent ($0.01 minimum increment
 for every premium); a positive price never rounds to `0.00`, it becomes
-`0.01`.
+`0.01`. The stock, ETF, NDX and RUT spellings are unverified too, and so is a
+share class: Wingspan writes `BRKB`, where TOS may want `BRK/B`.
 
 ## Account statements (test-only)
 
@@ -510,6 +539,19 @@ Parsing hazards (all real, all tested):
   tokens — never from the calendar**: `SPXW260821P5875` expires on a third
   Friday yet is PM-settled/weekly. The root also names the underlying:
   `SPX` (AM) and `SPXW` (PM) are SPX, `XSP` (always PM, no `XSPW`) is XSP.
+- Roots (since 0.9.0), `wingspan_core::contract`:
+
+  | root | underlying | settlement |
+  |---|---|---|
+  | `SPX`, `NDX`, `RUT` | the same | AM |
+  | `SPXW`, `NDXP`, `RUTW` | SPX, NDX, RUT | PM |
+  | `XSP` | XSP | PM |
+  | any other 1–6 letter root | the root itself | PM |
+  | index and futures roots Wingspan cannot value (VIX, MES …) | — | refused, with the reason |
+
+  A share class is its OCC root, without the dot: `BRK.B`, `BRK/B` and `BRKB`
+  are all `BRKB`. A root ending in a digit (an adjusted contract, whose
+  deliverable is not 100 shares) is refused.
 - Expiry instants: AM → 09:30 ET, PM → 16:00 ET on the expiry date
   (`America/New_York`).
 - This is shared by both paths: the Legs table's `OCC Symbol` column

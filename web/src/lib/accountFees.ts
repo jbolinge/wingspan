@@ -12,7 +12,11 @@ import type { AccountFees } from '../api/types'
  * default. XSP has defaulted to the SPX fee since 0.6.1 (it was 0.70); an
  * account keeps whatever fees it was created or edited with.
  */
-export const BUILTIN_FEES: Readonly<AccountFees> = { fee_per_contract: 1.26, fee_per_contract_xsp: 1.26 }
+export const BUILTIN_FEES: Readonly<Required<AccountFees>> = {
+  fee_per_contract: 1.26,
+  fee_per_contract_xsp: 1.26,
+  fee_per_contract_other: 0.65,
+}
 
 export type FeeParse = { ok: true; value: number } | { ok: false; error: string }
 
@@ -31,12 +35,14 @@ export function feeText(value: number): string {
   return value.toFixed(2)
 }
 
-/** The two fee inputs' text, as typed. */
+/** The three fee inputs' text, as typed. */
 export interface FeeDraft {
   spx: string
   xsp: string
+  /** Stocks, NDX and RUT. */
+  other: string
 }
 
-export function parseFees(draft: FeeDraft): { spx: FeeParse; xsp: FeeParse } {
-  return { spx: parseFee(draft.spx), xsp: parseFee(draft.xsp) }
+export function parseFees(draft: FeeDraft): { spx: FeeParse; xsp: FeeParse; other: FeeParse } {
+  return { spx: parseFee(draft.spx), xsp: parseFee(draft.xsp), other: parseFee(draft.other) }
 }

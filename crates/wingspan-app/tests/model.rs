@@ -93,7 +93,11 @@ fn problem_slug(result: Result<impl std::fmt::Debug, wingspan_app::error::ApiErr
 #[tokio::test]
 async fn the_listing_is_sorted_unexpired_and_lists_both_roots_on_a_third_friday() {
     let state = demo::demo_state().await;
-    let body = wire(&service::chain_expirations(&state).await.expect("a listing"));
+    let body = wire(
+        &service::chain_expirations(&state, dto::ChainExpirationsRequest::default())
+            .await
+            .expect("a listing"),
+    );
     assert_eq!(body["source"], "fixture");
     assert_eq!(body["underlying"], "SPX");
     assert_eq!(body["stale"], false);
@@ -190,7 +194,11 @@ async fn the_october_chain_is_priced_off_the_books_own_spot_and_forward() {
 async fn a_book_leg_reads_the_same_on_the_chain_as_in_the_positions_table() {
     let state = demo::demo_state().await;
     let trades = wire(&service::trades(&state).expect("the open book"));
-    let listing = wire(&service::chain_expirations(&state).await.unwrap());
+    let listing = wire(
+        &service::chain_expirations(&state, dto::ChainExpirationsRequest::default())
+            .await
+            .unwrap(),
+    );
     let listed: BTreeSet<(String, String)> = listing["expirations"]
         .as_array()
         .unwrap()
@@ -314,7 +322,7 @@ async fn unpriced_state(option_sources: &[&str]) -> std::sync::Arc<AppState> {
 #[tokio::test]
 async fn a_ladder_that_cannot_list_a_chain_says_which_rungs_it_tried() {
     let state = unpriced_state(&["cache"]).await;
-    let refused = service::chain_expirations(&state)
+    let refused = service::chain_expirations(&state, dto::ChainExpirationsRequest::default())
         .await
         .expect_err("the cache lists nothing");
     assert_eq!(refused.status(), 503);
@@ -322,7 +330,7 @@ async fn a_ladder_that_cannot_list_a_chain_says_which_rungs_it_tried() {
     assert_eq!(refused.detail, "cache: cannot list option chains");
 
     let state = unpriced_state(&[]).await;
-    let refused = service::chain_expirations(&state)
+    let refused = service::chain_expirations(&state, dto::ChainExpirationsRequest::default())
         .await
         .expect_err("nothing configured");
     assert_eq!(refused.slug, "chain-unavailable");

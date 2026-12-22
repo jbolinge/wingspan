@@ -23,7 +23,17 @@
 //! marks repriced at the spot the chain resolved
 //! ([`OptionQuoteSource::observe_spot`]) and the clock's `now`. Each quote
 //! keeps its original `as_of`, so the staleness chips still tell the truth.
+//! An XSP quote is solved and repriced on its own curve and surface, at a
+//! tenth of the spot.
+//!
+//! # One file per symbol
+//!
+//! SPX keeps the file name it always had, `snapshot.json`; any other group is
+//! `snapshot-AAPL.json` beside it. A store goes to the file of the snapshot's
+//! own symbol, while what is *held* — and served — is the symbol
+//! [`CachedSnapshot::select`] chose last, SPX to begin with.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -32,23 +42,43 @@ use arc_swap::ArcSwapOption;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use rust_decimal::prelude::ToPrimitive;
-use wingspan_core::contract::OptionContract;
+use wingspan_core::contract::{group_of, index_proxy, OptionContract, DEFAULT_UNDERLYING};
 use wingspan_core::market::{Health, MarketSnapshot, OptionQuote, UnderlyingQuote};
 use wingspan_pricing::time::{year_fraction_to_expiry, ACT_365};
-use wingspan_pricing::{ForwardCurve, PricingParams, VolSurface};
+use wingspan_pricing::{ForwardCurve, Market, PricingParams, ProductMarket, VolSurface};
 
 use crate::clock::{system_clock, Clock};
 use crate::error::{MarketDataError, Result};
 use crate::provider;
 use crate::source::{OptionQuoteSource, SpotSource};
 
-/// File name inside the state dir.
+/// File name of the SPX snapshot inside the state dir.
 pub const SNAPSHOT_FILE: &str = "snapshot.json";
+
+/// Whether `symbol` may become part of a file name: the shape
+/// `normalize_symbol` guarantees, checked again here because a snapshot's
+/// symbol came from a provider.
+fn is_file_safe(symbol: &str) -> bool {
+    (1..=6).contains(&symbol.len()) && symbol.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+/// Whether `name` is a snapshot file this module writes: `snapshot.json` or
+/// `snapshot-<SYMBOL>.json`.
+fn is_snapshot_file(name: &str) -> bool {
+    name == SNAPSHOT_FILE
+        || name
+            .strip_prefix("snapshot-")
+            .and_then(|rest| rest.strip_suffix(".json"))
+            .is_some_and(is_file_safe)
+}
 
 /// Persisted last-good market snapshot, usable as either capability.
 #[derive(Debug)]
 pub struct CachedSnapshot {
+    /// The SPX file; every other symbol's sits beside it.
     path: PathBuf,
+    /// The group whose snapshot is held and served.
+    selected: Mutex<String>,
     cached: ArcSwapOption<MarketSnapshot>,
     clock: Arc<dyn Clock>,
     /// Bumped by [`CachedSnapshot::forget`], and held across the write in
@@ -64,6 +94,9 @@ pub struct CachedSnapshot {
     /// The spot the chain last resolved, as `f64` bits; `0` until told, when
     /// the cached snapshot's own spot is used.
     spot: AtomicU64,
+    /// The symbol that spot was for — what a request with no contracts in it
+    /// is about.
+    observed: Mutex<Option<String>>,
 }
 
 /// One cached snapshot's market, solved once: its forward curve and its vol
@@ -75,6 +108,8 @@ struct SolvedCache {
     snapshot: Arc<MarketSnapshot>,
     forwards: ForwardCurve,
     surface: VolSurface,
+    /// XSP's own curve and surface, when the snapshot holds XSP quotes.
+    products: BTreeMap<String, ProductMarket>,
 }
 
 impl CachedSnapshot {
@@ -88,19 +123,54 @@ impl CachedSnapshot {
     pub fn at_path(path: impl Into<PathBuf>) -> Self {
         let this = Self {
             path: path.into(),
+            selected: Mutex::new(DEFAULT_UNDERLYING.to_string()),
             cached: ArcSwapOption::empty(),
             clock: system_clock(),
             generation: Mutex::new(0),
             params: PricingParams::default(),
             solved: Mutex::new(None),
             spot: AtomicU64::new(0),
+            observed: Mutex::new(None),
         };
         // A corrupt or absent file is not an error: the cache is simply empty
         // and says so in its health.
-        if let Ok(loaded) = this.read_from_disk() {
-            this.cached.store(Some(Arc::new(loaded)));
-        }
+        this.cached
+            .store(this.read_from_disk(DEFAULT_UNDERLYING).map(Arc::new));
         this
+    }
+
+    /// Hold and serve `underlying`'s snapshot (a group: `SPX`, `AAPL`) from
+    /// now on, loading its file if there is one. The file of the symbol being
+    /// left stays where it is. Best effort, like the opening read: a missing
+    /// or unreadable file is an empty cache.
+    pub fn select(&self, underlying: &str) {
+        // Held throughout, so a `forget` cannot land between the read and the
+        // swap and have its file's contents held in memory afterwards.
+        let _guard = lock(&self.generation);
+        let mut selected = lock(&self.selected);
+        if *selected == underlying {
+            return;
+        }
+        *selected = underlying.to_string();
+        self.cached
+            .store(self.read_from_disk(underlying).map(Arc::new));
+        *lock(&self.solved) = None;
+        self.spot.store(0, Ordering::Relaxed);
+    }
+
+    /// The group whose snapshot this cache holds and serves.
+    #[must_use]
+    pub fn selected(&self) -> String {
+        lock(&self.selected).clone()
+    }
+
+    /// The file of `symbol`'s snapshot; `None` for a symbol that must not
+    /// become a file name.
+    fn path_of(&self, symbol: &str) -> Option<PathBuf> {
+        if symbol == DEFAULT_UNDERLYING {
+            return Some(self.path.clone());
+        }
+        is_file_safe(symbol).then(|| self.path.with_file_name(format!("snapshot-{symbol}.json")))
     }
 
     #[must_use]
@@ -118,6 +188,7 @@ impl CachedSnapshot {
         self
     }
 
+    /// The SPX snapshot's file. Other symbols' files are its siblings.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
@@ -127,6 +198,38 @@ impl CachedSnapshot {
     #[must_use]
     pub fn snapshot(&self) -> Option<Arc<MarketSnapshot>> {
         self.cached.load_full()
+    }
+
+    /// `underlying`'s last-good snapshot — the held one, or read off disk
+    /// without changing what is [selected](CachedSnapshot::select) — ready to
+    /// be shown: both sources say `cache` and `degraded` carries its age, as
+    /// if the `cache` rung had served it. `as_of` stays the stored one.
+    #[must_use]
+    pub fn replay(&self, underlying: &str) -> Option<MarketSnapshot> {
+        let _guard = lock(&self.generation);
+        let mut snapshot = if self.selected() == underlying {
+            (*self.snapshot()?).clone()
+        } else {
+            self.read_from_disk(underlying)?
+        };
+        snapshot.spot_source = provider::CACHE.to_string();
+        snapshot.option_source = provider::CACHE.to_string();
+        // The age by the cache's own clock, which is the injected one.
+        snapshot.degraded.push(format!(
+            "{}: {}",
+            provider::CACHE,
+            self.age_sentence(&snapshot)
+        ));
+        Some(snapshot)
+    }
+
+    /// `cached snapshot from … (2 h old)`.
+    fn age_sentence(&self, snapshot: &MarketSnapshot) -> String {
+        format!(
+            "cached snapshot from {} ({} old)",
+            snapshot.as_of.format("%Y-%m-%d %H:%M UTC"),
+            describe_age(self.clock.now() - snapshot.as_of)
+        )
     }
 
     /// Age of the held snapshot at `now`.
@@ -157,21 +260,16 @@ impl CachedSnapshot {
     /// from under it while it was on the network.
     #[must_use]
     pub fn generation(&self) -> u64 {
-        *self
-            .generation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        *lock(&self.generation)
     }
 
-    /// Persist a snapshot (atomically) and hold it in memory.
+    /// Persist a snapshot (atomically) to its own symbol's file, and hold it
+    /// in memory if that symbol is the [selected](CachedSnapshot::select) one.
     ///
     /// Snapshots that came back out of the cache are ignored, so the recorded
     /// `as_of` can only ever move forward with real data behind it.
     pub fn store(&self, snapshot: &MarketSnapshot) -> Result<()> {
-        let _guard = self
-            .generation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _guard = lock(&self.generation);
         self.store_locked(snapshot)
     }
 
@@ -188,10 +286,7 @@ impl CachedSnapshot {
     /// write is dropped instead. The generation lock is held across it, so a
     /// `forget` cannot land between the check and the rename either.
     pub fn store_if_current(&self, snapshot: &MarketSnapshot, generation: u64) -> Result<()> {
-        let guard = self
-            .generation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = lock(&self.generation);
         if *guard != generation {
             tracing::debug!(
                 "dropping a market snapshot for a book that was cleared while it was being fetched"
@@ -206,6 +301,13 @@ impl CachedSnapshot {
         if !Self::should_store(snapshot) {
             return Ok(());
         }
+        let symbol = snapshot.spot.symbol.as_str();
+        let Some(path) = self.path_of(symbol) else {
+            return Err(MarketDataError::NoData {
+                provider: provider::CACHE,
+                detail: format!("a snapshot file for the symbol {symbol:?}"),
+            });
+        };
         if let Some(dir) = self.path.parent() {
             // Not `create_dir_all`: this is one of the runs that can bring the
             // shared app-data tree into existence, and it has to do so at
@@ -217,21 +319,23 @@ impl CachedSnapshot {
             provider: provider::CACHE,
             detail: e.to_string(),
         })?;
-        crate::atomic::write(&self.path, &json)
-            .map_err(|e| MarketDataError::io(provider::CACHE, &self.path, &e))?;
-        self.cached.store(Some(Arc::new(snapshot.clone())));
+        crate::atomic::write(&path, &json)
+            .map_err(|e| MarketDataError::io(provider::CACHE, &path, &e))?;
+        if *lock(&self.selected) == symbol {
+            self.cached.store(Some(Arc::new(snapshot.clone())));
+        }
         Ok(())
     }
 
-    /// Drop the cached snapshot, from memory and from disk.
+    /// Drop the cached snapshots — every symbol's — from memory and disk.
     ///
     /// The quote universe a snapshot holds is the *book's* contracts, so a
     /// cache written while a book was loaded carries that book's strikes and
     /// expiries. The app's Clear (`clear_trade_source`) therefore
-    /// removes it along with the pointer at the source — the one file this
-    /// touches is Wingspan's own `snapshot.json` in its state directory,
-    /// never anything in the user's sheet or CSV file: leaving it behind
-    /// would keep a derivative of exactly the data the user asked us to stop
+    /// removes them along with the pointer at the source — the only files this
+    /// touches are Wingspan's own `snapshot.json` and `snapshot-<SYMBOL>.json`
+    /// in its state directory, one `remove_file` each, never anything in the
+    /// user's sheet or CSV file: leaving one behind would keep a derivative of exactly the data the user asked us to stop
     /// showing, and the next refresh writes a fresh one anyway.
     ///
     /// Best effort on the file — an unremovable cache is a log line, not a
@@ -241,41 +345,63 @@ impl CachedSnapshot {
     /// point drops its write instead of resurrecting the file
     /// ([`CachedSnapshot::store_if_current`]).
     pub fn forget(&self) {
-        let mut guard = self
-            .generation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut guard = lock(&self.generation);
         *guard = guard.wrapping_add(1);
         self.cached.store(None);
-        *self.solved.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => tracing::warn!("could not delete {}: {err}", self.path.display()),
+        *lock(&self.solved) = None;
+        let mut files = vec![self.path.clone()];
+        if let Some(entries) = self.path.parent().and_then(|dir| dir.read_dir().ok()) {
+            files.extend(
+                entries
+                    .flatten()
+                    .filter(|e| e.file_name().to_str().is_some_and(is_snapshot_file))
+                    .map(|e| e.path())
+                    .filter(|path| *path != self.path),
+            );
+        }
+        for path in files {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => tracing::warn!("could not delete {}: {err}", path.display()),
+            }
         }
     }
 
-    fn read_from_disk(&self) -> std::result::Result<MarketSnapshot, ()> {
-        let bytes = std::fs::read(&self.path).map_err(|_| ())?;
-        serde_json::from_slice(&bytes).map_err(|_| ())
+    /// `symbol`'s snapshot off disk. `None` when there is no readable one —
+    /// or when the file holds another symbol's market, whatever its name.
+    fn read_from_disk(&self, symbol: &str) -> Option<MarketSnapshot> {
+        let bytes = std::fs::read(self.path_of(symbol)?).ok()?;
+        serde_json::from_slice::<MarketSnapshot>(&bytes)
+            .ok()
+            .filter(|snapshot| snapshot.spot.symbol == symbol)
     }
 
     /// The held snapshot's forwards and vols, solved against its own `as_of`
     /// and spot the first time they are needed after a load or a store, and
     /// reused until the next one.
     fn solved(&self, snapshot: &Arc<MarketSnapshot>) -> Arc<SolvedCache> {
-        let mut memo = self.solved.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut memo = lock(&self.solved);
         if let Some(solved) = memo.as_ref().filter(|s| Arc::ptr_eq(&s.snapshot, snapshot)) {
             return solved.clone();
         }
-        // The same two calls `Market::from_snapshot` makes, so a vol solved
-        // here is the vol the dashboard showed while this snapshot was live.
-        let (forwards, _) = ForwardCurve::calibrate(snapshot, &self.params, &ACT_365);
-        let (surface, _) = VolSurface::solve(snapshot, &forwards, &ACT_365);
+        // The engine's own call, so a vol solved here is the vol the dashboard
+        // showed while this snapshot was live. It refuses only a snapshot with
+        // no usable spot, on which nothing solves.
+        let (forwards, surface, products) =
+            match Market::from_snapshot(snapshot, self.params.clone()) {
+                Ok(market) => (market.forwards, market.surface, market.products),
+                Err(_) => (
+                    ForwardCurve::flat(&self.params),
+                    VolSurface::new(),
+                    BTreeMap::new(),
+                ),
+            };
         let solved = Arc::new(SolvedCache {
             snapshot: snapshot.clone(),
             forwards,
             surface,
+            products,
         });
         *memo = Some(solved.clone());
         solved
@@ -295,7 +421,9 @@ impl CachedSnapshot {
             .filter(|s| s.is_finite() && *s > 0.0)
     }
 
-    /// One cached quote, served at `spot` and `now`.
+    /// One cached quote, served at `spot` (the snapshot symbol's) and `now`.
+    /// A quote on a proxied product (XSP) goes through that product's own
+    /// curve and surface, at `spot` over its ratio.
     ///
     /// * On the solved surface: repriced at its own sticky-strike vol, with
     ///   the cached forward curve's carry. Bid/ask/last are dropped (they are
@@ -316,14 +444,22 @@ impl CachedSnapshot {
         now: DateTime<Utc>,
     ) -> Option<OptionQuote> {
         let contract = &quote.contract;
-        let Some(point) = solved.surface.get(contract) else {
+        let own = index_proxy(&contract.underlying)
+            .filter(|_| contract.underlying != solved.snapshot.spot.symbol);
+        let (forwards, surface, spot) = match own {
+            None => (&solved.forwards, &solved.surface, spot),
+            Some(_) => match solved.products.get(&contract.underlying) {
+                Some(p) => (&p.forwards, &p.surface, spot / p.ratio),
+                None => return Some(quote.clone()),
+            },
+        };
+        let Some(point) = surface.get(contract) else {
             return Some(quote.clone());
         };
         if year_fraction_to_expiry(&ACT_365, now, contract) <= 0.0 {
             return None;
         }
-        let value =
-            crate::reprice::sticky_strike_value(&solved.forwards, contract, point.iv, spot, now)?;
+        let value = crate::reprice::sticky_strike_value(forwards, contract, point.iv, spot, now)?;
         Some(OptionQuote {
             bid: None,
             ask: None,
@@ -338,9 +474,21 @@ impl CachedSnapshot {
     fn require(&self) -> Result<Arc<MarketSnapshot>> {
         self.snapshot().ok_or_else(|| MarketDataError::NoData {
             provider: provider::CACHE,
-            detail: format!("no cached snapshot at {}", self.path.display()),
+            detail: format!("no cached snapshot at {}", self.held_path().display()),
         })
     }
+
+    /// The file the selected symbol's snapshot lives in.
+    fn held_path(&self) -> PathBuf {
+        self.path_of(&self.selected())
+            .unwrap_or_else(|| self.path.clone())
+    }
+}
+
+/// A mutex's contents, poisoned or not: every critical section here is a
+/// plain load or store that cannot leave the data half-written.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Human age, e.g. `2 h 14 m`.
@@ -363,15 +511,11 @@ const REPRICED: &str = "vols held sticky-strike, repriced at the current spot";
 
 fn cache_health(cache: &CachedSnapshot) -> Health {
     match cache.snapshot() {
-        None => Health::Unavailable(format!("no cached snapshot yet ({})", cache.path.display())),
-        Some(s) => {
-            let age = cache.clock.now() - s.as_of;
-            Health::Degraded(format!(
-                "cached snapshot from {} ({} old)",
-                s.as_of.format("%Y-%m-%d %H:%M UTC"),
-                describe_age(age)
-            ))
-        }
+        None => Health::Unavailable(format!(
+            "no cached snapshot yet ({})",
+            cache.held_path().display()
+        )),
+        Some(s) => Health::Degraded(cache.age_sentence(&s)),
     }
 }
 
@@ -405,6 +549,22 @@ impl OptionQuoteSource for CachedSnapshot {
 
     async fn quotes(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>> {
         let snapshot = self.require()?;
+        // An empty request (a book with no legs yet) names no contract to miss,
+        // so check whom it is about: this cache must not stand in as the
+        // option source of a symbol it holds nothing on.
+        let subject = match contracts.first() {
+            Some(contract) => Some(group_of(&contract.underlying).to_string()),
+            None => lock(&self.observed).clone(),
+        };
+        if let Some(subject) = subject.filter(|s| *s != snapshot.spot.symbol) {
+            return Err(MarketDataError::NoData {
+                provider: provider::CACHE,
+                detail: format!(
+                    "{subject} options: the cached snapshot is {}",
+                    snapshot.spot.symbol
+                ),
+            });
+        }
         let Some(spot) = self.repricing_spot(&snapshot) else {
             return Err(MarketDataError::NoData {
                 provider: provider::CACHE,
@@ -440,7 +600,14 @@ impl OptionQuoteSource for CachedSnapshot {
         }
     }
 
+    /// Only the held symbol's level reprices: a preview of AAPL walks this
+    /// same rung beside an SPX refresh, and its price must not reach SPX's
+    /// marks.
     fn observe_spot(&self, spot: &UnderlyingQuote) {
+        *lock(&self.observed) = Some(spot.symbol.clone());
+        if *lock(&self.selected) != spot.symbol {
+            return;
+        }
         if let Some(value) = spot.last.to_f64().filter(|v| v.is_finite() && *v > 0.0) {
             self.spot.store(value.to_bits(), Ordering::Relaxed);
         }
@@ -607,6 +774,104 @@ mod tests {
             .unwrap();
         assert!(cache.path().exists());
         assert!(cache.snapshot().is_some());
+    }
+
+    fn acme_snapshot(as_of: DateTime<Utc>) -> MarketSnapshot {
+        let mut snapshot = testing::sample_snapshot(as_of);
+        snapshot.spot.symbol = "ACME".into();
+        snapshot.spot.last = rust_decimal::Decimal::new(1875, 1);
+        snapshot.quotes.clear();
+        snapshot
+    }
+
+    #[tokio::test]
+    async fn each_symbol_has_its_own_file_and_only_the_selected_one_is_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CachedSnapshot::open(dir.path());
+        assert_eq!(cache.selected(), "SPX");
+        let spx = testing::sample_snapshot(now());
+        cache.store(&spx).unwrap();
+        // Storing another symbol does not displace what is held.
+        let acme = acme_snapshot(now());
+        cache.store(&acme).unwrap();
+        assert!(dir.path().join("snapshot.json").exists());
+        assert!(dir.path().join("snapshot-ACME.json").exists());
+        assert_eq!(*cache.snapshot().unwrap(), spx);
+
+        cache.observe_spot(&spx.spot);
+        cache.select("ACME");
+        assert_eq!(cache.selected(), "ACME");
+        assert_eq!(*cache.snapshot().unwrap(), acme);
+        assert_eq!(cache.spot("ACME").await.unwrap(), acme.spot);
+        assert!(cache.spot("SPX").await.is_err());
+        assert_eq!(
+            cache.repricing_spot(&acme),
+            Some(187.5),
+            "the SPX level observed before the switch is gone"
+        );
+        // An SPX fetch still in flight neither reprices nor is answered.
+        cache.observe_spot(&spx.spot);
+        assert_eq!(cache.repricing_spot(&acme), Some(187.5));
+        let err = cache.quotes(&[]).await.unwrap_err();
+        assert!(err.to_string().contains("SPX options"), "{err}");
+
+        // A symbol never cached is an empty cache; back on SPX all is there.
+        cache.select("MSFT");
+        assert!(cache.snapshot().is_none());
+        match SpotSource::health(&cache) {
+            Health::Unavailable(reason) => {
+                assert!(reason.contains("snapshot-MSFT.json"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        cache.select("SPX");
+        assert_eq!(*cache.snapshot().unwrap(), spx);
+    }
+
+    #[test]
+    fn forget_removes_every_snapshot_file_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CachedSnapshot::open(dir.path());
+        cache.store(&testing::sample_snapshot(now())).unwrap();
+        cache.store(&acme_snapshot(now())).unwrap();
+        cache.select("ACME");
+        let kept = [
+            "closes.json",
+            "snapshot-acme.json",
+            "snapshot-TOOLONGX.json",
+            "snapshot-ACME.json.bak",
+            "snapshots.json",
+        ];
+        for name in kept {
+            std::fs::write(dir.path().join(name), b"{}").unwrap();
+        }
+        cache.forget();
+        assert!(cache.snapshot().is_none());
+        assert!(!dir.path().join("snapshot.json").exists());
+        assert!(!dir.path().join("snapshot-ACME.json").exists());
+        for name in kept {
+            assert!(dir.path().join(name).exists(), "{name}");
+        }
+        // Gone from both symbols, not only from the one that was held.
+        cache.select("SPX");
+        assert!(cache.snapshot().is_none());
+    }
+
+    #[test]
+    fn a_symbol_that_is_not_a_file_name_is_refused_and_a_mislabelled_file_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = CachedSnapshot::open(dir.path());
+        let mut snapshot = acme_snapshot(now());
+        snapshot.spot.symbol = "../EVIL".into();
+        assert!(cache.store(&snapshot).is_err());
+        cache.select("../EVIL");
+        assert!(cache.snapshot().is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+
+        let json = serde_json::to_vec(&testing::sample_snapshot(now())).unwrap();
+        std::fs::write(dir.path().join("snapshot-ACME.json"), json).unwrap();
+        cache.select("ACME");
+        assert!(cache.snapshot().is_none(), "an SPX market in ACME's file");
     }
 
     #[test]

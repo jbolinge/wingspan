@@ -187,24 +187,45 @@ async fn an_empty_listing_is_no_data_and_a_failed_root_fails_it() {
     ));
 }
 
+/// XSP has a root of its own; it used to be the one underlying the terminal
+/// was never asked about.
 #[tokio::test]
-async fn xsp_chains_are_not_the_terminals_to_list() {
-    let server = serve(|_| text(500, "should not be asked")).await;
+async fn xsp_chains_are_asked_under_the_xsp_root_alone() {
+    let server = serve(|r| match (path_of(r), param(r, "symbol").as_str()) {
+        ("/option/list/expirations", "XSP") => json(&json!({"response": [
+            {"symbol": "XSP", "expiration": "2026-08-31"},
+            {"symbol": "XSP", "expiration": "2026-09-08"},
+            {"symbol": "XSP", "expiration": "2026-09-11"},
+            {"symbol": "XSP", "expiration": "2026-09-18"}
+        ]})),
+        _ => text(472, "NO_DATA"),
+    })
+    .await;
     let theta = client(&server);
-    let err = theta.expirations("XSP").await.unwrap_err();
-    assert!(err.is_unsupported(), "{err}");
-    let expiry = ChainExpiry {
-        expiry: day(2026, 9, 18),
-        root: "XSP".into(),
-        settlement: Settlement::Pm,
-        kind: ExpiryKind::Weekly,
-    };
-    assert!(theta
-        .chain("XSP", &expiry, None)
-        .await
-        .unwrap_err()
-        .is_unsupported());
-    assert!(server.received_requests().await.unwrap().is_empty());
+    let listed = theta.expirations("XSP").await.unwrap();
+    let seen: Vec<_> = listed
+        .iter()
+        .map(|e| (e.expiry, e.root.as_str(), e.settlement, e.kind))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (day(2026, 9, 8), "XSP", Settlement::Pm, ExpiryKind::Daily),
+            (day(2026, 9, 11), "XSP", Settlement::Pm, ExpiryKind::Weekly),
+            (day(2026, 9, 18), "XSP", Settlement::Pm, ExpiryKind::Monthly),
+        ]
+    );
+    let err = theta.chain("XSP", &listed[2], None).await.unwrap_err();
+    assert_eq!(err.to_string(), "thetadata has no data for XSP 2026-09-18");
+    for request in server.received_requests().await.unwrap() {
+        assert_eq!(param(&request, "symbol"), "XSP", "{}", request.url);
+    }
+    // A root that is not XSP's own is refused before anything is sent.
+    let sent = server.received_requests().await.unwrap().len();
+    let mut spxw = listed[2].clone();
+    spxw.root = "SPXW".into();
+    assert!(theta.chain("XSP", &spxw, None).await.is_err());
+    assert_eq!(server.received_requests().await.unwrap().len(), sent);
 }
 
 // --------------------------------------------------------------- chain

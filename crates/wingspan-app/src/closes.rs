@@ -34,9 +34,27 @@
 //!   for a spot served by the cache rung: the chain stamps that snapshot
 //!   "now", but the level is the old print replayed, so it counts at its
 //!   own time and can never promote an intraday level to a close.
+//!   A print made more than [`INDEX_LAG`] before the bell stays non-final
+//!   however late it is fetched: a provider 15 minutes behind serves the
+//!   15:50 level at 16:05.
 //!   The old file format (a bare level per date) reads as non-final. The
 //!   reverse does not hold: a build older than 0.5.1 cannot read the new
 //!   entries and starts from an empty ledger after a downgrade.
+//!
+//! # Stocks
+//!
+//! None of the above is safe for a stock, which trades before the open and
+//! after the close, and whose price may be a delayed one. Its prints are
+//! judged by their **own** time alone:
+//!
+//! * filed only under the date they were made on, and only when made in the
+//!   session or after it: a pre-market price says nothing about any close;
+//! * final only when made within [`STOCK_CLOSE_WINDOW`] of the bell;
+//! * the print nearest the bell is kept, so an after-hours price never
+//!   replaces the close (and, with nothing better, is an estimate);
+//! * the official close, once a history provider has given it, outranks even
+//!   a final print of our own, and is asked for whatever we recorded
+//!   ([`DailyCloses::needs_official`]).
 //!
 //! # Time travel
 //!
@@ -52,24 +70,41 @@
 //!   entry seen after `T` is a fact from `T`'s future and is not served — the
 //!   settlement ladder must never read ahead. An old-format entry, which
 //!   carries no time, is served only for a date before `T`'s own.
+//!
+//! # One ledger per symbol
+//!
+//! [`Closes`] holds one [`DailyCloses`] per underlying, opened on first use:
+//! SPX keeps `closes.json`, everything else — XSP's own level included — is
+//! `closes-AAPL.json`, `closes-XSP.json`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use wingspan_core::calendar::market_date;
-use wingspan_marketdata::{MarketCalendar, MarketSnapshot, Session};
+use wingspan_core::contract::{is_index, DEFAULT_UNDERLYING};
+use wingspan_marketdata::{MarketCalendar, MarketSnapshot, Session, UnderlyingQuote};
 
-/// File name inside the state dir.
+/// The SPX ledger's file name inside the state dir. Every other symbol's is
+/// `closes-<SYMBOL>.json` beside it.
 pub const CLOSES_FILE: &str = "closes.json";
 
 /// How many sessions to keep. A statement older than a couple of months is not
 /// something anyone is pricing against, and the file stays a few kilobytes.
 const KEEP: usize = 400;
+
+/// How long before the bell an index print may have been made and still be
+/// that session's closing print once the session is over: past the last ticks
+/// a provider stamps early, well short of a 15-minute delay.
+pub const INDEX_LAG: Duration = Duration::minutes(5);
+
+/// How far from the bell, either way, a stock print is still the close.
+/// Narrow on purpose: after-hours trading starts at once.
+pub const STOCK_CLOSE_WINDOW: Duration = Duration::seconds(10);
 
 /// The session a print belongs to, given the calendar.
 ///
@@ -122,10 +157,68 @@ impl From<Stored> for ClosePrint {
     }
 }
 
-/// Index closes we have actually seen, keyed by session date.
+/// Every underlying's ledger, opened lazily — see the module docs.
+#[derive(Debug)]
+pub struct Closes {
+    dir: PathBuf,
+    ledgers: Mutex<BTreeMap<String, Arc<DailyCloses>>>,
+}
+
+impl Closes {
+    /// The ledgers under `state_dir`. Nothing is read until one is asked for.
+    #[must_use]
+    pub fn open(state_dir: &Path) -> Self {
+        Self {
+            dir: state_dir.to_path_buf(),
+            ledgers: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// `underlying`'s ledger (`SPX`, `XSP`, `AAPL`).
+    #[must_use]
+    pub fn for_underlying(&self, underlying: &str) -> Arc<DailyCloses> {
+        let mut ledgers = self.ledgers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ledger) = ledgers.get(underlying) {
+            return Arc::clone(ledger);
+        }
+        let ledger = Arc::new(DailyCloses::of(
+            file_of(&self.dir, underlying),
+            !is_index(underlying),
+        ));
+        ledgers.insert(underlying.to_string(), Arc::clone(&ledger));
+        ledger
+    }
+
+    /// File a snapshot's level, and each proxied product's own level when a
+    /// provider gave one, every one in its own symbol's ledger under its own
+    /// session. Returns the session the snapshot's **spot** was filed under
+    /// ([`DailyCloses::record`]).
+    pub fn record(&self, snapshot: &MarketSnapshot) -> Option<NaiveDate> {
+        for quote in &snapshot.product_spots {
+            self.for_underlying(&quote.symbol)
+                .record_quote(snapshot, quote);
+        }
+        self.for_underlying(&snapshot.spot.symbol).record(snapshot)
+    }
+}
+
+/// `underlying`'s ledger file; `None` (a ledger held in memory only) for a
+/// symbol that must not become part of a file name — a snapshot's symbol came
+/// from a provider.
+fn file_of(dir: &Path, underlying: &str) -> Option<PathBuf> {
+    if underlying == DEFAULT_UNDERLYING {
+        return Some(dir.join(CLOSES_FILE));
+    }
+    ((1..=6).contains(&underlying.len()) && underlying.bytes().all(|b| b.is_ascii_uppercase()))
+        .then(|| dir.join(format!("closes-{underlying}.json")))
+}
+
+/// One underlying's closes we have actually seen, keyed by session date.
 #[derive(Debug)]
 pub struct DailyCloses {
-    path: PathBuf,
+    path: Option<PathBuf>,
+    /// A stock's ledger, which files by the stricter rules of the module docs.
+    stock: bool,
     calendar: MarketCalendar,
     closes: ArcSwap<BTreeMap<NaiveDate, ClosePrint>>,
     /// Closes a history provider supplied for time travel — see the module
@@ -137,16 +230,15 @@ impl DailyCloses {
     /// Open (and eagerly load, if present) `<state_dir>/closes.json`.
     #[must_use]
     pub fn open(state_dir: &Path) -> Self {
-        Self::at_path(state_dir.join(CLOSES_FILE))
+        Self::of(file_of(state_dir, DEFAULT_UNDERLYING), false)
     }
 
-    #[must_use]
-    fn at_path(path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
+    fn of(path: Option<PathBuf>, stock: bool) -> Self {
         // A missing or corrupt file is an empty ledger, never a start-up error:
         // the statement rung simply reports that it has no level for the day.
-        let loaded = std::fs::read(&path)
-            .ok()
+        let loaded = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice::<BTreeMap<NaiveDate, Stored>>(&bytes).ok())
             .map(|stored| {
                 stored
@@ -157,6 +249,7 @@ impl DailyCloses {
             .unwrap_or_default();
         Self {
             path,
+            stock,
             calendar: MarketCalendar::default(),
             closes: ArcSwap::from_pointee(loaded),
             backfilled: ArcSwap::from_pointee(BTreeMap::new()),
@@ -172,6 +265,8 @@ impl DailyCloses {
     /// estimate the ladder says so about) when usable. "Usable at `T`": seen
     /// at or before `T`, or — for an old-format entry with no time — a date
     /// before `T`'s New York date.
+    ///
+    /// For a stock the backfilled (official) close comes first.
     #[must_use]
     pub fn print_at(&self, date: NaiveDate, cutoff: Option<DateTime<Utc>>) -> Option<ClosePrint> {
         let usable = |print: &ClosePrint| match (cutoff, print.seen) {
@@ -180,29 +275,47 @@ impl DailyCloses {
             (Some(cutoff), None) => date < market_date(cutoff),
         };
         let recorded = self.print(date).filter(usable);
-        if recorded.is_some_and(|p| p.is_final) {
-            return recorded;
+        let official = self.official(date).filter(usable);
+        if self.stock {
+            return official.or(recorded);
         }
+        match recorded {
+            Some(print) if print.is_final => recorded,
+            _ => official.or(recorded),
+        }
+    }
+
+    /// The backfilled close of `date`.
+    fn official(&self, date: NaiveDate) -> Option<ClosePrint> {
         self.backfilled
             .load()
             .get(&date)
             .copied()
             .filter(|p| p.level.is_finite() && p.level > 0.0)
-            .filter(usable)
-            .or(recorded)
     }
 
     /// Whether `date` has a **final** print usable at `cutoff` — recorded or
-    /// backfilled. What decides that a history provider need not be asked.
+    /// backfilled.
     #[must_use]
     pub fn has_final_at(&self, date: NaiveDate, cutoff: Option<DateTime<Utc>>) -> bool {
         self.print_at(date, cutoff).is_some_and(|p| p.is_final)
     }
 
+    /// Whether a history provider should be asked for `date`'s close, looking
+    /// at `cutoff`: for an index, when no final print is usable; for a stock,
+    /// until the official one is held, whatever the app recorded itself.
+    #[must_use]
+    pub fn needs_official(&self, date: NaiveDate, cutoff: Option<DateTime<Utc>>) -> bool {
+        if self.stock {
+            return self.official(date).is_none();
+        }
+        !self.has_final_at(date, cutoff)
+    }
+
     /// Hold `date`'s official close, from a history provider, beside the
     /// ledger: a final print seen at that session's close instant. In memory
-    /// only — never written to `closes.json` — and never in place of a final
-    /// print the app recorded itself (see [`DailyCloses::print_at`]). A level
+    /// only — never written to `closes.json` — and, for an index, never in
+    /// place of a final print the app recorded itself (see [`DailyCloses::print_at`]). A level
     /// that is not a price is ignored.
     pub fn backfill(&self, date: NaiveDate, level: f64) {
         if !(level.is_finite() && level > 0.0) {
@@ -263,32 +376,33 @@ impl DailyCloses {
     /// `None` means there was nothing worth filing — no usable price, or no
     /// session the print could be attributed to.
     pub fn record(&self, snapshot: &MarketSnapshot) -> Option<NaiveDate> {
-        let level = snapshot
-            .spot
-            .last
-            .to_f64()
-            .filter(|v| v.is_finite() && *v > 0.0)?;
-        let date = self.snapshot_date(snapshot)?;
-        // A cache-served spot is an old print the chain re-stamped "now":
-        // the fetch time says nothing about when that level was current.
-        let seen = if snapshot.spot_source == wingspan_marketdata::provider::CACHE {
-            snapshot.spot.as_of
+        self.record_quote(snapshot, &snapshot.spot)
+    }
+
+    /// [`DailyCloses::record`] for any level `snapshot` carries: its spot, or
+    /// a proxied product's own.
+    fn record_quote(
+        &self,
+        snapshot: &MarketSnapshot,
+        quote: &UnderlyingQuote,
+    ) -> Option<NaiveDate> {
+        let level = quote.last.to_f64().filter(|v| v.is_finite() && *v > 0.0)?;
+        let (date, print) = if self.stock {
+            self.stock_print(level, quote.as_of)?
         } else {
-            snapshot.as_of.max(snapshot.spot.as_of)
+            self.index_print(level, snapshot, quote.as_of)?
         };
-        let print = ClosePrint {
-            level,
-            seen: Some(seen),
-            is_final: seen >= self.calendar.close_instant(date),
-        };
-        match self.closes.load().get(&date) {
-            Some(stored) if stored.level == level && stored.is_final == print.is_final => {
+        if let Some(stored) = self.closes.load().get(&date) {
+            let keeps = if self.stock {
+                self.nearer_the_bell(date, stored, &print)
+            } else {
+                // A replayed older snapshot (the boot cache, say) must not
+                // demote the session's closing print back to an intraday one.
+                stored.is_final && !print.is_final
+            };
+            if keeps || (stored.level == level && stored.is_final == print.is_final) {
                 return Some(date);
             }
-            // A replayed older snapshot (the boot cache, say) must not demote
-            // the session's closing print back to an intraday one.
-            Some(stored) if stored.is_final && !print.is_final => return Some(date),
-            _ => {}
         }
         let mut next = (**self.closes.load()).clone();
         next.insert(date, print);
@@ -303,10 +417,68 @@ impl DailyCloses {
         Some(date)
     }
 
+    /// An index level as a ledger entry, under the session it belongs to.
+    fn index_print(
+        &self,
+        level: f64,
+        snapshot: &MarketSnapshot,
+        made: DateTime<Utc>,
+    ) -> Option<(NaiveDate, ClosePrint)> {
+        let date = session_date(&self.calendar, made)?;
+        let close = self.calendar.close_instant(date);
+        // A cache-served spot is an old print the chain re-stamped "now", and
+        // a delayed provider's is an intraday one still: the fetch time says
+        // nothing about when either level was current.
+        let own_time_only = snapshot.spot_source == wingspan_marketdata::provider::CACHE
+            || made < close - INDEX_LAG;
+        let seen = if own_time_only {
+            made
+        } else {
+            snapshot.as_of.max(made)
+        };
+        let is_final = seen >= close;
+        let print = ClosePrint {
+            level,
+            seen: Some(seen),
+            is_final,
+        };
+        Some((date, print))
+    }
+
+    /// A stock price as a ledger entry, or `None` for one made outside the
+    /// session and the hours after it.
+    fn stock_print(&self, level: f64, made: DateTime<Utc>) -> Option<(NaiveDate, ClosePrint)> {
+        if !matches!(
+            self.calendar.session(made),
+            Session::Open | Session::AfterHours
+        ) {
+            return None;
+        }
+        let date = made.with_timezone(&self.calendar.tz).date_naive();
+        let from_bell = (made - self.calendar.close_instant(date)).abs();
+        let print = ClosePrint {
+            level,
+            seen: Some(made),
+            is_final: from_bell <= STOCK_CLOSE_WINDOW,
+        };
+        Some((date, print))
+    }
+
+    /// Whether `stored` was made strictly nearer `date`'s close than `new`.
+    fn nearer_the_bell(&self, date: NaiveDate, stored: &ClosePrint, new: &ClosePrint) -> bool {
+        let close = self.calendar.close_instant(date);
+        let distance = |print: &ClosePrint| print.seen.map(|at| (at - close).abs());
+        match (distance(stored), distance(new)) {
+            (Some(stored), Some(new)) => stored < new,
+            _ => false,
+        }
+    }
+
     fn write(&self, closes: &BTreeMap<NaiveDate, ClosePrint>) {
         // Losing the ledger costs a degraded statement rung, not a session, so
         // every failure here is a log line rather than an error path.
-        if let Some(dir) = self.path.parent() {
+        let Some(path) = &self.path else { return };
+        if let Some(dir) = path.parent() {
             if let Err(err) = crate::paths::create_dir_private(dir) {
                 tracing::debug!("cannot create {}: {err}", dir.display());
                 return;
@@ -314,8 +486,8 @@ impl DailyCloses {
         }
         match serde_json::to_vec_pretty(closes) {
             Ok(json) => {
-                if let Err(err) = wingspan_marketdata::atomic::write(&self.path, &json) {
-                    tracing::debug!("cannot write {}: {err}", self.path.display());
+                if let Err(err) = wingspan_marketdata::atomic::write(path, &json) {
+                    tracing::debug!("cannot write {}: {err}", path.display());
                 }
             }
             Err(err) => tracing::debug!("cannot encode daily closes: {err}"),
@@ -355,6 +527,46 @@ mod tests {
             },
             quotes: Vec::new(),
             forwards: BTreeMap::new(),
+            product_spots: Vec::new(),
+        }
+    }
+
+    /// SPX keeps its file; XSP's own level and a stock's each get their own,
+    /// and nothing is written for a symbol that is not one.
+    #[test]
+    fn every_symbol_has_its_own_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let closes = Closes::open(dir.path());
+        let at = close_of((2026, 8, 28));
+        let mut spx = snapshot(dec!(7800), at);
+        spx.product_spots = vec![UnderlyingQuote {
+            symbol: "XSP".into(),
+            last: dec!(780.04),
+            change: None,
+            as_of: at,
+        }];
+        assert_eq!(closes.record(&spx), Some(day((2026, 8, 28))));
+        let mut stock = snapshot(dec!(187.5), at);
+        stock.spot.symbol = "ACME".into();
+        closes.record(&stock);
+        stock.spot.symbol = "../x".into();
+        closes.record(&stock);
+        let mut files: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            ["closes-ACME.json", "closes-XSP.json", "closes.json"]
+        );
+        let reopened = Closes::open(dir.path());
+        for (symbol, level) in [("SPX", 7800.0), ("XSP", 780.04), ("ACME", 187.5)] {
+            let print = reopened
+                .for_underlying(symbol)
+                .print(day((2026, 8, 28)))
+                .unwrap();
+            assert_eq!((print.level, print.is_final), (level, true), "{symbol}");
         }
     }
 
@@ -480,6 +692,111 @@ mod tests {
         snap.spot.as_of = Utc.with_ymd_and_hms(2026, 8, 28, 19, 59, 59).unwrap();
         assert_eq!(closes.record(&snap), Some(day((2026, 8, 28))));
         assert!(closes.print(day((2026, 8, 28))).unwrap().is_final);
+    }
+
+    fn stock_snapshot(
+        last: rust_decimal::Decimal,
+        made: DateTime<Utc>,
+        fetched: DateTime<Utc>,
+    ) -> MarketSnapshot {
+        let mut snap = snapshot(last, fetched);
+        snap.spot.symbol = "ACME".into();
+        snap.spot.as_of = made;
+        snap
+    }
+
+    fn utc(d: u32, h: u32, mi: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 9, d, h, mi, 0).unwrap()
+    }
+
+    /// Friday 2026-09-18, 16:00 New York = 20:00 UTC.
+    #[test]
+    fn a_delayed_stock_price_fetched_after_the_bell_is_not_the_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let closes = Closes::open(dir.path());
+        let friday = day((2026, 9, 18));
+        closes.record(&stock_snapshot(dec!(190), utc(18, 19, 50), utc(18, 20, 5)));
+        let ledger = closes.for_underlying("ACME");
+        let print = ledger.print_at(friday, None).unwrap();
+        assert_eq!(
+            (print.level, print.seen, print.is_final),
+            (190.0, Some(utc(18, 19, 50)), false)
+        );
+        assert!(ledger.needs_official(friday, None));
+        ledger.backfill(friday, 187.0);
+        let print = ledger.print_at(friday, None).unwrap();
+        assert_eq!((print.level, print.is_final), (187.0, true));
+        assert!(!ledger.needs_official(friday, None));
+    }
+
+    #[test]
+    fn no_extended_hours_stock_price_replaces_the_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let closes = Closes::open(dir.path());
+        let friday = day((2026, 9, 18));
+        let level = || {
+            let print = closes.for_underlying("ACME").print(friday).unwrap();
+            (print.level, print.is_final)
+        };
+        // Intraday, then the close, then 18:00, then Monday 08:00.
+        closes.record(&stock_snapshot(dec!(180), utc(18, 18, 0), utc(18, 18, 0)));
+        assert_eq!(level(), (180.0, false));
+        closes.record(&stock_snapshot(dec!(187), utc(18, 20, 0), utc(18, 20, 0)));
+        assert_eq!(level(), (187.0, true));
+        closes.record(&stock_snapshot(dec!(171), utc(18, 22, 0), utc(18, 22, 0)));
+        assert_eq!(level(), (187.0, true));
+        let pre_market = stock_snapshot(dec!(171), utc(21, 12, 0), utc(21, 12, 0));
+        assert_eq!(closes.record(&pre_market), None);
+        assert_eq!(level(), (187.0, true));
+        assert_eq!(closes.for_underlying("ACME").len(), 1);
+    }
+
+    #[test]
+    fn an_after_hours_stock_price_alone_is_an_estimate() {
+        let dir = tempfile::tempdir().unwrap();
+        let closes = Closes::open(dir.path());
+        closes.record(&stock_snapshot(dec!(171), utc(18, 22, 0), utc(18, 22, 0)));
+        let print = closes
+            .for_underlying("ACME")
+            .print(day((2026, 9, 18)))
+            .unwrap();
+        assert_eq!((print.level, print.is_final), (171.0, false));
+    }
+
+    /// Our own 16:00 stock print is a trade; the report is the close.
+    #[test]
+    fn the_official_close_outranks_a_recorded_stock_print() {
+        let dir = tempfile::tempdir().unwrap();
+        let closes = Closes::open(dir.path());
+        let friday = day((2026, 9, 18));
+        closes.record(&stock_snapshot(
+            dec!(187.02),
+            utc(18, 20, 0),
+            utc(18, 20, 0),
+        ));
+        let ledger = closes.for_underlying("ACME");
+        assert!(ledger.needs_official(friday, None));
+        ledger.backfill(friday, 187.0);
+        assert_eq!(ledger.print_at(friday, None).unwrap().level, 187.0);
+    }
+
+    /// The delay rule for an index: XSP (or SPX) from a provider 15 minutes
+    /// behind is still an intraday level at 16:05, and final at 16:20.
+    #[test]
+    fn a_delayed_index_level_fetched_after_the_bell_is_not_the_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let closes = DailyCloses::open(dir.path());
+        let friday = day((2026, 9, 18));
+        let mut snap = snapshot(dec!(7700), utc(18, 20, 5));
+        snap.spot.as_of = utc(18, 19, 50);
+        closes.record(&snap);
+        let print = closes.print(friday).unwrap();
+        assert_eq!((print.seen, print.is_final), (Some(utc(18, 19, 50)), false));
+        let mut snap = snapshot(dec!(7710), utc(18, 20, 20));
+        snap.spot.as_of = utc(18, 20, 5);
+        closes.record(&snap);
+        let print = closes.print(friday).unwrap();
+        assert_eq!((print.level, print.is_final), (7710.0, true));
     }
 
     /// Quit at 14:00 on an expiry Friday, reopened Monday with no live spot

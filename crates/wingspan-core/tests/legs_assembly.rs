@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -16,7 +16,7 @@ use wingspan_core::contract::{OptionContract, Right, Settlement};
 use wingspan_core::legs::{self, LegOrigin, LegRow, LegSourceInfo};
 use wingspan_core::reconcile;
 use wingspan_core::statement::DEFAULT_TIMEZONE;
-use wingspan_core::{AssembledTrade, TradeStatus};
+use wingspan_core::{AssembledTrade, MarkTable, TradeStatus};
 
 fn valuation() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 8, 31).unwrap()
@@ -569,4 +569,145 @@ fn grouping_is_linear_not_quadratic() {
     assert_eq!(rows.len(), 10_000);
     let (trades, _) = assemble(rows);
     assert_eq!(trades.len(), 200);
+}
+
+// ------------------------------------------------- one trade, one underlying
+
+fn code(tos: &str) -> OptionContract {
+    OptionContract::from_tos_code_any(tos, 100).unwrap()
+}
+
+/// The user's row numbers and signs; opened 2026-08-01, closed (when asked)
+/// 2026-08-20.
+fn priced(
+    n: u64,
+    trade: &str,
+    tos: &str,
+    qty: i32,
+    open: Decimal,
+    close: Option<Decimal>,
+) -> LegRow {
+    let mut b = Row::new(trade, n, code(tos), qty)
+        .instance_no(1)
+        .opened(d(2026, 8, 1), open);
+    b.fees = dec!(1.26);
+    if let Some(price) = close {
+        b = b.closed(d(2026, 8, 20), price);
+    }
+    b.build()
+}
+
+/// A trade mixing SPX, XSP and two stocks is one trade per group: SPX (the
+/// first row's) keeps name and id, XSP stays with it, each stock is split off
+/// with one info warning. No cash, fee or banked P&L is lost or doubled.
+#[test]
+fn a_trade_spanning_underlyings_splits_into_one_trade_per_group() {
+    let rows = vec![
+        priced(2, "Hedge", "SPXW261218P6500", -1, dec!(50), Some(dec!(30))),
+        priced(3, "Hedge", "AAPL261218C200", 2, dec!(5), Some(dec!(7.5))),
+        priced(4, "Hedge", "XSP261218P650", 10, dec!(4), None),
+        priced(5, "Hedge", "MSFT261218P400", 1, dec!(9), None),
+        priced(6, "Hedge", "AAPL261218C210", -2, dec!(2), None),
+    ];
+    let (trades, warnings) = assemble(rows.clone());
+    let ids: Vec<&str> = trades.iter().map(|t| t.trade.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "hedge-2026-08-01",
+            "hedge-aapl-2026-08-01",
+            "hedge-msft-2026-08-01"
+        ]
+    );
+    assert_eq!(trades[1].trade.name, "Hedge (AAPL)");
+    assert_eq!(find(&trades, "hedge-2026-08-01").position.legs.len(), 1);
+
+    let split: Vec<_> = warnings
+        .iter()
+        .filter(|w| w.code() == "trade_split_by_underlying")
+        .collect();
+    assert_eq!(split.len(), 2, "{warnings:?}");
+    assert_eq!(split[0].severity(), wingspan_core::Severity::Info);
+    assert_eq!(split[0].trade_id(), Some("hedge-aapl-2026-08-01"));
+    assert_eq!(
+        split[0].message(),
+        "\"Hedge\" holds options on more than one underlying; its AAPL legs are listed as \
+         \"Hedge (AAPL)\""
+    );
+
+    // The commit's ids are the book's.
+    assert_eq!(
+        legs::trade_ids(&rows, valuation()),
+        [
+            "hedge-2026-08-01",
+            "hedge-aapl-2026-08-01",
+            "hedge-2026-08-01",
+            "hedge-msft-2026-08-01",
+            "hedge-aapl-2026-08-01",
+        ]
+    );
+
+    // Unsplit: every row on its own trade, summed.
+    let apart: Vec<LegRow> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mut r = r.clone();
+            r.trade = format!("T{i}");
+            r
+        })
+        .collect();
+    let (single, _) = assemble(apart);
+    let totals = |ts: &[AssembledTrade]| {
+        ts.iter()
+            .fold((Decimal::ZERO, Decimal::ZERO), |(cash, fees), t| {
+                (
+                    cash + t.position.net_cash_flow,
+                    fees + t.position.fees_total(),
+                )
+            })
+    };
+    assert_eq!(totals(&trades), totals(&single));
+    let marks = MarkTable(BTreeMap::from([
+        ("XSP261218P650".to_string(), dec!(5)),
+        ("MSFT261218P400".to_string(), dec!(8)),
+        ("AAPL261218C210".to_string(), dec!(1)),
+    ]));
+    let pnl = |ts: &[AssembledTrade]| -> Decimal {
+        ts.iter().map(|t| t.position.pnl(&marks).total).sum()
+    };
+    assert_eq!(pnl(&trades), pnl(&single));
+}
+
+/// SPX and XSP are one group: never split, no warning.
+#[test]
+fn spx_and_xsp_in_one_trade_never_split() {
+    let (trades, warnings) = assemble(vec![
+        priced(2, "H", "XSP261218P650", 10, dec!(4), None),
+        priced(3, "H", "SPXW261218P6500", -1, dec!(50), None),
+    ]);
+    assert_eq!(trades.len(), 1);
+    assert_eq!(trades[0].position.legs.len(), 2);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// The split happens before ids are minted, so a trade the user really named
+/// `Hedge (AAPL)` is disambiguated like any other duplicate.
+#[test]
+fn a_split_name_that_is_taken_is_disambiguated() {
+    let (trades, warnings) = assemble(vec![
+        priced(2, "Hedge", "SPXW261218P6500", -1, dec!(50), None),
+        priced(3, "Hedge", "AAPL261218C200", 1, dec!(5), None),
+        priced(4, "Hedge (AAPL)", "AAPL261218C210", 1, dec!(5), None),
+    ]);
+    let ids: BTreeSet<&str> = trades.iter().map(|t| t.trade.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        BTreeSet::from([
+            "hedge-2026-08-01",
+            "hedge-aapl-2026-08-01",
+            "hedge-aapl-2026-08-01-2"
+        ])
+    );
+    assert!(warnings.iter().any(|w| w.code() == "duplicate_trade_id"));
 }

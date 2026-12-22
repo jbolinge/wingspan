@@ -368,15 +368,15 @@ describe('ModelTab', () => {
     const XSP_TITLE = 'XSP · 18 Dec 2026 · PM · 109 DTE'
     const group = (): HTMLElement => screen.getByRole('group', { name: 'Chain underlying' })
 
-    it('is a labelled SPX | XSP group beside the view switch, SPX by default, in chain view only', async () => {
+    it('is a labelled SPX | XSP group beside the view switch, SPX by default, in both views', async () => {
       const user = userEvent.setup()
       renderWithClient(<ModelTab trades={trades} />)
       expect(within(group()).getByText('Chain on')).toBeInTheDocument()
       expect(within(group()).getByRole('button', { name: 'SPX' })).toHaveAttribute('aria-pressed', 'true')
       expect(within(group()).getByRole('button', { name: 'XSP' })).toHaveAttribute('aria-pressed', 'false')
-      // It switches the chain, so the graph view (no chain) does not offer it.
+      // It chooses the whole app's underlying, the graph's axis included.
       await user.click(screen.getByRole('button', { name: 'Risk graph' }))
-      expect(screen.queryByRole('group', { name: 'Chain underlying' })).not.toBeInTheDocument()
+      expect(group()).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: 'Chain' }))
       expect(group()).toBeInTheDocument()
     })
@@ -425,6 +425,15 @@ describe('ModelTab', () => {
         .mock.calls.filter(([command]) => command === 'option_chain')
         .map(([, args]) => (args as { request: { underlying?: string } }).request.underlying)
       expect(asked).toContain('XSP')
+    })
+
+    it('keeps the date on screen when XSP holds nothing of its own to open', async () => {
+      const user = userEvent.setup()
+      useAppStore.getState().setSelected([STRANGLE])
+      renderWithClient(<ModelTab trades={trades} />)
+      await section(OCT_TITLE)
+      await user.click(within(group()).getByRole('button', { name: 'XSP' }))
+      await section('XSP · 16 Oct 2026 · PM · 46 DTE')
     })
 
     it('models an XSP leg, then keeps it in the ticket after switching back to SPX', async () => {

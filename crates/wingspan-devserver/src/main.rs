@@ -19,7 +19,7 @@ use wingspan_app::state::{AppOptions, AppState};
 use wingspan_devserver::serve;
 use wingspan_marketdata::clock::system_clock;
 use wingspan_marketdata::testing::thetadata::{
-    FakeTerminalConfig, FakeThetaTerminal, IndicesTier, OptionsTier,
+    FakeTerminalConfig, FakeThetaTerminal, IndicesTier, OptionsTier, StocksTier,
 };
 use wingspan_marketdata::MddsStatus;
 
@@ -67,6 +67,16 @@ struct FakeThetadataArgs {
     /// index request a 471).
     #[arg(long, value_name = "TIER", default_value = "standard")]
     indices_tier: IndicesTier,
+    /// Which Stocks subscription the fake terminal has (`value` prices are 15
+    /// minutes late).
+    #[arg(long, value_name = "TIER", default_value = "value")]
+    stocks_tier: StocksTier,
+    /// On Stocks Value, answer the real-time venue late instead of refusing it.
+    #[arg(long)]
+    delayed_nqb: bool,
+    /// Refuse every request about this symbol (repeatable), e.g. `XSP`.
+    #[arg(long = "refuse-symbol", value_name = "SYMBOL")]
+    refused_symbols: Vec<String>,
     /// What `/v3/terminal/mdds/status` says. Anything but `connected` makes
     /// every data request a 474.
     #[arg(long, value_name = "STATUS", default_value = "connected", value_parser = parse_mdds)]
@@ -172,6 +182,9 @@ async fn fake_thetadata(args: FakeThetadataArgs) -> anyhow::Result<()> {
         history_anchor: None,
         options_tier: args.options_tier,
         indices_tier: args.indices_tier,
+        stocks_tier: args.stocks_tier,
+        delayed_nqb: args.delayed_nqb,
+        refused_symbols: args.refused_symbols,
         mdds: args.mdds,
         latency: Duration::from_millis(args.latency_ms),
         ..FakeTerminalConfig::default()
@@ -179,7 +192,12 @@ async fn fake_thetadata(args: FakeThetadataArgs) -> anyhow::Result<()> {
     let terminal = FakeThetaTerminal::start_on(listener, config).await;
     println!(
         "{}",
-        fake_banner(&terminal.base_url(), args.options_tier, args.indices_tier)
+        fake_banner(
+            &terminal.base_url(),
+            args.options_tier,
+            args.indices_tier,
+            args.stocks_tier
+        )
     );
     tokio::signal::ctrl_c().await?;
     drop(terminal);
@@ -187,12 +205,18 @@ async fn fake_thetadata(args: FakeThetadataArgs) -> anyhow::Result<()> {
 }
 
 /// The one line the subcommand prints.
-fn fake_banner(base_url: &str, options: OptionsTier, indices: IndicesTier) -> String {
+fn fake_banner(
+    base_url: &str,
+    options: OptionsTier,
+    indices: IndicesTier,
+    stocks: StocksTier,
+) -> String {
     format!(
-        "fake Theta Terminal on {base_url} (options {}, indices {}) — set [thetadata] base_url \
+        "fake Theta Terminal on {base_url} (options {}, indices {}, stocks {}) — set [thetadata] base_url \
          to it; Ctrl-C stops it",
         options.as_str(),
-        indices.as_str()
+        indices.as_str(),
+        stocks.as_str()
     )
 }
 
@@ -329,6 +353,9 @@ mod tests {
         assert_eq!(args.port, 25599);
         assert_eq!(args.options_tier, OptionsTier::Standard);
         assert_eq!(args.indices_tier, IndicesTier::Standard);
+        assert_eq!(args.stocks_tier, StocksTier::Value);
+        assert!(!args.delayed_nqb);
+        assert!(args.refused_symbols.is_empty());
         assert_eq!(args.mdds, MddsStatus::Connected);
         assert_eq!(args.latency_ms, 0);
     }
@@ -342,6 +369,11 @@ mod tests {
             "pro",
             "--indices-tier",
             "none",
+            "--stocks-tier",
+            "standard",
+            "--delayed-nqb",
+            "--refuse-symbol",
+            "XSP",
             "--mdds",
             "unverified",
             "--latency-ms",
@@ -350,6 +382,9 @@ mod tests {
         assert_eq!(args.port, 25600);
         assert_eq!(args.options_tier, OptionsTier::Pro);
         assert_eq!(args.indices_tier, IndicesTier::None);
+        assert_eq!(args.stocks_tier, StocksTier::Standard);
+        assert!(args.delayed_nqb);
+        assert_eq!(args.refused_symbols, ["XSP"]);
         assert_eq!(args.mdds, MddsStatus::Unverified);
         assert_eq!(args.latency_ms, 250);
     }
@@ -359,6 +394,7 @@ mod tests {
         for bad in [
             ["--options-tier", "platinum"],
             ["--indices-tier", "gold"],
+            ["--stocks-tier", "gold"],
             ["--mdds", "fine"],
         ] {
             let mut all = vec!["wingspan-devserver", "fake-thetadata"];
@@ -373,10 +409,11 @@ mod tests {
             fake_banner(
                 "http://127.0.0.1:25599/v3",
                 OptionsTier::Standard,
-                IndicesTier::Pro
+                IndicesTier::Pro,
+                StocksTier::Value
             ),
-            "fake Theta Terminal on http://127.0.0.1:25599/v3 (options standard, indices pro) — \
-             set [thetadata] base_url to it; Ctrl-C stops it"
+            "fake Theta Terminal on http://127.0.0.1:25599/v3 (options standard, indices pro, stocks \
+             value) — set [thetadata] base_url to it; Ctrl-C stops it"
         );
     }
 
@@ -468,7 +505,10 @@ mod tests {
             .map(|trade| trade.trade.name.clone())
             .collect();
         names.sort();
-        assert_eq!(names, ["Nov Condor", "Oct Strangle", "XSP Hedge"]);
+        assert_eq!(
+            names,
+            ["ACME Put Spread", "Nov Condor", "Oct Strangle", "XSP Hedge"]
+        );
     }
 
     #[test]

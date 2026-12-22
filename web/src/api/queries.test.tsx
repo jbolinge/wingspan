@@ -66,8 +66,8 @@ afterEach(() => {
 
 function harness() {
   const client = cachingClient()
-  client.setQueryData(queryKeys.trades, { trades: [], as_of: null })
-  client.setQueryData(queryKeys.closed, { trades: [], as_of: null })
+  client.setQueryData(queryKeys.trades('SPX'), { trades: [], as_of: null })
+  client.setQueryData(queryKeys.closed('SPX'), { trades: [], as_of: null })
   client.setQueryData(queryKeys.config, { resolved: {} })
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -86,7 +86,7 @@ describe('changing the trade source (sheet / CSV)', () => {
     result.current.mutate(request)
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
-    expect(invalidated(queryKeys.closed)).toBe(true)
+    expect(invalidated(queryKeys.closed('SPX'))).toBe(true)
     expect(invalidated(queryKeys.config)).toBe(true)
     expect(client.getQueryData(queryKeys.tradeSource)).toMatchObject({ kind: 'csv' })
   })
@@ -99,7 +99,7 @@ describe('changing the trade source (sheet / CSV)', () => {
     result.current.mutate()
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
-    expect(invalidated(queryKeys.closed)).toBe(true)
+    expect(invalidated(queryKeys.closed('SPX'))).toBe(true)
     expect(invalidated(queryKeys.config)).toBe(true)
     expect(client.getQueryData(queryKeys.tradeSource)).toMatchObject({ kind: 'demo' })
     expect(useAppStore.getState().selected).toEqual([])
@@ -190,8 +190,8 @@ describe('useSetModelContracts', () => {
     const { wrapper, invalidated, client } = harness()
     client.setQueryData(['risk-graph', { trade_ids: ['a'] }], {})
     client.setQueryData(['what-if', { trade_ids: ['a'] }], {})
-    client.setQueryData(queryKeys.portfolio(['a']), {})
-    client.setQueryData(queryKeys.modelOrders([]), {})
+    client.setQueryData(queryKeys.portfolio(['a'], [], 'SPX'), {})
+    client.setQueryData(queryKeys.modelOrders([], 'SPX'), {})
     const { result } = renderHook(() => useSetModelContracts(), { wrapper })
 
     result.current.mutate([])
@@ -199,11 +199,11 @@ describe('useSetModelContracts', () => {
 
     expect(invalidated(['risk-graph', { trade_ids: ['a'] }])).toBe(true)
     expect(invalidated(['what-if', { trade_ids: ['a'] }])).toBe(true)
-    expect(invalidated(queryKeys.portfolio(['a']))).toBe(true)
+    expect(invalidated(queryKeys.portfolio(['a'], [], 'SPX'))).toBe(true)
     // A contract newly quoted is no longer priced off a neighbour.
-    expect(invalidated(queryKeys.modelOrders([]))).toBe(true)
+    expect(invalidated(queryKeys.modelOrders([], 'SPX'))).toBe(true)
     // The book itself is untouched by a registration.
-    expect(invalidated(queryKeys.trades)).toBe(false)
+    expect(invalidated(queryKeys.trades('SPX'))).toBe(false)
   })
 
   it('refetches them after a failure too — the graph is still right, just priced off neighbours', async () => {
@@ -250,8 +250,8 @@ describe('useModelOrders', () => {
   it('keys on what is modeled, not the order it was typed in', () => {
     const typed = toModelLegs([leg(7500, -1), leg(7400, 1)])
     const retyped = toModelLegs([leg(7400, 1), leg(7500, -1)])
-    expect(queryKeys.modelOrders(typed)).toEqual(queryKeys.modelOrders(retyped))
-    expect(queryKeys.modelOrders(typed)).not.toEqual(queryKeys.modelOrders(toModelLegs([leg(7500, -2), leg(7400, 1)])))
+    expect(queryKeys.modelOrders(typed, 'SPX')).toEqual(queryKeys.modelOrders(retyped, 'SPX'))
+    expect(queryKeys.modelOrders(typed, 'SPX')).not.toEqual(queryKeys.modelOrders(toModelLegs([leg(7500, -2), leg(7400, 1)]), 'SPX'))
   })
 
   it('asks for nothing with no legs', async () => {
@@ -475,11 +475,11 @@ describe('useModelUniverseSync', () => {
 
 describe('option chain queries and the underlying', () => {
   it('keys the chain by underlying: the same expiry on SPX and on XSP are two entries', () => {
-    expect(queryKeys.optionChain('2026-12-18', 'SPXW', 'near')).toEqual(
-      queryKeys.optionChain('2026-12-18', 'SPXW', 'near', 'SPX'),
+    expect(queryKeys.optionChain('2026-12-18', 'SPXW', 'near', 'SPX', 'SPX')).toEqual(
+      queryKeys.optionChain('2026-12-18', 'SPXW', 'near', 'SPX', 'SPX'),
     )
-    expect(queryKeys.optionChain('2026-12-18', 'SPXW', 'near', 'XSP')).not.toEqual(
-      queryKeys.optionChain('2026-12-18', 'SPXW', 'near', 'SPX'),
+    expect(queryKeys.optionChain('2026-12-18', 'SPXW', 'near', 'XSP', 'SPX')).not.toEqual(
+      queryKeys.optionChain('2026-12-18', 'SPXW', 'near', 'SPX', 'SPX'),
     )
   })
 

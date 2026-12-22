@@ -193,7 +193,16 @@ function commandToRequest(command: string, args?: Record<string, unknown>): [str
     case 'portfolio':
       return ['/portfolio', post({ ids: request.ids ?? [], model_legs: request.model_legs ?? [] })]
     case 'chain_expirations':
-      return ['/chain/expirations', get]
+      return [
+        typeof request.underlying === 'string'
+          ? `/chain/expirations?underlying=${encodeURIComponent(request.underlying)}`
+          : '/chain/expirations',
+        get,
+      ]
+    case 'underlyings':
+      return ['/underlyings', get]
+    case 'set_underlying':
+      return ['/underlyings/active', { method: 'PUT', body: JSON.stringify(request) }]
     case 'option_chain':
       return ['/chain', post(request)]
     case 'set_model_contracts':

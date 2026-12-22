@@ -136,6 +136,7 @@ impl QuoteEcho {
             .iter()
             .map(|s| index_item(s))
             .collect();
+        items.extend(asked_for(request, "equity").iter().map(|s| index_item(s)));
         items.extend(
             asked_for(request, "equity-option")
                 .iter()
@@ -392,6 +393,36 @@ async fn the_spot_is_requested_as_a_bare_index_symbol() {
         .unwrap();
     // Not `$SPX` (Schwab's) and not `.SPX` (dxfeed's).
     assert_eq!(raw, "index=SPX");
+}
+
+/// A stock is an `equity=`, never an `index=` — and never SPX.
+#[tokio::test]
+async fn an_equity_request_never_puts_an_index_on_the_wire() {
+    let server = MockServer::start().await;
+    happy(&server).await;
+    let tasty = client(&server);
+    let leg = OptionContract {
+        underlying: "AAPL".into(),
+        ..contract("AAPL", Right::Put, 175)
+    };
+    assert_eq!(tasty.quotes(&[leg]).await.unwrap().len(), 1);
+    for symbol in ["AAPL", "BRKB", "XSP"] {
+        assert_eq!(tasty.spot(symbol).await.unwrap().symbol, symbol);
+    }
+    let requests = server.received_requests().await.unwrap();
+    let asked: Vec<&str> = requests_to(&requests, "/market-data/by-type")
+        .iter()
+        .map(|r| r.url.query().unwrap())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "equity-option=AAPL%20%20260918P00175000",
+            "equity=AAPL",
+            "equity=BRK%2FB",
+            "index=XSP",
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1165,7 +1196,14 @@ async fn a_zero_of_n_tastytrade_response_falls_through_to_the_next_option_source
     ];
     let spot = chain.resolve_spot("SPX").await.0.expect("spot resolves");
     assert_eq!(spot.0, "tastytrade");
-    let (resolved, degraded) = chain.resolve_quotes(&contracts, Some(&spot.1)).await;
+    let (resolved, degraded) = chain
+        .resolve_quotes(
+            &contracts,
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+            Some(&spot.1),
+        )
+        .await;
     let (source, quotes) = resolved.expect("the fixture behind tastytrade answers");
     assert_eq!(source, "fixture");
     assert_eq!(quotes.len(), 2);

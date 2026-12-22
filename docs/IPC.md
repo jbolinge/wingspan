@@ -48,6 +48,7 @@ No request body.
   "option_source": "yfinance",
   "degraded": ["Schwab: token file missing", "yfinance quotes are ~15 min delayed"],
   "spot": { "symbol": "SPX", "last": 6501.25, "change": -12.5, "as_of": "..." },
+  "product_spots": [ { "symbol": "XSP", "last": 650.14, "change": -1.25, "as_of": "..." } ], // additive since 0.9.0
   "quote_count": 14,
   "market_open": true,
   "historical": false,                // additive since 0.7.0
@@ -56,6 +57,22 @@ No request body.
 ```
 `quote_count` counts every quote in the snapshot: the book's contracts and
 any the Model tab registered with `set_model_contracts`.
+
+`spot` is the active underlying's ([`underlyings`](#underlyings)).
+`product_spots` (additive since 0.9.0) is always present: the own levels of
+the active index's proxied products — XSP under SPX — when a provider gave
+one, else `[]`.
+
+While SPX is active, `degraded` says when XSP is not on its own quotes:
+
+| when | sentence |
+|---|---|
+| no XSP contract has a quote of its own | `XSP priced from SPX (no XSP quotes from <provider>)` |
+| some have none | `<n> of <m> XSP contracts priced from SPXW ÷ 10 (no XSP quote from <provider>)` |
+| the XSP level is missing | `XSP level taken as SPX ÷ 10 (no XSP level from <provider>)` |
+
+and for a stock on a Theta Data plan without real-time prices, `AAPL price is
+15 minutes delayed (your Theta Data stock plan)`.
 
 `historical` (additive since 0.7.0) is `true` while the app is looking at a
 past instant (`set_time_travel`): the snapshot is the history provider's
@@ -72,13 +89,74 @@ has no Theta Data client. It is what the SPA's greeks indicator reads for its
 is `greeks_source` on the object that carries it (below), never this field.
 An older server sends none; read it as `"computed"`.
 
+### `underlyings`
+Additive since 0.9.0. No request body. The app shows **one underlying at a
+time**; this says which, and what else the book holds. →
+```jsonc
+{
+  "active": "SPX",                      // the active group
+  "products": ["SPX", "XSP"],           // what it lists, base first; ["AAPL"] for a stock
+  "note": null,                         // one sentence for a stock (below); null for an index
+  "underlyings": [                      // every group of the WHOLE book: SPX first, then alphabetical
+    { "symbol": "SPX",  "open_trades": 3, "closed_trades": 1 },
+    { "symbol": "ACME", "open_trades": 1, "closed_trades": 0 }
+  ],
+  "recent": ["AAPL", "MSFT"]            // groups other than SPX switched to, newest first, at most ten
+}
+```
+A **group** is an underlying and what is priced with it: SPX and XSP are one
+group, `SPX`; every other symbol is its own. SPX and the active group are
+always in `underlyings`, with zero counts when the book holds nothing on
+them. `note` is, with the symbol in place: "ACME options are American-style.
+Wingspan prices them as European, so early exercise and dividends are only
+approximated; an expired leg is settled in cash at its intrinsic value, and
+assignment into stock is not modeled."
+
+Reads the book alone, so it answers with no market at all — never 503.
+
+What is about the active group, and what about the whole book:
+
+| the active group only | the whole book |
+|---|---|
+| `market_snapshot`, `trades`, `trades_closed` and their totals, `portfolio`, `risk_graph`, `what_if`, `chain_expirations`, `option_chain`, `set_model_contracts`, `model_orders`, the legs a `commit_model` takes | `trade_source`, `reload` and `probe_trade_source` counts, `reconciliation`, `warnings` and `warning_count`, `accounts`, the file `commit_model` writes |
+
+A trade id of another group in `portfolio`, `risk_graph` or `what_if` is 404
+`not-found`: `trade "x" is on AAPL; switch to AAPL to see it`.
+
+### `set_underlying`
+Additive since 0.9.0. `{ "request": { "symbol": "aapl" } }` → the
+[`underlyings`](#underlyings) answer after the switch. The symbol is trimmed
+and upper-cased; a product or a root names its group (`XSP` and `SPXW` are
+SPX). The group already active is a success that changes nothing.
+
+The new market is fetched **before** anything changes: live, the snapshot this
+session last had of that group, else a fetch through the `spot_sources` /
+`option_sources` ladders, else — when no provider answers — that group's
+last snapshot on disk, labelled `cache` with its age; while travelling, a fetch from the history provider
+at the same instant, which does not move. Then the book, the market and the
+symbol change together, the registered model contracts are cleared, and
+`trades_changed { "reason": "underlying" }` is emitted, followed by
+`snapshot`. Live, a refresh is requested as well.
+
+The symbol is remembered in `<state_dir>/underlying.json` for the next start
+(not by the demo book, nor by `wingspan-cli`).
+
+A refusal leaves the book, the market and the remembered symbol as they were:
+
+| status | slug | when |
+|---|---|---|
+| 400 | `bad-request` | not a symbol, or one whose options Wingspan does not support ("VIX options are not supported: …") |
+| 422 | `underlying-unavailable` | live, no provider priced it, and there is no snapshot of it on disk — which is what a mistyped symbol looks like: `No price for ZZZZ: <every provider's sentence, joined with "; ">` |
+| 422 | `no-history` | travelling, and the history provider could not serve it: `Option data is not available for ZZZZ at <instant>: <reasons>` |
+
 ### `trades`
-No request body. Open trades + portfolio stats.
+No request body. The active underlying's open trades + portfolio stats.
 ```jsonc
 {
   "as_of": "...",
+  "underlying": "SPX",                  // the active group — additive since 0.9.0
   "trades": [ Trade, ... ],
-  "portfolio_all": PortfolioStats,      // every open trade
+  "portfolio_all": PortfolioStats,      // every one of them
   "warning_count": 3
 }
 ```
@@ -125,37 +203,44 @@ No request body. Open trades + portfolio stats.
   "avg_cost": 22.10,                   // null for unmatched-order legs
   "mark": 18.55, "bid": 18.4, "ask": 18.7,
   "iv": 0.1712,                        // OUR solved IV
-  "greeks": Greeks,                    // per-contract, NOT x qty; SPX-point exposure (an XSP leg's are 0.1 x its SPXW proxy's)
+  "greeks": Greeks,                    // per-contract, NOT x qty; points of the active underlying: SPX points for an XSP leg too (below)
   "greeks_source": GreeksSource,       // additive since 0.8.0: where each of those four came from
+  "priced_from": "SPXW",               // additive since 0.9.0; ABSENT unless an XSP leg was priced from its proxy
   "dte": 21,
   "quote_as_of": "...", "quote_source": "yfinance"   // the QuoteSource roster: "thetadata" (since 0.8.0) | "schwab" | "tastytrade" | "yfinance" | "cache" | "statement" | "fixture"
 }
 ```
 An **XSP** (Mini-SPX) leg carries its own contract (`"underlying": "XSP",
-"root": "XSP", "settlement": "pm"`, `tos_code` `XSP261218P650`) and is priced
-as its **SPXW proxy** — the SPXW contract at ten times the strike, same
-expiry and right — with every price × 0.1 (`docs/DOMAIN.md` §XSP). So its
-`mark`, `bid`, `ask` and `avg_cost` are in XSP's own dollars (the proxy's
-÷ 10), its `iv` is the proxy's, and `quote_as_of`/`quote_source` are the
-proxy quote's. Its `greeks`, like every position, ticket and risk-graph
-greek, are **SPX-point exposure**: per contract, 0.1 × the proxy's (delta
-−0.03 where the SPXW put's is −0.30), so ten XSP puts add up to one SPX put
-in `Trade.greeks`, `portfolio` and `t0_greeks`. The risk graph's price axis
-stays in SPX points. A pricing warning on the proxy quote (`iv_solve_failed`,
-`iv_clamped`, …) is the XSP trade's too: its `warnings` carry it with
-`contract` the XSP code and the message ending `(via SPXW261218P6500)`, and
-the `warnings` list (Data health) names the XSP contract the same way
-(the SPXW entry stays only when the book holds that SPXW contract itself).
+"root": "XSP", "settlement": "pm"`, `tos_code` `XSP261218P650`). Since 0.9.0
+it is priced on **its own quote** whenever the snapshot has a usable one: its
+own `mark`, `bid`, `ask`, `iv`, forward and vol surface, and no `priced_from`.
+
+When there is none it is priced as its **SPXW proxy** — the SPXW contract at
+ten times the strike, same expiry and right — with every price × 0.1
+(`docs/DOMAIN.md` §XSP), and says so: `priced_from: "SPXW"`. Its `mark`, `bid`
+and `ask` are then the proxy's ÷ 10, its `iv` is the proxy's, and
+`quote_as_of`/`quote_source` are the proxy quote's. A pricing warning on the
+proxy quote (`iv_solve_failed`, `iv_clamped`, …) is that XSP trade's too: its
+`warnings` carry it with `contract` the XSP code and the message ending `(via
+SPXW261218P6500)`, and the `warnings` list (Data health) names the XSP
+contract the same way (the SPXW entry stays only when the book holds that
+SPXW contract itself). A leg on its own quote hears nothing of the proxy's.
+
+Either way its `greeks`, like every position, ticket and risk-graph greek
+under SPX, are **SPX-point exposure**: per contract, 0.1 × the delta of a
+Mini-SPX option (−0.03 where the option's own is −0.30), so ten XSP puts add
+up to one SPX put in `Trade.greeks`, `portfolio` and `t0_greeks`. The risk
+graph's price axis stays in SPX points.
 
 **How each held leg is priced** is on the row too (additive). For every
 leg not yet settled at the snapshot instant, `warnings` carries a
 `missing_quote` (warn) when the snapshot has no quote for it — for an XSP
-leg, none for its SPXW proxy — so its `mark` is the model's value alone;
+leg, none for its SPXW proxy either — so its `mark` is the model's value alone;
 and a `vol_fallback` (info) when its vol is a neighbouring contract's or
 the configured fallback, or a `vol_interpolated` (info) when it is
 interpolated on the contract's own smile (`docs/DOMAIN.md` §Pricing). They
-are keyed by the leg's own code, an XSP leg's message ending `(via
-SPXW…)`, and the `warnings` list (Data health) carries each one once, with
+are keyed by the leg's own code, the message of an XSP leg priced through
+its proxy ending `(via SPXW…)`, and the `warnings` list (Data health) carries each one once, with
 no `trade_id`, however many trades hold the contract. `staleness_partial`
 is `true` when any such leg has no quote: `staleness_secs` then dates only
 the legs that do (and is `null` when none does). Always `false` on a
@@ -183,13 +268,18 @@ has passed is no longer in `legs`; it is valued at its **settlement** — a
 quote's mark when the snapshot carries one stamped at or after the
 settlement instant (the quote universe holds open legs only, so in practice
 it does not; an earlier-stamped quote is passed over for the recorded
-close); else intrinsic against the SPX level
-recorded for its expiry date (for XSP through the proxy: `intrinsic(SPX
-close, 10 K) ÷ 10`), which for a PM-settled contract *is* the settlement
+close); else intrinsic against the underlying's own level
+recorded for its expiry date (for XSP its own final close, else through the
+proxy: `intrinsic(SPX close, 10 K) ÷ 10`), which for a PM-settled contract *is* the settlement
 print when it was seen at or after that day's close, an estimate when it was
 recorded earlier in the session (the app was not running at the close), and
 for an AM one always an estimate of the official SET; else intrinsic against
-the current SPX level. The estimates carry an
+the current level. A symbol's close is recorded only while it is active, SPX's
+included, so the app asks the history provider, when there is one, for the
+closes its expired legs miss — on a switch, on every load and on going back to
+Live, for at most 10 s, held in memory. An index with a final print on file is
+not asked about; a stock's official close is always asked for, and preferred
+to a price the app recorded itself. The estimates carry an
 `expired_leg_unknown_settlement` warning naming what the leg was valued
 against and asking for the settlement to be recorded as a Closed row in the
 Legs sheet; with no level at all the leg is worth 0 and the warning says so.
@@ -270,8 +360,9 @@ all `"computed"`.
 `portfolio_all.weighted_vega`.
 
 ### `trades_closed`
-No request body.
-`{ "trades": [Trade, ...], "totals": { "realized": ..., "fees": ..., "pnl_total": ..., "count": 8, "win_rate": 0.62, "avg_days_held": 21.5 } }`
+No request body. The active underlying's closed trades (`underlying` additive
+since 0.9.0).
+`{ "underlying": "SPX", "trades": [Trade, ...], "totals": { "realized": ..., "fees": ..., "pnl_total": ..., "count": 8, "win_rate": 0.62, "avg_days_held": 21.5 } }`
 
 `totals.realized` is the sum of each trade's `realized` — **pre-fee**, like
 the per-row column and the sibling `fees` — and `totals.pnl_total` is the
@@ -607,7 +698,9 @@ five are additive; nothing about the commands above changes when no model
 legs are sent.
 
 ### `chain_expirations`
-No request body. Every unexpired expiration the option ladder lists. →
+`{ "request": { "underlying": "XSP" } }`, both optional (additive since
+0.9.0): the active underlying, or a product of it — `XSP` under SPX; absent ⇒
+the active one. Every unexpired expiration the option ladder lists for it. →
 ```jsonc
 {
   "as_of": "2026-08-31T16:00:00Z",      // when this list was fetched
@@ -643,7 +736,15 @@ serves the previous list with `"stale": true` and the failure appended to
 `degraded`, dropping any expiration that has passed since. Nothing about the
 chain is ever written to disk.
 
-Needs no market snapshot. Errors: 503 `chain-unavailable` when no provider
+XSP's listing is its own, every entry root `XSP` and `pm`. When no provider
+lists one it is made from the SPX listing's `pm` entries, renamed to root
+`XSP` (a third Friday reads `monthly`), and `degraded` says `XSP chain built
+from SPXW ÷ 10 (<provider>: <reason>)`. A stock lists one entry per date, root
+the symbol, always `pm`.
+
+Needs no market snapshot. Errors: 400 `bad-request` for an `underlying` that
+is not the active one or its product ("a chain must be on AAPL, not XSP");
+503 `chain-unavailable` when no provider
 could list a chain and there is no earlier answer to fall back on — `detail`
 is the `degraded` sentences joined with "; " (e.g. "cache: cannot list option
 chains; statement: cannot list option chains").
@@ -654,7 +755,7 @@ Every strike of one listed expiration, with **our** IVs and greeks.
 // request
 { "request": { "expiry": "2026-10-16", "root": "SPX",
                "scope": "near",          // optional, "near" (default) | "all" — additive since 0.4.7
-               "underlying": "XSP" } }   // optional, the configured "SPX" (default) | "XSP" — additive since 0.5.0
+               "underlying": "XSP" } }   // optional, the active underlying (default) or a product of it ("XSP" under SPX) — additive since 0.5.0
 // response
 {
   "as_of": "...", "source": "fixture", "stale": false, "degraded": [],
@@ -668,6 +769,7 @@ Every strike of one listed expiration, with **our** IVs and greeks.
   ],
   "warnings": [ Warning, ... ],         // model-side only: iv_solve_failed / iv_clamped, keyed to a contract
   "greeks_source": GreeksSource         // additive since 0.8.0: each greek's origin merged over every side with greeks — "mixed" when rows differ; all "computed" with none
+  // "priced_from": "SPXW"              // additive since 0.9.0; ABSENT unless an XSP chain was built from the SPXW one
 }
 ```
 #### ChainQuote
@@ -678,7 +780,7 @@ Every strike of one listed expiration, with **our** IVs and greeks.
   "iv_hint": 0.1705,                    // the provider's own IV — diagnostics only, nullable, never used for pricing (Theta Data never sets it)
   "greeks": Greeks | null,              // per-contract greeks in the chain underlying's own points (see below); null exactly when iv is null. Ours, except where greeks_source says Theta Data's (since 0.8.0)
   "greeks_source": GreeksSource | null, // additive since 0.8.0: null exactly when greeks is null
-  "volume": 1203, "open_interest": 8812, // nullable; the fixture provider answers null, an XSP chain always does
+  "volume": 1203, "open_interest": 8812, // nullable; always null on an XSP chain built from SPXW
   "quote_as_of": "..." }
 ```
 `rows` is sorted by strike ascending, one row per strike, and every strike
@@ -699,9 +801,10 @@ otherwise.** (Since 0.8.0, with `[thetadata] greeks = "thetadata"` and a chain
 that came from Theta Data, a row's delta, theta and vega — and gamma on
 Options Pro — are Theta Data's, converted into these units, exactly where the
 IV solve succeeded; a row whose IV did not solve stays blank. On an XSP chain
-they are scaled to XSP's own terms the way the model's are.) The chain's quotes are solved
+built from SPXW they are scaled to XSP's own terms the way the model's are.) The chain's quotes are solved
 against the **book's** priced market — the current snapshot's `spot` (the
-chain never has a spot of its own), the book's calibrated forward curve
+chain never has a spot of its own; XSP's is its own level when a provider
+gave one, else SPX ÷ 10), the book's calibrated forward curve
 (`forward` is its value for this expiration), the book's pricing
 parameters — with the same IV solver and the same per-contract greeks the
 positions table uses. So a contract the book holds reads the same mark, IV
@@ -728,18 +831,20 @@ chain (`detail` = the sentences joined with "; "); 404 `not-found` when the
 `(expiry, root)` is not a listed expiration; and, on the dev server only,
 `invalid-request-body` for a body that does not parse (a missing `root`, a
 date that is not `YYYY-MM-DD`). Before all of them, 400 `bad-request` for an
-`underlying` that is neither the configured one nor `XSP` ("a chain must be
-on SPX or XSP, not NDX"), or for `"underlying": "XSP"` on an AM root
-(`SPX`): XSP has no AM options.
+`underlying` that is not the active one or its product ("a chain must be on
+SPX or XSP, not NDX", "a chain must be on AAPL, not XSP"), or for
+`"underlying": "XSP"` on an AM root (`SPX`): XSP has no AM options.
 
 #### The XSP chain
-`"underlying": "XSP"` asks for the **SPX chain of the same `(expiry, root)`
-seen as Mini-SPX** — nothing is quoted under an XSP symbol, and nothing new
-is fetched or solved. `root` is still the SPX listing's PM root (`SPXW`; the
-SPA filters the listing to `pm` expirations under XSP), and `"XSP"` is
-accepted as an alias for it; the 404 keeps the SPX wording ("SPXW
-2026-10-17 is not a listed SPX expiration"). The answer is the SPXW chain
-transformed exactly:
+`"underlying": "XSP"` asks for the Mini-SPX chain on root `XSP` (`SPXW` is
+accepted as an alias of it). Since 0.9.0 it is **XSP's own**: its own strikes,
+fractional ones included, prices, volume and open interest, solved on its own
+forward, with no `priced_from`.
+
+When no provider can quote XSP the answer is the **SPXW chain of the same
+expiry seen as Mini-SPX** (what every XSP chain was before 0.9.0), marked
+`priced_from: "SPXW"`, with `XSP chain built from SPXW ÷ 10 (<provider>:
+<reason>)` in `degraded`. It is transformed exactly:
 
 - `underlying: "XSP"`, `root: "XSP"`, `settlement: "pm"`; `spot` and
   `forward` ÷ 10; every row's `strike` ÷ 10 (SPXW 6550 is XSP 655);
@@ -753,9 +858,10 @@ transformed exactly:
 - `warnings` re-keyed to the XSP codes, each message ending `(via
   SPXW…)` like the trade path's — the prices in a reason are the proxy's
   (`XSP261218P655: implied vol not solved (crossed market: bid 18.7 > ask
-  18.4) (via SPXW261218P6550)`); `as_of`/`source`/`stale`/`degraded`
+  18.4) (via SPXW261218P6550)`); `as_of`/`source`/`stale`
   and `dte` as the SPXW chain's;
-- **whole-dollar strikes only.** XSP lists no `.5` strikes, so the rows an
+- **whole-dollar strikes only.** Most XSP expirations list whole
+  dollars only, so the rows an
   SPXW 5-point (or 25-point) strike would make — 652.5, 776.5 — are dropped,
   and with them their warnings. A fractional row stays when the book holds
   that exact XSP contract (a sheet leg at 652.5 still shows its Pos) or the
@@ -764,9 +870,9 @@ transformed exactly:
   unlisted XSP P772.5). An SPX chain is never filtered.
 
 **Greek units, the one rule:** chain greeks are per contract in the chain
-underlying's own points; position, `Leg`, ticket and risk-graph greeks are
-SPX-point exposure, where an XSP leg's greeks are 0.1 × its SPXW proxy's.
-Against the XSP option's **own** (chain) greeks that is delta × 0.1, gamma
+underlying's own points; position, `Leg`, ticket and risk-graph greeks are in
+points of the **active** underlying. The two differ for XSP alone, whose
+position greeks are SPX-point exposure. Against the XSP option's **own** (chain) greeks that is delta × 0.1, gamma
 × 0.01, theta × 1 and vega × 1. So an XSP put showing delta −0.30 on the XSP
 chain shows −0.03 on its `Leg` row, and one showing gamma 0.0040 there shows
 0.00004.
@@ -787,13 +893,13 @@ A `Contract` minus its derived fields:
 { "underlying": "SPX", "root": "SPXW", "expiry": "2026-10-16", "settlement": "pm",
   "strike": 7700.0, "right": "call", "multiplier": 100 }
 ```
-`underlying` defaults to the configured underlying and `multiplier` to 100
-when absent. Besides the configured underlying (SPX) it may be `XSP`: an XSP
-contract takes root `XSP` and `settlement` `pm` (XSP is always PM-settled;
-there is no `XSPW`), may have a fractional strike (`652.5`), and is quoted
-— in `set_model_contracts` too — as its SPXW proxy, so `missing` and
-`missing_quote` name the XSP code but the provider is asked for
-`SPXW…6525`. Any other key — `osi`, `tos_code` — is **ignored, not refused**,
+`underlying` defaults to the active underlying and `multiplier` to 100
+when absent. Under SPX it may also be `XSP`: an XSP contract takes root `XSP`
+and `settlement` `pm` (XSP is always PM-settled; there is no `XSPW`) and may
+have a fractional strike (`652.5`). The provider is asked for it and, in case
+it has none, for its SPXW proxy, so `quoted` counts it when either has a
+mark; `missing` and `missing_quote` name the XSP code. A stock's contract
+takes the symbol as its root, and `pm`. Any other key — `osi`, `tos_code` — is **ignored, not refused**,
 so the SPA can send a chain row's whole `contract` object as is.
 `settlement` and `right` are lowercase, as `Contract` writes them.
 
@@ -811,7 +917,8 @@ says why, the contracts stay registered, and the next scheduled refresh
 quotes them.
 
 The extras live on the running market service only. They do **not** survive
-a runtime swap — a source change, a settings save, entering or leaving the
+a change of underlying (`set_underlying` clears them) or a runtime swap — a
+source change, a settings save, entering or leaving the
 demo book — so the SPA registers its set again on `app_ready` and
 `trades_changed`. Not part of the contract dump: it is stateful.
 
@@ -878,9 +985,10 @@ own per-unit quantities, and written side-relative (positive for a debit
 bought or a credit sold; a diagonal bought for a credit reads `@-1.20`).
 Multi-leg orders round to the cent; a single SPX/SPXW leg to the SPX tick
 ($0.05 below $3.00, $0.10 at or above), and a single XSP leg to the cent on
-its own (÷ 10) price — Cboe lists Mini-SPX options at a $0.01 minimum
+its own price — Cboe lists Mini-SPX options at a $0.01 minimum
 increment for every premium (`@1.23`, `@4.37`; a positive value never
-rounds to `0.00`, it becomes `0.01`). Halves round away from zero. (The XSP
+rounds to `0.00`, it becomes `0.01`), and a single leg on a stock to $0.01
+below $3.00, $0.05 at or above. Halves round away from zero. (The XSP
 order spelling itself is still unverified against a real TOS paste.) It is
 a starting limit, not advice: the trader
 sets their own in TOS.
@@ -937,7 +1045,7 @@ Refused before anything is priced:
 | status | slug | when |
 |---|---|---|
 | 422 | `out-of-range` | more than 64 legs; a `qty` of 0, or past ±999; a strike ≤ 0 or > 100000; an expiry before the valuation date (only `commit_model` accepts one, and only to close it — see there), or more than 20000 days after it |
-| 400 | `bad-request` | an `underlying` other than the configured one or `XSP` ("a modeled contract must be on SPX or XSP, not FOO"); a root that is not 1–6 capital letters or digits; a known root of the other product (`SPXW` on XSP, `XSP` on SPX), or an XSP contract on any root but `XSP` ("XSPW is not an XSP root"); a `settlement` the root's own rule contradicts (`SPX` is AM, `SPXW` and `XSP` PM); a strike with more than 3 decimals (no option symbol can carry it); a `multiplier` of 0 |
+| 400 | `bad-request` | an `underlying` other than the active one or its product ("a modeled contract must be on SPX or XSP, not FOO", "… on AAPL, not SPX"); a root that is not 1–6 capital letters or digits; a root of another underlying (`SPXW` on XSP, `XSP` on SPX) or one that is none of this one's ("XSPW is not an XSP root"); a `settlement` the root's own rule contradicts (`SPX` is AM, `SPXW`, `XSP` and every stock PM); a strike with more than 3 decimals (no option symbol can carry it); a `multiplier` of 0 |
 
 A fractional `qty`, an unknown `right` or `settlement`, or a missing required
 field never reaches the engine at all: Tauri rejects the call with its own
@@ -1020,8 +1128,8 @@ are 422 `invalid-commit` ("nothing to commit"). `price`, when given, is ≥ 0,
 written exactly as given. When it is absent or `null` the leg is booked at
 its **current mark** — the number [Model legs](#model-legs) enters it at
 (`value_now`), rounded to the cent (halves away from zero) — but only when
-the snapshot **quotes** the contract with a mark (an XSP leg: its SPXW
-proxy), the rule `set_model_contracts` reports `missing` by. A leg with no
+the snapshot **quotes** the contract with a mark (an XSP leg: itself or
+its SPXW proxy), the rule `set_model_contracts` reports `missing` by. A leg with no
 price and no such quote is 422 `commit-unpriced`, naming every such
 contract: an interpolated model value is never written as a fill. With no
 snapshot at all and a leg needing a mark: 503 `no-market-data`.
@@ -1045,9 +1153,9 @@ price). Such a leg:
   too (the Closed date would precede it);
 - is booked at the given `price`, else at its **settlement** — exactly the
   value the book holds the leg at (a post-settlement quote, else intrinsic
-  against the SPX close recorded for its expiry, else against the current
-  SPX level; `docs/DOMAIN.md`), to at most 4 decimals, with `price_source:
-  "settlement"`. No SPX level known at all is 422 `commit-unpriced` ("no
+  against the close recorded for its expiry, else against the current
+  level; `docs/DOMAIN.md`), to at most 4 decimals, with `price_source:
+  "settlement"`. No level known at all is 422 `commit-unpriced` ("no
   settlement value is known for …"); no snapshot is 503 `no-market-data`;
 - carries **no fee** (an expiration is not a trade): its lines have `fees:
   0` and the rows it closes keep their own fees;
@@ -1091,7 +1199,8 @@ instead.
 
 **Fees** are the account's own (`accounts`): every row a commit opens
 carries `|qty| ×` the per-contract fee for its underlying
-(`fee_per_contract` for SPX/SPXW, `fee_per_contract_xsp` for XSP), and a
+(`fee_per_contract` for SPX/SPXW, `fee_per_contract_xsp` for XSP,
+`fee_per_contract_other` for everything else), and a
 close **adds** `|qty closed| ×` that fee to the row it closes — except the
 close of an expired contract, which adds nothing.
 
@@ -1377,7 +1486,7 @@ No request body. Every account the menu offers. →
       "label": "accounts/iron-fly-lab.csv",
       "tab": null,
       "active": false, "writable": true,
-      "fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26 },
+      "fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26, "fee_per_contract_other": 0.65 },
       "created_at": "2026-12-11T15:04:00Z" },
     { "id": "csv:7b21e04c9a10", "kind": "import",
       "name": "legs.csv",                               // the file's basename
@@ -1387,7 +1496,7 @@ No request body. Every account the menu offers. →
       "fees": null, "created_at": null }
   ],
   "active_id": "sheet:3f9a0c1b2d4e",   // null under the demo book or with nothing loaded
-  "default_fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26 }   // what New account prefills
+  "default_fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26, "fee_per_contract_other": 0.65 }   // what New account prefills
 }
 ```
 The list is built from four places, de-duplicated by `id`: the active
@@ -1422,6 +1531,7 @@ import whose file has gone, or a model account whose file has gone), 500
 { "request": { "name": "Iron fly lab",
                "fee_per_contract": 1.26,       // optional; default 1.26 — SPX/SPXW, $ per contract per side
                "fee_per_contract_xsp": 1.26,   // optional; default 1.26 — XSP (since 0.6.1; was 0.70)
+               "fee_per_contract_other": 0.65, // optional; default 0.65 — every other underlying (since 0.9.0)
                "select": true } }              // optional; default true — switch to it at once
 // response
 { "account": Account,             // its `accounts` row (`active` as it now is)
@@ -1430,7 +1540,8 @@ import whose file has gone, or a model account whose file has gone), 500
 An omitted fee is the built-in default above — an omitted
 `fee_per_contract_xsp` is 1.26 even when `fee_per_contract` is given
 (it never follows the SPX fee). Accounts created before 0.6.1 keep the
-fees `accounts.json` stores.
+fees `accounts.json` stores, and one created before 0.9.0 charges 0.65 for
+the underlyings it has no fee for.
 
 Creates a **model account**: Rust derives the slug from `name` (lowercase;
 every run of characters that are not ASCII letters or digits becomes one
@@ -1459,7 +1570,8 @@ one it created in the same call.
 { "request": { "id": "iron-fly-lab",
                "name": "Iron fly lab II",       // optional: the display name only
                "fee_per_contract": 1.10,         // optional
-               "fee_per_contract_xsp": 0.65 } }  // optional
+               "fee_per_contract_xsp": 0.65,     // optional
+               "fee_per_contract_other": 0.50 } } // optional
 ```
 → the account's `accounts` row. Changes the registry only: the slug, the
 id and the file stay as they are, and fees apply to **future** commits —
@@ -1802,8 +1914,8 @@ understand the error. The slugs, beyond the per-command notes above:
 
 | status | slug | when |
 |---|---|---|
-| 400 | `bad-request` | a value the engine cannot use (e.g. risk-graph `points < 2`, a non-positive what-if `price`); a modeled contract on an underlying other than SPX or XSP, with a malformed root or the other product's root, a settlement its root's rule contradicts, a strike finer than 0.001, or a zero multiplier; an `option_chain` `underlying` other than SPX or XSP, or XSP on an AM root |
-| 404 | `not-found` | no such trade id (in `commit_model`: no such trade in the account file); an `option_chain` `(expiry, root)` the provider does not list; an account id `accounts` does not list (`select_account`, `update_account`, `delete_account`) |
+| 400 | `bad-request` | a value the engine cannot use (e.g. risk-graph `points < 2`, a non-positive what-if `price`); a `set_underlying` symbol that is not one, or is not supported; a modeled contract on an underlying other than the active one or its product, with a malformed root or another underlying's root, a settlement its root's rule contradicts, a strike finer than 0.001, or a zero multiplier; an `option_chain` or `chain_expirations` `underlying` other than the active one or its product, or XSP on an AM root |
+| 404 | `not-found` | no such trade id, or one on another underlying ("trade "x" is on AAPL; switch to AAPL to see it"; in `commit_model`: no such trade in the account file); an `option_chain` `(expiry, root)` the provider does not list; an account id `accounts` does not list (`select_account`, `update_account`, `delete_account`) |
 | 422 | `account-read-only` | `commit_model` (dry run included) when the active source is not a registered model account — a live sheet, an imported or configured CSV, the demo book, nothing; `update_account` or `delete_account` on a `live` or `import` account; `delete_account` on a model account whose file `[trades] csv_path` names |
 | 422 | `invalid-account-name` | `create_account`/`update_account`: a name that is empty, too long, holds a control character, makes no slug, or is already taken; a `<slug>.csv` already in the accounts folder |
 | 422 | `invalid-commit` | `commit_model`: while travelling, an account that already holds activity after the selected instant (since 0.7.0); nothing to commit, a multiplier other than 100, two prices for one contract, a closed trade in `trade_ids`, an unusable `new_trade_name` or one whose trade id already exists, quantity left to open with no trade to open it in ("name the new trade"), or an expired contract with quantity left to open (it may only close) |
@@ -1813,8 +1925,9 @@ understand the error. The slugs, beyond the per-command notes above:
 | 422 | `sheet-unreachable` | a network error, a timeout, a 5xx, or a response past the size limit; the previous book stays on screen |
 | 422 | `invalid-trade-source` | a URL or path Wingspan will not use (bad shape, a host that is not `docs.google.com`, a CSV path that did not come from the picker), a spreadsheet id `docs.google.com` answers `404` for, a CSV it cannot parse, or a required column the header does not carry |
 | 422 | `out-of-range` | `risk_graph` with `points` > 2001 or more than 32 `dates`; `what_if` with a `date` before the valuation date; `risk_graph`/`what_if` with a date more than 20000 days from today (a graph nothing could draw, and an offset chrono would overflow on) — a past `expiry:<date>` is not refused but dropped, with `stale_graph_date`; more than 64 `model_legs` or model contracts, a modeled `qty` of 0 or past ±999, a modeled strike ≤ 0 or > 100000, a modeled expiry before the valuation date or more than 20000 days out; a `commit_model` `price` below 0, above 100000 or with more than 4 decimals, more than 64 `trade_ids`, or a result past the 8 MiB Legs-file limit; an account fee below 0, above 100 or with more than 2 decimals; a 65th model account; a `set_time_travel` target after the present or on a day the market was closed |
+| 422 | `underlying-unavailable` | `set_underlying` to a symbol no provider could price and with no snapshot on disk, a mistyped one included (since 0.9.0) |
 | 422 | `history-unavailable` | `set_time_travel` with no history provider configured (since 0.7.0) |
-| 422 | `no-history` | `set_time_travel` to an instant the history provider cannot serve: before its `earliest`, or its fetch failed (since 0.7.0). With Theta Data (since 0.8.0) `earliest` is unknown, so the provider's own sentence says what was asked in New York time — "no SPX index level at 2021-06-01 10:00 New York time", or that the subscription does not include that history |
+| 422 | `no-history` | `set_time_travel` to an instant the history provider cannot serve, or `set_underlying` to a symbol it cannot serve at the current one (since 0.9.0): before its `earliest`, or its fetch failed (since 0.7.0). With Theta Data (since 0.8.0) `earliest` is unknown, so the provider's own sentence says what was asked in New York time — "no SPX index level at 2021-06-01 10:00 New York time", or that the subscription does not include that history |
 | 422 | `unprocessable` | a file the native chooser returned that this computer has no path for, or more than one file; a `reveal_folder` path outside its allow-list |
 | 422 | `settings` | a settings patch that fails validation (since 0.8.0 including `[thetadata] base_url`: not http/https, no host, a user name, a query, a fragment, or a path other than `/v3`); a picked file outside what a picker allows, with no path on this computer, or more than one file |
 | 500 | `internal` | a command's own task panicked, or a filesystem operation Wingspan cannot recover from; an `accounts.json` that cannot be read (or, for `delete_account`, an account file that cannot be removed); a `commit_model` whose new content would not read back as intended (nothing is written) |
@@ -1849,7 +1962,7 @@ Tauri events, not a stream — the SPA calls `listen()` for each.
 |---|---|---|
 | `snapshot` | the `market_snapshot` body | every successful refresh, and every `set_time_travel` move (`historical` says which side of it) |
 | `provider` | `{ "spot_source": ..., "option_source": ..., "degraded": [...] }` | only when the *source* or degradation reasons change (so the status pill does not flicker) |
-| `trades_changed` | `{ "reason": "fetch" \| "reload" }` | `"fetch"`: a background refetch (boot's background refetch, or `[trades] poll_secs`) found a **changed digest**; `"reload"`: `reload` ran, the source changed (`select_account` and `create_account` included, and `delete_account` of the active account), `commit_model` wrote the account file, or `set_time_travel` moved the app's clock (the book is now as of another instant) |
+| `trades_changed` | `{ "reason": "fetch" \| "reload" \| "underlying" }` | `"fetch"`: a background refetch (boot's background refetch, or `[trades] poll_secs`) found a **changed digest**; `"reload"`: `reload` ran, the source changed (`select_account` and `create_account` included, and `delete_account` of the active account), `commit_model` wrote the account file, or `set_time_travel` moved the app's clock (the book is now as of another instant); `"underlying"` (since 0.9.0): `set_underlying` changed the active symbol — always sent ahead of the `snapshot` it brings |
 | `heartbeat` | `{}` | every 15 s while the application is running; 45 s of silence puts the status dot out |
 | `app_ready` | none | boot, or a rebuild (a settings write, entering/leaving the demo), finished successfully |
 | `app_error` | `{ "detail": "..." }` | boot, or a rebuild, failed |
@@ -1874,6 +1987,8 @@ pickers, shell) have none.
 |---|---|
 | `health` | `GET /api/v1/health` |
 | `market_snapshot` | `GET /api/v1/market/snapshot` |
+| `underlyings` | `GET /api/v1/underlyings` |
+| `set_underlying` | `PUT /api/v1/underlyings/active` (the body is the command's `request`) |
 | `trades` | `GET /api/v1/trades` |
 | `trades_closed` | `GET /api/v1/trades/closed` |
 | `portfolio` | `GET /api/v1/portfolio?ids=...` **or** `POST /api/v1/portfolio` (the body is the command's `request`; the only way to send `model_legs`) |
@@ -1887,7 +2002,7 @@ pickers, shell) have none.
 | `probe_trade_source` | `POST /api/v1/trades/source/probe` |
 | `set_trade_source` | `PUT /api/v1/trades/source` |
 | `clear_trade_source` | `DELETE /api/v1/trades/source` |
-| `chain_expirations` | `GET /api/v1/chain/expirations` |
+| `chain_expirations` | `GET /api/v1/chain/expirations` (`?underlying=XSP` for the request's one field) |
 | `option_chain` | `POST /api/v1/chain` |
 | `set_model_contracts` | `PUT /api/v1/model/contracts` |
 | `model_orders` | `POST /api/v1/model/orders` |

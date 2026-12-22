@@ -10,7 +10,8 @@ import {
 } from '../lib/aggregate'
 import { fmtGreek, fmtPnl, pnlColorClass } from '../lib/format'
 import { describeGreeksSource } from '../lib/greeksSource'
-import { GREEK_UNITS } from './units'
+import { useAppStore } from '../store/appStore'
+import { greekUnits } from './units'
 import { GreeksSourceBadge } from './GreeksSourceBadge'
 import { InfoTip, Tooltip } from './ui'
 
@@ -37,6 +38,7 @@ function Stat({
 }
 
 function StatsRow({ stats, mode }: { stats: PortfolioStats; mode: GreeksMode | undefined }) {
+  const units = greekUnits(useAppStore((s) => s.group))
   const showBadge = describeGreeksSource(stats.greeks_source, stats.greeks_source ? mode : undefined) !== null
   return (
     <>
@@ -54,19 +56,19 @@ function StatsRow({ stats, mode }: { stats: PortfolioStats; mode: GreeksMode | u
         tone={pnlColorClass(stats.pnl_total)}
         tip="Open P&L plus realised P&L minus fees."
       />
-      <Stat label="Δ" value={fmtGreek('delta', stats.greeks.delta)} tip={GREEK_UNITS.delta} />
-      <Stat label="Γ" value={fmtGreek('gamma', stats.greeks.gamma)} tip={GREEK_UNITS.gamma} />
+      <Stat label="Δ" value={fmtGreek('delta', stats.greeks.delta)} tip={units.delta} />
+      <Stat label="Γ" value={fmtGreek('gamma', stats.greeks.gamma)} tip={units.gamma} />
       <Stat
         label="Θ"
         value={fmtGreek('theta', stats.greeks.theta)}
         tone={pnlColorClass(stats.greeks.theta)}
-        tip={GREEK_UNITS.theta}
+        tip={units.theta}
       />
-      <Stat label="V" value={fmtGreek('vega', stats.greeks.vega)} tip={GREEK_UNITS.vega} />
+      <Stat label="V" value={fmtGreek('vega', stats.greeks.vega)} tip={units.vega} />
       <Stat
         label="W.V"
         value={fmtGreek('vega', stats.weighted_vega)}
-        tip={`${GREEK_UNITS.weightedVega} Reference in use: ${stats.weighted_vega_reference}.`}
+        tip={`${units.weightedVega} Reference in use: ${stats.weighted_vega_reference}.`}
       />
     </div>
     {showBadge ? (

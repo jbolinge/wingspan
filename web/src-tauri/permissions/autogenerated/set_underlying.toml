@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-underlying"
+description = "Enables the set_underlying command without any pre-configured scope."
+commands.allow = ["set_underlying"]
+
+[[permission]]
+identifier = "deny-set-underlying"
+description = "Denies the set_underlying command without any pre-configured scope."
+commands.deny = ["set_underlying"]

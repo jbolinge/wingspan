@@ -1,4 +1,4 @@
-/** The two per-contract fee inputs shared by New account and Edit fees. */
+/** The three per-contract fee inputs shared by New account and Edit fees. */
 
 import { parseFees, type FeeDraft, type FeeParse } from '../lib/accountFees'
 
@@ -47,6 +47,7 @@ export function AccountFeeFields({
     <div className="flex flex-wrap gap-4">
       {field('Fee per contract', 'SPX / SPXW, per side', 'spx', parsed.spx)}
       {field('Fee per contract (XSP)', 'XSP, per side', 'xsp', parsed.xsp)}
+      {field('Fee per contract (other)', 'Stocks, NDX, RUT', 'other', parsed.other)}
     </div>
   )
 }

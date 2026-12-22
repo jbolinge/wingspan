@@ -1,0 +1,5915 @@
+{
+  "as_of": "2026-08-31T16:00:00Z",
+  "degraded": [],
+  "dte": 46,
+  "expiry": "2026-10-16",
+  "forward": 188.454819,
+  "greeks_source": {
+    "delta": "computed",
+    "gamma": "computed",
+    "theta": "computed",
+    "vega": "computed"
+  },
+  "root": "ACME",
+  "rows": [
+    {
+      "call": {
+        "ask": 66.36,
+        "bid": 65.84,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00122500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 122.5,
+          "tos_code": "ACME261016C122.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.97392,
+          "gamma": 0.001368,
+          "theta": -0.041574,
+          "vega": 0.040404
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.664247,
+        "iv_hint": 0.669617,
+        "last": 66.1,
+        "mark": 66.1,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 0.51,
+        "bid": 0.49,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00122500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 122.5,
+          "tos_code": "ACME261016P122.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.026939,
+          "gamma": 0.001393,
+          "theta": -0.029131,
+          "vega": 0.041486
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.669613,
+        "iv_hint": 0.669617,
+        "last": 0.5,
+        "mark": 0.5,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 122.5
+    },
+    {
+      "call": {
+        "ask": 63.93,
+        "bid": 63.43,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00125000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 125.0,
+          "tos_code": "ACME261016C125",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.970253,
+          "gamma": 0.001553,
+          "theta": -0.044573,
+          "vega": 0.045081
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.652869,
+        "iv_hint": 0.656723,
+        "last": 63.68,
+        "mark": 63.68,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 0.57,
+        "bid": 0.55,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00125000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 125.0,
+          "tos_code": "ACME261016P125",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.030318,
+          "gamma": 0.001569,
+          "theta": -0.031494,
+          "vega": 0.045771
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.65608,
+        "iv_hint": 0.656723,
+        "last": 0.56,
+        "mark": 0.56,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 125.0
+    },
+    {
+      "call": {
+        "ask": 61.51,
+        "bid": 61.01,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00127500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 127.5,
+          "tos_code": "ACME261016C127.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.966452,
+          "gamma": 0.00175,
+          "theta": -0.047394,
+          "vega": 0.049788
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.639894,
+        "iv_hint": 0.643932,
+        "last": 61.26,
+        "mark": 61.26,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 0.64,
+        "bid": 0.62,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00127500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 127.5,
+          "tos_code": "ACME261016P127.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.034211,
+          "gamma": 0.001768,
+          "theta": -0.034123,
+          "vega": 0.050571
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.643323,
+        "iv_hint": 0.643932,
+        "last": 0.63,
+        "mark": 0.63,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 127.5
+    },
+    {
+      "call": {
+        "ask": 59.09,
+        "bid": 58.61,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00130000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 130.0,
+          "tos_code": "ACME261016C130",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.96212,
+          "gamma": 0.001971,
+          "theta": -0.050443,
+          "vega": 0.054995
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.627443,
+        "iv_hint": 0.631245,
+        "last": 58.85,
+        "mark": 58.85,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 0.72,
+        "bid": 0.7,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00130000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 130.0,
+          "tos_code": "ACME261016P130",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.038631,
+          "gamma": 0.001991,
+          "theta": -0.036971,
+          "vega": 0.055858
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.631019,
+        "iv_hint": 0.631245,
+        "last": 0.71,
+        "mark": 0.71,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 130.0
+    },
+    {
+      "call": {
+        "ask": 56.68,
+        "bid": 56.22,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00132500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 132.5,
+          "tos_code": "ACME261016C132.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.957244,
+          "gamma": 0.002218,
+          "theta": -0.053676,
+          "vega": 0.060675
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.615252,
+        "iv_hint": 0.618667,
+        "last": 56.45,
+        "mark": 56.45,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 0.81,
+        "bid": 0.79,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00132500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 132.5,
+          "tos_code": "ACME261016P132.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.043591,
+          "gamma": 0.002239,
+          "theta": -0.039993,
+          "vega": 0.061608
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.618922,
+        "iv_hint": 0.618667,
+        "last": 0.8,
+        "mark": 0.8,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 132.5
+    },
+    {
+      "call": {
+        "ask": 54.28,
+        "bid": 53.84,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00135000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 135.0,
+          "tos_code": "ACME261016C135",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.951807,
+          "gamma": 0.002491,
+          "theta": -0.057048,
+          "vega": 0.066805
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.603119,
+        "iv_hint": 0.606201,
+        "last": 54.06,
+        "mark": 54.06,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 0.91,
+        "bid": 0.89,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00135000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 135.0,
+          "tos_code": "ACME261016P135",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.049109,
+          "gamma": 0.002512,
+          "theta": -0.043145,
+          "vega": 0.067795
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.606842,
+        "iv_hint": 0.606201,
+        "last": 0.9,
+        "mark": 0.9,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 135.0
+    },
+    {
+      "call": {
+        "ask": 51.9,
+        "bid": 51.48,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00137500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 137.5,
+          "tos_code": "ACME261016C137.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.945434,
+          "gamma": 0.0028,
+          "theta": -0.060857,
+          "vega": 0.073739
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.59225,
+        "iv_hint": 0.593855,
+        "last": 51.69,
+        "mark": 51.69,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 1.01,
+        "bid": 0.99,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00137500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 137.5,
+          "tos_code": "ACME261016P137.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.054856,
+          "gamma": 0.002806,
+          "theta": -0.046044,
+          "vega": 0.074027
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.593288,
+        "iv_hint": 0.593855,
+        "last": 1.0,
+        "mark": 1.0,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 137.5
+    },
+    {
+      "call": {
+        "ask": 49.52,
+        "bid": 49.12,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00140000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 140.0,
+          "tos_code": "ACME261016C140",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.938812,
+          "gamma": 0.00313,
+          "theta": -0.064362,
+          "vega": 0.080684
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.579692,
+        "iv_hint": 0.581638,
+        "last": 49.32,
+        "mark": 49.32,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 1.14,
+        "bid": 1.12,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00140000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 140.0,
+          "tos_code": "ACME261016P140",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.061907,
+          "gamma": 0.003144,
+          "theta": -0.049671,
+          "vega": 0.081403
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.582196,
+        "iv_hint": 0.581638,
+        "last": 1.13,
+        "mark": 1.13,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 140.0
+    },
+    {
+      "call": {
+        "ask": 47.16,
+        "bid": 46.78,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00142500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 142.5,
+          "tos_code": "ACME261016C142.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.931213,
+          "gamma": 0.003498,
+          "theta": -0.068189,
+          "vega": 0.088358
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.567982,
+        "iv_hint": 0.569559,
+        "last": 46.97,
+        "mark": 46.97,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 1.27,
+        "bid": 1.25,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00142500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 142.5,
+          "tos_code": "ACME261016P142.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.069243,
+          "gamma": 0.003507,
+          "theta": -0.052964,
+          "vega": 0.088789
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.569439,
+        "iv_hint": 0.569559,
+        "last": 1.26,
+        "mark": 1.26,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 142.5
+    },
+    {
+      "call": {
+        "ask": 44.81,
+        "bid": 44.45,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00145000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 145.0,
+          "tos_code": "ACME261016C145",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.922951,
+          "gamma": 0.0039,
+          "theta": -0.071957,
+          "vega": 0.09637
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.555727,
+        "iv_hint": 0.557634,
+        "last": 44.63,
+        "mark": 44.63,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 1.42,
+        "bid": 1.4,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00145000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 145.0,
+          "tos_code": "ACME261016P145",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.077581,
+          "gamma": 0.003908,
+          "theta": -0.056515,
+          "vega": 0.096857
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.557333,
+        "iv_hint": 0.557634,
+        "last": 1.41,
+        "mark": 1.41,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 145.0
+    },
+    {
+      "call": {
+        "ask": 42.49,
+        "bid": 42.15,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00147500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 147.5,
+          "tos_code": "ACME261016C147.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.913339,
+          "gamma": 0.004346,
+          "theta": -0.076179,
+          "vega": 0.105298
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.544808,
+        "iv_hint": 0.545879,
+        "last": 42.32,
+        "mark": 42.32,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 1.59,
+        "bid": 1.57,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00147500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 147.5,
+          "tos_code": "ACME261016P147.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.086942,
+          "gamma": 0.00435,
+          "theta": -0.060236,
+          "vega": 0.105535
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.54558,
+        "iv_hint": 0.545879,
+        "last": 1.58,
+        "mark": 1.58,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 147.5
+    },
+    {
+      "call": {
+        "ask": 40.18,
+        "bid": 39.86,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00150000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 150.0,
+          "tos_code": "ACME261016C150",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.903003,
+          "gamma": 0.004829,
+          "theta": -0.080205,
+          "vega": 0.114463
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.533,
+        "iv_hint": 0.534313,
+        "last": 40.02,
+        "mark": 40.02,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 1.78,
+        "bid": 1.76,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00150000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 150.0,
+          "tos_code": "ACME261016P150",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.097352,
+          "gamma": 0.004833,
+          "theta": -0.064044,
+          "vega": 0.114753
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.533938,
+        "iv_hint": 0.534313,
+        "last": 1.77,
+        "mark": 1.77,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 150.0
+    },
+    {
+      "call": {
+        "ask": 37.9,
+        "bid": 37.6,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00152500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 152.5,
+          "tos_code": "ACME261016C152.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.891274,
+          "gamma": 0.005358,
+          "theta": -0.084485,
+          "vega": 0.124362
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.521946,
+        "iv_hint": 0.522959,
+        "last": 37.75,
+        "mark": 37.75,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 2.0,
+        "bid": 1.98,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00152500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 152.5,
+          "tos_code": "ACME261016P152.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.109148,
+          "gamma": 0.005361,
+          "theta": -0.068098,
+          "vega": 0.124691
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.523019,
+        "iv_hint": 0.522959,
+        "last": 1.99,
+        "mark": 1.99,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 152.5
+    },
+    {
+      "call": {
+        "ask": 35.65,
+        "bid": 35.37,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00155000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 155.0,
+          "tos_code": "ACME261016C155",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.878142,
+          "gamma": 0.005932,
+          "theta": -0.088894,
+          "vega": 0.134861
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.511302,
+        "iv_hint": 0.511844,
+        "last": 35.51,
+        "mark": 35.51,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 2.24,
+        "bid": 2.22,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00155000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 155.0,
+          "tos_code": "ACME261016P155",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.122051,
+          "gamma": 0.005932,
+          "theta": -0.072046,
+          "vega": 0.134995
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.511746,
+        "iv_hint": 0.511844,
+        "last": 2.23,
+        "mark": 2.23,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 155.0
+    },
+    {
+      "call": {
+        "ask": 33.42,
+        "bid": 33.16,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00157500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 157.5,
+          "tos_code": "ACME261016C157.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.863864,
+          "gamma": 0.006549,
+          "theta": -0.093098,
+          "vega": 0.145632
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.500109,
+        "iv_hint": 0.500998,
+        "last": 33.29,
+        "mark": 33.29,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 2.51,
+        "bid": 2.49,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00157500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 157.5,
+          "tos_code": "ACME261016P157.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.136393,
+          "gamma": 0.006549,
+          "theta": -0.076025,
+          "vega": 0.145805
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.500699,
+        "iv_hint": 0.500998,
+        "last": 2.5,
+        "mark": 2.5,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 157.5
+    },
+    {
+      "call": {
+        "ask": 31.23,
+        "bid": 30.99,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00160000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 160.0,
+          "tos_code": "ACME261016C160",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.847846,
+          "gamma": 0.007211,
+          "theta": -0.09742,
+          "vega": 0.156976
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.489567,
+        "iv_hint": 0.490456,
+        "last": 31.11,
+        "mark": 31.11,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 2.82,
+        "bid": 2.8,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00160000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 160.0,
+          "tos_code": "ACME261016P160",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.152467,
+          "gamma": 0.007209,
+          "theta": -0.080113,
+          "vega": 0.157176
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.490281,
+        "iv_hint": 0.490456,
+        "last": 2.81,
+        "mark": 2.81,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 160.0
+    },
+    {
+      "call": {
+        "ask": 29.09,
+        "bid": 28.85,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00162500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 162.5,
+          "tos_code": "ACME261016C162.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.830087,
+          "gamma": 0.007915,
+          "theta": -0.101704,
+          "vega": 0.168704
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.479349,
+        "iv_hint": 0.480255,
+        "last": 28.97,
+        "mark": 28.97,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 3.17,
+        "bid": 3.15,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00162500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 162.5,
+          "tos_code": "ACME261016P162.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.170272,
+          "gamma": 0.007911,
+          "theta": -0.084158,
+          "vega": 0.168919
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.480168,
+        "iv_hint": 0.480255,
+        "last": 3.16,
+        "mark": 3.16,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 162.5
+    },
+    {
+      "call": {
+        "ask": 26.99,
+        "bid": 26.77,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00165000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 165.0,
+          "tos_code": "ACME261016C165",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.810348,
+          "gamma": 0.008654,
+          "theta": -0.105973,
+          "vega": 0.180765
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.469743,
+        "iv_hint": 0.470437,
+        "last": 26.88,
+        "mark": 26.88,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 3.57,
+        "bid": 3.55,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00165000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 165.0,
+          "tos_code": "ACME261016P165",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.190045,
+          "gamma": 0.008648,
+          "theta": -0.088182,
+          "vega": 0.180984
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.470653,
+        "iv_hint": 0.470437,
+        "last": 3.56,
+        "mark": 3.56,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 165.0
+    },
+    {
+      "call": {
+        "ask": 24.94,
+        "bid": 24.74,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00167500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 167.5,
+          "tos_code": "ACME261016C167.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.78866,
+          "gamma": 0.009422,
+          "theta": -0.110051,
+          "vega": 0.192914
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.460427,
+        "iv_hint": 0.461044,
+        "last": 24.84,
+        "mark": 24.84,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 4.02,
+        "bid": 3.98,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00167500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 167.5,
+          "tos_code": "ACME261016P167.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.211548,
+          "gamma": 0.009418,
+          "theta": -0.09185,
+          "vega": 0.193014
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.460897,
+        "iv_hint": 0.461044,
+        "last": 4.0,
+        "mark": 4.0,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 167.5
+    },
+    {
+      "call": {
+        "ask": 23.74,
+        "bid": 23.56,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00169000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 169.0,
+          "tos_code": "ACME261016C169",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.774524,
+          "gamma": 0.009889,
+          "theta": -0.112489,
+          "vega": 0.200244
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.455366,
+        "iv_hint": 0.455632,
+        "last": 23.65,
+        "mark": 23.65,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 4.32,
+        "bid": 4.28,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00169000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 169.0,
+          "tos_code": "ACME261016P169",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.225626,
+          "gamma": 0.009885,
+          "theta": -0.09408,
+          "vega": 0.200309
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.455697,
+        "iv_hint": 0.455632,
+        "last": 4.3,
+        "mark": 4.3,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 169.0
+    },
+    {
+      "call": {
+        "ask": 22.95,
+        "bid": 22.77,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00170000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 170.0,
+          "tos_code": "ACME261016C170",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.764852,
+          "gamma": 0.010208,
+          "theta": -0.113919,
+          "vega": 0.205002
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.451628,
+        "iv_hint": 0.452123,
+        "last": 22.86,
+        "mark": 22.86,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 4.53,
+        "bid": 4.49,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00170000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 170.0,
+          "tos_code": "ACME261016P170",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.235385,
+          "gamma": 0.0102,
+          "theta": -0.095473,
+          "vega": 0.205107
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.452198,
+        "iv_hint": 0.452123,
+        "last": 4.51,
+        "mark": 4.51,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 170.0
+    },
+    {
+      "call": {
+        "ask": 22.18,
+        "bid": 22.0,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00171000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 171.0,
+          "tos_code": "ACME261016C171",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.754659,
+          "gamma": 0.010521,
+          "theta": -0.115439,
+          "vega": 0.209798
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.448433,
+        "iv_hint": 0.448697,
+        "last": 22.09,
+        "mark": 22.09,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 4.75,
+        "bid": 4.71,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00171000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 171.0,
+          "tos_code": "ACME261016P171",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.24548,
+          "gamma": 0.010516,
+          "theta": -0.096808,
+          "vega": 0.209852
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.448754,
+        "iv_hint": 0.448697,
+        "last": 4.73,
+        "mark": 4.73,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 171.0
+    },
+    {
+      "call": {
+        "ask": 21.41,
+        "bid": 21.23,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00172000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 172.0,
+          "tos_code": "ACME261016C172",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.744312,
+          "gamma": 0.010842,
+          "theta": -0.116745,
+          "vega": 0.21444
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.444798,
+        "iv_hint": 0.445356,
+        "last": 21.32,
+        "mark": 21.32,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 4.98,
+        "bid": 4.94,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00172000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 172.0,
+          "tos_code": "ACME261016P172",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.255906,
+          "gamma": 0.010833,
+          "theta": -0.098074,
+          "vega": 0.214527
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.445347,
+        "iv_hint": 0.445356,
+        "last": 4.96,
+        "mark": 4.96,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 172.0
+    },
+    {
+      "call": {
+        "ask": 21.03,
+        "bid": 20.87,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00172500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 172.5,
+          "tos_code": "ACME261016C172.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.738829,
+          "gamma": 0.010994,
+          "theta": -0.117526,
+          "vega": 0.21681
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.443512,
+        "iv_hint": 0.443719,
+        "last": 20.95,
+        "mark": 20.95,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 5.1,
+        "bid": 5.06,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00172500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 172.5,
+          "tos_code": "ACME261016P172.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.261261,
+          "gamma": 0.01099,
+          "theta": -0.098694,
+          "vega": 0.21684
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.44371,
+        "iv_hint": 0.443719,
+        "last": 5.08,
+        "mark": 5.08,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 172.5
+    },
+    {
+      "call": {
+        "ask": 20.65,
+        "bid": 20.49,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00173000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 173.0,
+          "tos_code": "ACME261016C173",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.733471,
+          "gamma": 0.011155,
+          "theta": -0.118111,
+          "vega": 0.219066
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.44165,
+        "iv_hint": 0.442104,
+        "last": 20.57,
+        "mark": 20.57,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 5.22,
+        "bid": 5.18,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00173000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 173.0,
+          "tos_code": "ACME261016P173",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.266657,
+          "gamma": 0.011149,
+          "theta": -0.099258,
+          "vega": 0.219111
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.441961,
+        "iv_hint": 0.442104,
+        "last": 5.2,
+        "mark": 5.2,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 173.0
+    },
+    {
+      "call": {
+        "ask": 19.91,
+        "bid": 19.75,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00174000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 174.0,
+          "tos_code": "ACME261016C174",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.722317,
+          "gamma": 0.011466,
+          "theta": -0.11938,
+          "vega": 0.223577
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.438498,
+        "iv_hint": 0.438944,
+        "last": 19.83,
+        "mark": 19.83,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 5.48,
+        "bid": 5.44,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00174000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 174.0,
+          "tos_code": "ACME261016P174",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.277878,
+          "gamma": 0.011456,
+          "theta": -0.100483,
+          "vega": 0.223646
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.439029,
+        "iv_hint": 0.438944,
+        "last": 5.46,
+        "mark": 5.46,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 174.0
+    },
+    {
+      "call": {
+        "ask": 19.18,
+        "bid": 19.02,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00175000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 175.0,
+          "tos_code": "ACME261016C175",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.710855,
+          "gamma": 0.011776,
+          "theta": -0.120543,
+          "vega": 0.227954
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.43533,
+        "iv_hint": 0.435877,
+        "last": 19.1,
+        "mark": 19.1,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 5.75,
+        "bid": 5.71,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00175000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 175.0,
+          "tos_code": "ACME261016P175",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.289398,
+          "gamma": 0.01176,
+          "theta": -0.101598,
+          "vega": 0.228041
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.436072,
+        "iv_hint": 0.435877,
+        "last": 5.73,
+        "mark": 5.73,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 175.0
+    },
+    {
+      "call": {
+        "ask": 18.46,
+        "bid": 18.32,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00176000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 176.0,
+          "tos_code": "ACME261016C176",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.69896,
+          "gamma": 0.012073,
+          "theta": -0.121716,
+          "vega": 0.232226
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.432563,
+        "iv_hint": 0.432907,
+        "last": 18.39,
+        "mark": 18.39,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 6.03,
+        "bid": 5.99,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00176000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 176.0,
+          "tos_code": "ACME261016P176",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.301212,
+          "gamma": 0.012062,
+          "theta": -0.102594,
+          "vega": 0.232279
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.433078,
+        "iv_hint": 0.432907,
+        "last": 6.01,
+        "mark": 6.01,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 176.0
+    },
+    {
+      "call": {
+        "ask": 17.76,
+        "bid": 17.62,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00177000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 177.0,
+          "tos_code": "ACME261016C177",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.686785,
+          "gamma": 0.012367,
+          "theta": -0.122758,
+          "vega": 0.236318
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.429741,
+        "iv_hint": 0.430036,
+        "last": 17.69,
+        "mark": 17.69,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 6.33,
+        "bid": 6.27,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00177000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 177.0,
+          "tos_code": "ACME261016P177",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.313317,
+          "gamma": 0.01236,
+          "theta": -0.103462,
+          "vega": 0.236344
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.430037,
+        "iv_hint": 0.430036,
+        "last": 6.3,
+        "mark": 6.3,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 177.0
+    },
+    {
+      "call": {
+        "ask": 17.41,
+        "bid": 17.27,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00177500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 177.5,
+          "tos_code": "ACME261016C177.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.680635,
+          "gamma": 0.012516,
+          "theta": -0.12318,
+          "vega": 0.238279
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.428149,
+        "iv_hint": 0.428638,
+        "last": 17.34,
+        "mark": 17.34,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 6.48,
+        "bid": 6.42,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00177500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 177.5,
+          "tos_code": "ACME261016P177.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.319491,
+          "gamma": 0.012506,
+          "theta": -0.10386,
+          "vega": 0.238312
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.428549,
+        "iv_hint": 0.428638,
+        "last": 6.45,
+        "mark": 6.45,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 177.5
+    },
+    {
+      "call": {
+        "ask": 17.07,
+        "bid": 16.93,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00178000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 178.0,
+          "tos_code": "ACME261016C178",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.674332,
+          "gamma": 0.012656,
+          "theta": -0.123658,
+          "vega": 0.240215
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.426854,
+        "iv_hint": 0.427266,
+        "last": 17.0,
+        "mark": 17.0,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 6.64,
+        "bid": 6.58,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00178000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 178.0,
+          "tos_code": "ACME261016P178",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.325815,
+          "gamma": 0.012643,
+          "theta": -0.104312,
+          "vega": 0.240253
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.427356,
+        "iv_hint": 0.427266,
+        "last": 6.61,
+        "mark": 6.61,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 178.0
+    },
+    {
+      "call": {
+        "ask": 16.4,
+        "bid": 16.26,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00179000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 179.0,
+          "tos_code": "ACME261016C179",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.661509,
+          "gamma": 0.012928,
+          "theta": -0.124527,
+          "vega": 0.243927
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.424304,
+        "iv_hint": 0.4246,
+        "last": 16.33,
+        "mark": 16.33,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 6.96,
+        "bid": 6.9,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00179000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 179.0,
+          "tos_code": "ACME261016P179",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.338577,
+          "gamma": 0.01292,
+          "theta": -0.105011,
+          "vega": 0.243946
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.424596,
+        "iv_hint": 0.4246,
+        "last": 6.93,
+        "mark": 6.93,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 179.0
+    },
+    {
+      "call": {
+        "ask": 15.73,
+        "bid": 15.61,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00180000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 180.0,
+          "tos_code": "ACME261016C180",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.648437,
+          "gamma": 0.013195,
+          "theta": -0.125235,
+          "vega": 0.247403
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.421661,
+        "iv_hint": 0.422039,
+        "last": 15.67,
+        "mark": 15.67,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 7.3,
+        "bid": 7.24,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00180000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 180.0,
+          "tos_code": "ACME261016P180",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.351683,
+          "gamma": 0.013181,
+          "theta": -0.105667,
+          "vega": 0.247429
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.422152,
+        "iv_hint": 0.422039,
+        "last": 7.27,
+        "mark": 7.27,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 180.0
+    },
+    {
+      "call": {
+        "ask": 15.09,
+        "bid": 14.97,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00181000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 181.0,
+          "tos_code": "ACME261016C181",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.635045,
+          "gamma": 0.013442,
+          "theta": -0.125888,
+          "vega": 0.250646
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.419317,
+        "iv_hint": 0.419586,
+        "last": 15.03,
+        "mark": 15.03,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 7.65,
+        "bid": 7.59,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00181000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 181.0,
+          "tos_code": "ACME261016P181",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.365025,
+          "gamma": 0.013434,
+          "theta": -0.106152,
+          "vega": 0.250657
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.419604,
+        "iv_hint": 0.419586,
+        "last": 7.62,
+        "mark": 7.62,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 181.0
+    },
+    {
+      "call": {
+        "ask": 14.46,
+        "bid": 14.34,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00182000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 182.0,
+          "tos_code": "ACME261016C182",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.621431,
+          "gamma": 0.013682,
+          "theta": -0.126361,
+          "vega": 0.253616
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.416857,
+        "iv_hint": 0.417241,
+        "last": 14.4,
+        "mark": 14.4,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 8.02,
+        "bid": 7.96,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00182000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 182.0,
+          "tos_code": "ACME261016P182",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.37866,
+          "gamma": 0.013667,
+          "theta": -0.106571,
+          "vega": 0.253631
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.41734,
+        "iv_hint": 0.417241,
+        "last": 7.99,
+        "mark": 7.99,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 182.0
+    },
+    {
+      "call": {
+        "ask": 14.16,
+        "bid": 14.04,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00182500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 182.5,
+          "tos_code": "ACME261016C182.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.614482,
+          "gamma": 0.013785,
+          "theta": -0.126654,
+          "vega": 0.255006
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.416023,
+        "iv_hint": 0.41611,
+        "last": 14.1,
+        "mark": 14.1,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 8.21,
+        "bid": 8.15,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00182500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 182.5,
+          "tos_code": "ACME261016P182.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.385562,
+          "gamma": 0.013779,
+          "theta": -0.106725,
+          "vega": 0.255011
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.41621,
+        "iv_hint": 0.41611,
+        "last": 8.18,
+        "mark": 8.18,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 182.5
+    },
+    {
+      "call": {
+        "ask": 13.85,
+        "bid": 13.73,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00183000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 183.0,
+          "tos_code": "ACME261016C183",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.607549,
+          "gamma": 0.0139,
+          "theta": -0.12676,
+          "vega": 0.25631
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.414666,
+        "iv_hint": 0.415006,
+        "last": 13.79,
+        "mark": 13.79,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 8.4,
+        "bid": 8.34,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00183000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 183.0,
+          "tos_code": "ACME261016P183",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.392504,
+          "gamma": 0.013891,
+          "theta": -0.106804,
+          "vega": 0.256316
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.41495,
+        "iv_hint": 0.415006,
+        "last": 8.37,
+        "mark": 8.37,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 183.0
+    },
+    {
+      "call": {
+        "ask": 13.25,
+        "bid": 13.15,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00184000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 184.0,
+          "tos_code": "ACME261016C184",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.593439,
+          "gamma": 0.014096,
+          "theta": -0.127074,
+          "vega": 0.258706
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.412727,
+        "iv_hint": 0.412883,
+        "last": 13.2,
+        "mark": 13.2,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 8.81,
+        "bid": 8.73,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00184000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 184.0,
+          "tos_code": "ACME261016P184",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.406589,
+          "gamma": 0.014093,
+          "theta": -0.106954,
+          "vega": 0.258707
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.412817,
+        "iv_hint": 0.412883,
+        "last": 8.77,
+        "mark": 8.77,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 184.0
+    },
+    {
+      "call": {
+        "ask": 12.67,
+        "bid": 12.57,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00185000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 185.0,
+          "tos_code": "ACME261016C185",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.579159,
+          "gamma": 0.014281,
+          "theta": -0.127188,
+          "vega": 0.260782
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.410644,
+        "iv_hint": 0.410871,
+        "last": 12.62,
+        "mark": 12.62,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 9.23,
+        "bid": 9.15,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00185000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 185.0,
+          "tos_code": "ACME261016P185",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.420875,
+          "gamma": 0.014272,
+          "theta": -0.107014,
+          "vega": 0.260783
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.410927,
+        "iv_hint": 0.410871,
+        "last": 9.19,
+        "mark": 9.19,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 185.0
+    },
+    {
+      "call": {
+        "ask": 12.11,
+        "bid": 12.01,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00186000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 186.0,
+          "tos_code": "ACME261016C186",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.564704,
+          "gamma": 0.014442,
+          "theta": -0.127206,
+          "vega": 0.262529
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.408794,
+        "iv_hint": 0.408972,
+        "last": 12.06,
+        "mark": 12.06,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 9.66,
+        "bid": 9.58,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00186000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 186.0,
+          "tos_code": "ACME261016P186",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.435318,
+          "gamma": 0.014439,
+          "theta": -0.106868,
+          "vega": 0.262529
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.408887,
+        "iv_hint": 0.408972,
+        "last": 9.62,
+        "mark": 9.62,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 186.0
+    },
+    {
+      "call": {
+        "ask": 11.57,
+        "bid": 11.47,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00187000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 187.0,
+          "tos_code": "ACME261016C187",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.550114,
+          "gamma": 0.014577,
+          "theta": -0.127122,
+          "vega": 0.263934
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.407168,
+        "iv_hint": 0.407186,
+        "last": 11.52,
+        "mark": 11.52,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 10.11,
+        "bid": 10.03,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00187000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 187.0,
+          "tos_code": "ACME261016P187",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.449908,
+          "gamma": 0.014581,
+          "theta": -0.106622,
+          "vega": 0.263934
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.407073,
+        "iv_hint": 0.407186,
+        "last": 10.07,
+        "mark": 10.07,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 187.0
+    },
+    {
+      "call": {
+        "ask": 11.3,
+        "bid": 11.2,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00187500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 187.5,
+          "tos_code": "ACME261016C187.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.54277,
+          "gamma": 0.014646,
+          "theta": -0.12696,
+          "vega": 0.264505
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.406154,
+        "iv_hint": 0.406335,
+        "last": 11.25,
+        "mark": 11.25,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 10.34,
+        "bid": 10.26,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00187500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 187.5,
+          "tos_code": "ACME261016P187.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.45725,
+          "gamma": 0.014646,
+          "theta": -0.106434,
+          "vega": 0.264505
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.406154,
+        "iv_hint": 0.406335,
+        "last": 10.3,
+        "mark": 10.3,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 187.5
+    },
+    {
+      "call": {
+        "ask": 11.03,
+        "bid": 10.95,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00188000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 188.0,
+          "tos_code": "ACME261016C188",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.535409,
+          "gamma": 0.0147,
+          "theta": -0.126826,
+          "vega": 0.264987
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.405382,
+        "iv_hint": 0.405512,
+        "last": 10.99,
+        "mark": 10.99,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 10.58,
+        "bid": 10.5,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00188000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 188.0,
+          "tos_code": "ACME261016P188",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.464606,
+          "gamma": 0.014697,
+          "theta": -0.106272,
+          "vega": 0.264986
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.405477,
+        "iv_hint": 0.405512,
+        "last": 10.54,
+        "mark": 10.54,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 188.0
+    },
+    {
+      "call": {
+        "ask": 10.52,
+        "bid": 10.44,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00189000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 189.0,
+          "tos_code": "ACME261016C189",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.520623,
+          "gamma": 0.014796,
+          "theta": -0.126425,
+          "vega": 0.265679
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.40381,
+        "iv_hint": 0.403951,
+        "last": 10.48,
+        "mark": 10.48,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 11.07,
+        "bid": 10.99,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00189000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 189.0,
+          "tos_code": "ACME261016P189",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.479371,
+          "gamma": 0.014785,
+          "theta": -0.105816,
+          "vega": 0.265678
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.404095,
+        "iv_hint": 0.403951,
+        "last": 11.03,
+        "mark": 11.03,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 189.0
+    },
+    {
+      "call": {
+        "ask": 10.03,
+        "bid": 9.95,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00190000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 190.0,
+          "tos_code": "ACME261016C190",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.5058,
+          "gamma": 0.014864,
+          "theta": -0.125917,
+          "vega": 0.266006
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.402449,
+        "iv_hint": 0.402502,
+        "last": 9.99,
+        "mark": 9.99,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 11.58,
+        "bid": 11.48,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00190000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 190.0,
+          "tos_code": "ACME261016P190",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.494208,
+          "gamma": 0.014861,
+          "theta": -0.105146,
+          "vega": 0.266006
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.402547,
+        "iv_hint": 0.402502,
+        "last": 11.53,
+        "mark": 11.53,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 190.0
+    },
+    {
+      "call": {
+        "ask": 9.55,
+        "bid": 9.47,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00191000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 191.0,
+          "tos_code": "ACME261016C191",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.490918,
+          "gamma": 0.014919,
+          "theta": -0.125195,
+          "vega": 0.265965
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.40092,
+        "iv_hint": 0.401164,
+        "last": 9.51,
+        "mark": 9.51,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 12.1,
+        "bid": 12.0,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00191000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 191.0,
+          "tos_code": "ACME261016P191",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.509055,
+          "gamma": 0.014908,
+          "theta": -0.10437,
+          "vega": 0.265966
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.401209,
+        "iv_hint": 0.401164,
+        "last": 12.05,
+        "mark": 12.05,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 191.0
+    },
+    {
+      "call": {
+        "ask": 9.09,
+        "bid": 9.01,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00192000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 192.0,
+          "tos_code": "ACME261016C192",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.476055,
+          "gamma": 0.014945,
+          "theta": -0.124369,
+          "vega": 0.265555
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.399601,
+        "iv_hint": 0.399936,
+        "last": 9.05,
+        "mark": 9.05,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 12.63,
+        "bid": 12.53,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00192000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 192.0,
+          "tos_code": "ACME261016P192",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.523944,
+          "gamma": 0.014941,
+          "theta": -0.103382,
+          "vega": 0.265556
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.399703,
+        "iv_hint": 0.399936,
+        "last": 12.58,
+        "mark": 12.58,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 192.0
+    },
+    {
+      "call": {
+        "ask": 8.87,
+        "bid": 8.79,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00192500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 192.5,
+          "tos_code": "ACME261016C192.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.468665,
+          "gamma": 0.014944,
+          "theta": -0.123947,
+          "vega": 0.265213
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.399115,
+        "iv_hint": 0.399362,
+        "last": 8.83,
+        "mark": 8.83,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 12.91,
+        "bid": 12.81,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00192500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 192.5,
+          "tos_code": "ACME261016P192.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.531312,
+          "gamma": 0.014936,
+          "theta": -0.102933,
+          "vega": 0.265215
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.399312,
+        "iv_hint": 0.399362,
+        "last": 12.86,
+        "mark": 12.86,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 192.5
+    },
+    {
+      "call": {
+        "ask": 8.64,
+        "bid": 8.58,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00193000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 193.0,
+          "tos_code": "ACME261016C193",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.461254,
+          "gamma": 0.014942,
+          "theta": -0.123444,
+          "vega": 0.264778
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.398494,
+        "iv_hint": 0.398816,
+        "last": 8.61,
+        "mark": 8.61,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 13.19,
+        "bid": 13.09,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00193000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 193.0,
+          "tos_code": "ACME261016P193",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.538696,
+          "gamma": 0.014932,
+          "theta": -0.102405,
+          "vega": 0.264783
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.398786,
+        "iv_hint": 0.398816,
+        "last": 13.14,
+        "mark": 13.14,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 193.0
+    },
+    {
+      "call": {
+        "ask": 8.22,
+        "bid": 8.16,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00194000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 194.0,
+          "tos_code": "ACME261016C194",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.44656,
+          "gamma": 0.014912,
+          "theta": -0.122427,
+          "vega": 0.263643
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.397601,
+        "iv_hint": 0.397804,
+        "last": 8.19,
+        "mark": 8.19,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 13.76,
+        "bid": 13.66,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00194000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 194.0,
+          "tos_code": "ACME261016P194",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.553431,
+          "gamma": 0.014908,
+          "theta": -0.101223,
+          "vega": 0.263646
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.397708,
+        "iv_hint": 0.397804,
+        "last": 13.71,
+        "mark": 13.71,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 194.0
+    },
+    {
+      "call": {
+        "ask": 7.82,
+        "bid": 7.76,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00195000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 195.0,
+          "tos_code": "ACME261016C195",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.432016,
+          "gamma": 0.014853,
+          "theta": -0.121325,
+          "vega": 0.262161
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.396932,
+        "iv_hint": 0.396897,
+        "last": 7.79,
+        "mark": 7.79,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 14.36,
+        "bid": 14.24,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00195000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 195.0,
+          "tos_code": "ACME261016P195",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.56803,
+          "gamma": 0.014856,
+          "theta": -0.099955,
+          "vega": 0.262158
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.39685,
+        "iv_hint": 0.396897,
+        "last": 14.3,
+        "mark": 14.3,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 195.0
+    },
+    {
+      "call": {
+        "ask": 7.43,
+        "bid": 7.37,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00196000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 196.0,
+          "tos_code": "ACME261016C196",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.417536,
+          "gamma": 0.01478,
+          "theta": -0.120029,
+          "vega": 0.260329
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.396111,
+        "iv_hint": 0.396094,
+        "last": 7.4,
+        "mark": 7.4,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 14.97,
+        "bid": 14.85,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00196000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 196.0,
+          "tos_code": "ACME261016P196",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.582446,
+          "gamma": 0.014776,
+          "theta": -0.09861,
+          "vega": 0.260335
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.396222,
+        "iv_hint": 0.396094,
+        "last": 14.91,
+        "mark": 14.91,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 196.0
+    },
+    {
+      "call": {
+        "ask": 7.05,
+        "bid": 6.99,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00197000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 197.0,
+          "tos_code": "ACME261016C197",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.403123,
+          "gamma": 0.014692,
+          "theta": -0.118545,
+          "vega": 0.25815
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.395141,
+        "iv_hint": 0.395391,
+        "last": 7.02,
+        "mark": 7.02,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 15.59,
+        "bid": 15.47,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00197000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 197.0,
+          "tos_code": "ACME261016P197",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.596781,
+          "gamma": 0.014682,
+          "theta": -0.097078,
+          "vega": 0.258169
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.395449,
+        "iv_hint": 0.395391,
+        "last": 15.53,
+        "mark": 15.53,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 197.0
+    },
+    {
+      "call": {
+        "ask": 6.87,
+        "bid": 6.81,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00197500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 197.5,
+          "tos_code": "ACME261016C197.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.396039,
+          "gamma": 0.014635,
+          "theta": -0.11781,
+          "vega": 0.256948
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.394844,
+        "iv_hint": 0.395078,
+        "last": 6.84,
+        "mark": 6.84,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 15.9,
+        "bid": 15.78,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00197500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 197.5,
+          "tos_code": "ACME261016P197.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.603974,
+          "gamma": 0.014634,
+          "theta": -0.096198,
+          "vega": 0.256949
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.394862,
+        "iv_hint": 0.395078,
+        "last": 15.84,
+        "mark": 15.84,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 197.5
+    },
+    {
+      "call": {
+        "ask": 6.7,
+        "bid": 6.64,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00198000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 198.0,
+          "tos_code": "ACME261016C198",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.389102,
+          "gamma": 0.014564,
+          "theta": -0.117124,
+          "vega": 0.255687
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.394806,
+        "iv_hint": 0.394789,
+        "last": 6.67,
+        "mark": 6.67,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 16.22,
+        "bid": 16.1,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00198000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 198.0,
+          "tos_code": "ACME261016P198",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.611031,
+          "gamma": 0.014573,
+          "theta": -0.095365,
+          "vega": 0.255666
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.394532,
+        "iv_hint": 0.394789,
+        "last": 16.16,
+        "mark": 16.16,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 198.0
+    },
+    {
+      "call": {
+        "ask": 6.36,
+        "bid": 6.3,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00199000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 199.0,
+          "tos_code": "ACME261016C199",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.375213,
+          "gamma": 0.014423,
+          "theta": -0.115535,
+          "vega": 0.25291
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.394343,
+        "iv_hint": 0.394282,
+        "last": 6.33,
+        "mark": 6.33,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 16.89,
+        "bid": 16.75,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00199000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 199.0,
+          "tos_code": "ACME261016P199",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.624841,
+          "gamma": 0.014425,
+          "theta": -0.093729,
+          "vega": 0.252903
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.394266,
+        "iv_hint": 0.394282,
+        "last": 16.82,
+        "mark": 16.82,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 199.0
+    },
+    {
+      "call": {
+        "ask": 6.02,
+        "bid": 5.98,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00200000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 200.0,
+          "tos_code": "ACME261016C200",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.361462,
+          "gamma": 0.014268,
+          "theta": -0.113785,
+          "vega": 0.249826
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393757,
+        "iv_hint": 0.39387,
+        "last": 6.0,
+        "mark": 6.0,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 17.56,
+        "bid": 17.42,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00200000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 200.0,
+          "tos_code": "ACME261016P200",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.6385,
+          "gamma": 0.014265,
+          "theta": -0.091935,
+          "vega": 0.24984
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393881,
+        "iv_hint": 0.39387,
+        "last": 17.49,
+        "mark": 17.49,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 200.0
+    },
+    {
+      "call": {
+        "ask": 5.71,
+        "bid": 5.67,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00201000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 201.0,
+          "tos_code": "ACME261016C201",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.348057,
+          "gamma": 0.014089,
+          "theta": -0.112015,
+          "vega": 0.246496
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393459,
+        "iv_hint": 0.393549,
+        "last": 5.69,
+        "mark": 5.69,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 18.24,
+        "bid": 18.1,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00201000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 201.0,
+          "tos_code": "ACME261016P201",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.652001,
+          "gamma": 0.014091,
+          "theta": -0.089991,
+          "vega": 0.246486
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393383,
+        "iv_hint": 0.393549,
+        "last": 18.17,
+        "mark": 18.17,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 201.0
+    },
+    {
+      "call": {
+        "ask": 5.41,
+        "bid": 5.37,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00202000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 202.0,
+          "tos_code": "ACME261016C202",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.334831,
+          "gamma": 0.013897,
+          "theta": -0.110105,
+          "vega": 0.242892
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.39306,
+        "iv_hint": 0.393317,
+        "last": 5.39,
+        "mark": 5.39,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 18.95,
+        "bid": 18.79,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00202000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 202.0,
+          "tos_code": "ACME261016P202",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.665121,
+          "gamma": 0.013893,
+          "theta": -0.088041,
+          "vega": 0.242912
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.39319,
+        "iv_hint": 0.393317,
+        "last": 18.87,
+        "mark": 18.87,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 202.0
+    },
+    {
+      "call": {
+        "ask": 5.27,
+        "bid": 5.23,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00202500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 202.5,
+          "tos_code": "ACME261016C202.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.328426,
+          "gamma": 0.01379,
+          "theta": -0.109188,
+          "vega": 0.241033
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393083,
+        "iv_hint": 0.393233,
+        "last": 5.25,
+        "mark": 5.25,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 19.31,
+        "bid": 19.15,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00202500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 202.5,
+          "tos_code": "ACME261016P202.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.671467,
+          "gamma": 0.013784,
+          "theta": -0.087106,
+          "vega": 0.24107
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393319,
+        "iv_hint": 0.393233,
+        "last": 19.23,
+        "mark": 19.23,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 202.5
+    },
+    {
+      "call": {
+        "ask": 5.13,
+        "bid": 5.09,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00203000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 203.0,
+          "tos_code": "ACME261016C203",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.32202,
+          "gamma": 0.013682,
+          "theta": -0.108206,
+          "vega": 0.239097
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.392983,
+        "iv_hint": 0.393171,
+        "last": 5.11,
+        "mark": 5.11,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 19.66,
+        "bid": 19.5,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00203000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 203.0,
+          "tos_code": "ACME261016P203",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.67804,
+          "gamma": 0.013684,
+          "theta": -0.085964,
+          "vega": 0.239084
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.392909,
+        "iv_hint": 0.393171,
+        "last": 19.58,
+        "mark": 19.58,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 203.0
+    },
+    {
+      "call": {
+        "ask": 4.86,
+        "bid": 4.82,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00204000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 204.0,
+          "tos_code": "ACME261016C204",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.309433,
+          "gamma": 0.013457,
+          "theta": -0.106194,
+          "vega": 0.23507
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.392833,
+        "iv_hint": 0.393107,
+        "last": 4.84,
+        "mark": 4.84,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 20.39,
+        "bid": 20.23,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00204000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 204.0,
+          "tos_code": "ACME261016P204",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.690508,
+          "gamma": 0.013454,
+          "theta": -0.083916,
+          "vega": 0.235097
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.392972,
+        "iv_hint": 0.393107,
+        "last": 20.31,
+        "mark": 20.31,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 204.0
+    },
+    {
+      "call": {
+        "ask": 4.61,
+        "bid": 4.57,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00205000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 205.0,
+          "tos_code": "ACME261016C205",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.297333,
+          "gamma": 0.013212,
+          "theta": -0.104229,
+          "vega": 0.230917
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393052,
+        "iv_hint": 0.393124,
+        "last": 4.59,
+        "mark": 4.59,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 21.13,
+        "bid": 20.97,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00205000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 205.0,
+          "tos_code": "ACME261016P205",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.70273,
+          "gamma": 0.013214,
+          "theta": -0.081768,
+          "vega": 0.230902
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.392979,
+        "iv_hint": 0.393124,
+        "last": 21.05,
+        "mark": 21.05,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 205.0
+    },
+    {
+      "call": {
+        "ask": 4.37,
+        "bid": 4.33,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00206000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 206.0,
+          "tos_code": "ACME261016C206",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.285502,
+          "gamma": 0.012958,
+          "theta": -0.10218,
+          "vega": 0.226583
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393232,
+        "iv_hint": 0.393218,
+        "last": 4.35,
+        "mark": 4.35,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 21.89,
+        "bid": 21.71,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00206000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 206.0,
+          "tos_code": "ACME261016P206",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.714697,
+          "gamma": 0.012964,
+          "theta": -0.079531,
+          "vega": 0.226516
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.392939,
+        "iv_hint": 0.393218,
+        "last": 21.8,
+        "mark": 21.8,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 206.0
+    },
+    {
+      "call": {
+        "ask": 4.03,
+        "bid": 3.99,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00207500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 207.5,
+          "tos_code": "ACME261016C207.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.268318,
+          "gamma": 0.012561,
+          "theta": -0.098993,
+          "vega": 0.219798
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393515,
+        "iv_hint": 0.393497,
+        "last": 4.01,
+        "mark": 4.01,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 23.05,
+        "bid": 22.87,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00207500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 207.5,
+          "tos_code": "ACME261016P207.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.731675,
+          "gamma": 0.01256,
+          "theta": -0.076301,
+          "vega": 0.219809
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.393558,
+        "iv_hint": 0.393497,
+        "last": 22.96,
+        "mark": 22.96,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 207.5
+    },
+    {
+      "call": {
+        "ask": 3.51,
+        "bid": 3.49,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00210000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 210.0,
+          "tos_code": "ACME261016C210",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.24141,
+          "gamma": 0.011861,
+          "theta": -0.093554,
+          "vega": 0.207966
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.394314,
+        "iv_hint": 0.394306,
+        "last": 3.5,
+        "mark": 3.5,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 25.03,
+        "bid": 24.83,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00210000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 210.0,
+          "tos_code": "ACME261016P210",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.758816,
+          "gamma": 0.011865,
+          "theta": -0.070458,
+          "vega": 0.207869
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.394004,
+        "iv_hint": 0.394306,
+        "last": 24.93,
+        "mark": 24.93,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 210.0
+    },
+    {
+      "call": {
+        "ask": 3.06,
+        "bid": 3.04,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00212500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 212.5,
+          "tos_code": "ACME261016C212.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.216535,
+          "gamma": 0.011132,
+          "theta": -0.087955,
+          "vega": 0.19565
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.395259,
+        "iv_hint": 0.395507,
+        "last": 3.05,
+        "mark": 3.05,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 27.08,
+        "bid": 26.86,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00212500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 212.5,
+          "tos_code": "ACME261016P212.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.78362,
+          "gamma": 0.011133,
+          "theta": -0.064628,
+          "vega": 0.195579
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.395063,
+        "iv_hint": 0.395507,
+        "last": 26.97,
+        "mark": 26.97,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 212.5
+    },
+    {
+      "call": {
+        "ask": 2.68,
+        "bid": 2.66,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00215000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 215.0,
+          "tos_code": "ACME261016C215",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.19428,
+          "gamma": 0.010386,
+          "theta": -0.082627,
+          "vega": 0.183441
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.397197,
+        "iv_hint": 0.397056,
+        "last": 2.67,
+        "mark": 2.67,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 29.19,
+        "bid": 28.95,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00215000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 215.0,
+          "tos_code": "ACME261016P215",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.806166,
+          "gamma": 0.010388,
+          "theta": -0.058866,
+          "vega": 0.183196
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.396585,
+        "iv_hint": 0.397056,
+        "last": 29.07,
+        "mark": 29.07,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 215.0
+    },
+    {
+      "call": {
+        "ask": 2.34,
+        "bid": 2.32,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00217500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 217.5,
+          "tos_code": "ACME261016C217.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.173734,
+          "gamma": 0.009647,
+          "theta": -0.077179,
+          "vega": 0.171104
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.398873,
+        "iv_hint": 0.398913,
+        "last": 2.33,
+        "mark": 2.33,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 31.34,
+        "bid": 31.1,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00217500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 217.5,
+          "tos_code": "ACME261016P217.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.826636,
+          "gamma": 0.009647,
+          "theta": -0.053185,
+          "vega": 0.170885
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.39837,
+        "iv_hint": 0.398913,
+        "last": 31.22,
+        "mark": 31.22,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 217.5
+    },
+    {
+      "call": {
+        "ask": 2.05,
+        "bid": 2.03,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00220000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 220.0,
+          "tos_code": "ACME261016C220",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.155409,
+          "gamma": 0.008924,
+          "theta": -0.072012,
+          "vega": 0.159177
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.401141,
+        "iv_hint": 0.40104,
+        "last": 2.04,
+        "mark": 2.04,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 33.55,
+        "bid": 33.29,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00220000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 220.0,
+          "tos_code": "ACME261016P220",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.84487,
+          "gamma": 0.008922,
+          "theta": -0.047795,
+          "vega": 0.159002
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.400764,
+        "iv_hint": 0.40104,
+        "last": 33.42,
+        "mark": 33.42,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 220.0
+    },
+    {
+      "call": {
+        "ask": 1.79,
+        "bid": 1.77,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00222500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 222.5,
+          "tos_code": "ACME261016C222.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.138565,
+          "gamma": 0.008223,
+          "theta": -0.066826,
+          "vega": 0.147386
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.403072,
+        "iv_hint": 0.403403,
+        "last": 1.78,
+        "mark": 1.78,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 35.79,
+        "bid": 35.51,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00222500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 222.5,
+          "tos_code": "ACME261016P222.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.861609,
+          "gamma": 0.008222,
+          "theta": -0.042394,
+          "vega": 0.147275
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.402844,
+        "iv_hint": 0.403403,
+        "last": 35.65,
+        "mark": 35.65,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 222.5
+    },
+    {
+      "call": {
+        "ask": 1.57,
+        "bid": 1.55,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00225000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 225.0,
+          "tos_code": "ACME261016C225",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.123724,
+          "gamma": 0.007557,
+          "theta": -0.062028,
+          "vega": 0.13629
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.405602,
+        "iv_hint": 0.405969,
+        "last": 1.56,
+        "mark": 1.56,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 38.07,
+        "bid": 37.77,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00225000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 225.0,
+          "tos_code": "ACME261016P225",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.876332,
+          "gamma": 0.007556,
+          "theta": -0.037391,
+          "vega": 0.136262
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.405547,
+        "iv_hint": 0.405969,
+        "last": 37.92,
+        "mark": 37.92,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 225.0
+    },
+    {
+      "call": {
+        "ask": 1.38,
+        "bid": 1.36,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00227500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 227.5,
+          "tos_code": "ACME261016C227.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.110508,
+          "gamma": 0.006928,
+          "theta": -0.057508,
+          "vega": 0.125804
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.40837,
+        "iv_hint": 0.408711,
+        "last": 1.37,
+        "mark": 1.37,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 40.38,
+        "bid": 40.06,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00227500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 227.5,
+          "tos_code": "ACME261016P227.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.889419,
+          "gamma": 0.00693,
+          "theta": -0.032676,
+          "vega": 0.125881
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.408518,
+        "iv_hint": 0.408711,
+        "last": 40.22,
+        "mark": 40.22,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 227.5
+    },
+    {
+      "call": {
+        "ask": 1.22,
+        "bid": 1.2,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00230000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 230.0,
+          "tos_code": "ACME261016C230",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.098983,
+          "gamma": 0.006345,
+          "theta": -0.05341,
+          "vega": 0.116158
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.411708,
+        "iv_hint": 0.411603,
+        "last": 1.21,
+        "mark": 1.21,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 42.71,
+        "bid": 42.37,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00230000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 230.0,
+          "tos_code": "ACME261016P230",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.901326,
+          "gamma": 0.006339,
+          "theta": -0.028073,
+          "vega": 0.11591
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.411233,
+        "iv_hint": 0.411603,
+        "last": 42.54,
+        "mark": 42.54,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 230.0
+    },
+    {
+      "call": {
+        "ask": 1.07,
+        "bid": 1.05,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00232500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 232.5,
+          "tos_code": "ACME261016C232.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.088139,
+          "gamma": 0.005789,
+          "theta": -0.049204,
+          "vega": 0.106618
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.414153,
+        "iv_hint": 0.414621,
+        "last": 1.06,
+        "mark": 1.06,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 45.06,
+        "bid": 44.7,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00232500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 232.5,
+          "tos_code": "ACME261016P232.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.912038,
+          "gamma": 0.005785,
+          "theta": -0.023672,
+          "vega": 0.106476
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.41388,
+        "iv_hint": 0.414621,
+        "last": 44.88,
+        "mark": 44.88,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 232.5
+    },
+    {
+      "call": {
+        "ask": 0.95,
+        "bid": 0.93,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00235000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 235.0,
+          "tos_code": "ACME261016C235",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.079067,
+          "gamma": 0.00529,
+          "theta": -0.045643,
+          "vega": 0.09826
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.417749,
+        "iv_hint": 0.417747,
+        "last": 0.94,
+        "mark": 0.94,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 47.43,
+        "bid": 47.05,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00235000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 235.0,
+          "tos_code": "ACME261016P235",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.921531,
+          "gamma": 0.005274,
+          "theta": -0.019568,
+          "vega": 0.097716
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.416699,
+        "iv_hint": 0.417747,
+        "last": 47.24,
+        "mark": 47.24,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 235.0
+    },
+    {
+      "call": {
+        "ask": 0.84,
+        "bid": 0.82,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00237500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 237.5,
+          "tos_code": "ACME261016C237.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.070695,
+          "gamma": 0.004821,
+          "theta": -0.042129,
+          "vega": 0.090218
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.420836,
+        "iv_hint": 0.420961,
+        "last": 0.83,
+        "mark": 0.83,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 49.82,
+        "bid": 49.42,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00237500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 237.5,
+          "tos_code": "ACME261016P237.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.929768,
+          "gamma": 0.004808,
+          "theta": -0.01586,
+          "vega": 0.089783
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.419984,
+        "iv_hint": 0.420961,
+        "last": 49.62,
+        "mark": 49.62,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 237.5
+    },
+    {
+      "call": {
+        "ask": 0.75,
+        "bid": 0.73,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00240000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 240.0,
+          "tos_code": "ACME261016C240",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.063605,
+          "gamma": 0.004402,
+          "theta": -0.039102,
+          "vega": 0.083138
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.424704,
+        "iv_hint": 0.424248,
+        "last": 0.74,
+        "mark": 0.74,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 52.22,
+        "bid": 51.8,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00240000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 240.0,
+          "tos_code": "ACME261016P240",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.937309,
+          "gamma": 0.004373,
+          "theta": -0.012252,
+          "vega": 0.082226
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.422883,
+        "iv_hint": 0.424248,
+        "last": 52.01,
+        "mark": 52.01,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 240.0
+    },
+    {
+      "call": {
+        "ask": 0.66,
+        "bid": 0.64,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00242500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 242.5,
+          "tos_code": "ACME261016C242.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.056622,
+          "gamma": 0.003996,
+          "theta": -0.035833,
+          "vega": 0.075901
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.427157,
+        "iv_hint": 0.427594,
+        "last": 0.65,
+        "mark": 0.65,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 54.64,
+        "bid": 54.2,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00242500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 242.5,
+          "tos_code": "ACME261016P242.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.943547,
+          "gamma": 0.003991,
+          "theta": -0.009207,
+          "vega": 0.075744
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.426835,
+        "iv_hint": 0.427594,
+        "last": 54.42,
+        "mark": 54.42,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 242.5
+    },
+    {
+      "call": {
+        "ask": 0.59,
+        "bid": 0.57,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00245000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 245.0,
+          "tos_code": "ACME261016C245",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.050946,
+          "gamma": 0.003644,
+          "theta": -0.033181,
+          "vega": 0.069809
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.43087,
+        "iv_hint": 0.430987,
+        "last": 0.58,
+        "mark": 0.58,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 57.06,
+        "bid": 56.6,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00245000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 245.0,
+          "tos_code": "ACME261016P245",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.949688,
+          "gamma": 0.00362,
+          "theta": -0.005955,
+          "vega": 0.069139
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.429456,
+        "iv_hint": 0.430987,
+        "last": 56.83,
+        "mark": 56.83,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 245.0
+    },
+    {
+      "call": {
+        "ask": 0.53,
+        "bid": 0.51,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00247500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 247.5,
+          "tos_code": "ACME261016C247.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.045988,
+          "gamma": 0.003327,
+          "theta": -0.030798,
+          "vega": 0.064321
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.434838,
+        "iv_hint": 0.434417,
+        "last": 0.52,
+        "mark": 0.52,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 59.49,
+        "bid": 59.01,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00247500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 247.5,
+          "tos_code": "ACME261016P247.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.95513,
+          "gamma": 0.003283,
+          "theta": -0.002944,
+          "vega": 0.063083
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.432138,
+        "iv_hint": 0.434417,
+        "last": 59.25,
+        "mark": 59.25,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 247.5
+    },
+    {
+      "call": {
+        "ask": 0.47,
+        "bid": 0.45,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00250000",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 250.0,
+          "tos_code": "ACME261016C250",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.041108,
+          "gamma": 0.003019,
+          "theta": -0.02826,
+          "vega": 0.058753
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.437613,
+        "iv_hint": 0.437873,
+        "last": 0.46,
+        "mark": 0.46,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 61.93,
+        "bid": 61.43,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00250000",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 250.0,
+          "tos_code": "ACME261016P250",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.959864,
+          "gamma": 0.002979,
+          "theta": -0.000222,
+          "vega": 0.057646
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.435106,
+        "iv_hint": 0.437873,
+        "last": 61.68,
+        "mark": 61.68,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 250.0
+    },
+    {
+      "call": {
+        "ask": 0.42,
+        "bid": 0.4,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016C00252500",
+          "right": "call",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 252.5,
+          "tos_code": "ACME261016C252.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": 0.036939,
+          "gamma": 0.002747,
+          "theta": -0.026051,
+          "vega": 0.053853
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.440886,
+        "iv_hint": 0.441348,
+        "last": 0.41,
+        "mark": 0.41,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "put": {
+        "ask": 64.38,
+        "bid": 63.86,
+        "contract": {
+          "expiry": "2026-10-16",
+          "multiplier": 100,
+          "osi": "ACME  261016P00252500",
+          "right": "put",
+          "root": "ACME",
+          "settlement": "pm",
+          "strike": 252.5,
+          "tos_code": "ACME261016P252.5",
+          "underlying": "ACME"
+        },
+        "greeks": {
+          "delta": -0.963877,
+          "gamma": 0.002712,
+          "theta": 0.002158,
+          "vega": 0.052902
+        },
+        "greeks_source": {
+          "delta": "computed",
+          "gamma": "computed",
+          "theta": "computed",
+          "vega": "computed"
+        },
+        "iv": 0.438643,
+        "iv_hint": 0.441348,
+        "last": 64.12,
+        "mark": 64.12,
+        "open_interest": null,
+        "quote_as_of": "2026-08-31T16:00:00Z",
+        "volume": null
+      },
+      "strike": 252.5
+    }
+  ],
+  "settlement": "pm",
+  "source": "fixture",
+  "spot": 187.5,
+  "stale": false,
+  "underlying": "ACME",
+  "warnings": []
+}

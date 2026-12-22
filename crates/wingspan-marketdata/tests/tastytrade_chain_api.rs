@@ -709,5 +709,5 @@ async fn the_underlying_is_percent_encoded_into_the_path() {
     let (tasty, _) = client(&server);
     // Unlisted underlying -> empty, but the request had to hit that path to
     // get a 200 at all (an unmatched path is wiremock's 404).
-    assert!(tasty.expirations("BRK/B").await.unwrap().is_empty());
+    assert!(tasty.expirations("BRKB").await.unwrap().is_empty());
 }

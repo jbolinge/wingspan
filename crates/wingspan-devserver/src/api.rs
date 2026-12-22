@@ -31,6 +31,8 @@ pub fn router(state: Arc<AppState>) -> Router {
     let api = Router::new()
         .route("/health", get(health))
         .route("/market/snapshot", get(market_snapshot))
+        .route("/underlyings", get(underlyings))
+        .route("/underlyings/active", put(set_underlying))
         .route("/trades", get(trades))
         .route("/trades/closed", get(trades_closed))
         .route(
@@ -106,6 +108,24 @@ async fn warnings(State(state): State<Arc<AppState>>) -> Json<dto::WarningsRespo
     Json(wingspan_app::service::warnings(&state))
 }
 
+// ------------------------------------------------------------- underlyings
+
+/// `GET /underlyings` — the active symbol and the ones the book holds.
+/// Never fails.
+async fn underlyings(State(state): State<Arc<AppState>>) -> Json<dto::UnderlyingsResponse> {
+    Json(wingspan_app::service::underlyings(&state))
+}
+
+/// `PUT /underlyings/active` — change the active symbol.
+async fn set_underlying(
+    State(state): State<Arc<AppState>>,
+    JsonBody(request): JsonBody<dto::SetUnderlyingRequest>,
+) -> ApiResult<Json<dto::UnderlyingsResponse>> {
+    Ok(Json(
+        wingspan_app::service::set_underlying(&state, request).await?,
+    ))
+}
+
 // ------------------------------------------------------------------ trades
 
 async fn trades(State(state): State<Arc<AppState>>) -> ApiResult<Json<dto::TradesResponse>> {
@@ -178,9 +198,10 @@ async fn what_if(
 
 async fn chain_expirations(
     State(state): State<Arc<AppState>>,
+    Query(request): Query<dto::ChainExpirationsRequest>,
 ) -> ApiResult<Json<dto::ChainExpirationsResponse>> {
     Ok(Json(
-        wingspan_app::service::chain_expirations(&state).await?,
+        wingspan_app::service::chain_expirations(&state, request).await?,
     ))
 }
 

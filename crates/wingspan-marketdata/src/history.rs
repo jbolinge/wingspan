@@ -17,6 +17,7 @@
 //! [`ProviderRegistry::history_chain_at`](crate::ProviderRegistry::history_chain_at)
 //! builds that chain.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -63,6 +64,18 @@ pub trait HistorySource: std::fmt::Debug + Send + Sync {
         contracts: &[OptionContract],
         at: DateTime<Utc>,
     ) -> Result<Vec<OptionQuote>>;
+
+    /// [`HistorySource::quotes_at`], told which contracts need no greeks, as
+    /// [`OptionQuoteSource::quotes_for`]. Default: no difference.
+    async fn quotes_at_for(
+        &self,
+        contracts: &[OptionContract],
+        parity_only: &BTreeSet<OptionContract>,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<OptionQuote>> {
+        let _ = parity_only;
+        self.quotes_at(contracts, at).await
+    }
 
     /// The expirations that were listed (and not yet expired) at `at`.
     async fn expirations_at(&self, underlying: &str, at: DateTime<Utc>)
@@ -135,6 +148,16 @@ impl OptionQuoteSource for HistoryAt {
 
     async fn quotes(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>> {
         self.source.quotes_at(contracts, self.at).await
+    }
+
+    async fn quotes_for(
+        &self,
+        contracts: &[OptionContract],
+        parity_only: &BTreeSet<OptionContract>,
+    ) -> Result<Vec<OptionQuote>> {
+        self.source
+            .quotes_at_for(contracts, parity_only, self.at)
+            .await
     }
 
     fn health(&self) -> Health {
