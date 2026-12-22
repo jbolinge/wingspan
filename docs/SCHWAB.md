@@ -1,7 +1,7 @@
 # Schwab integration
 
-Wingspan uses the Schwab Trader API **market data** endpoints for live SPX
-spot and option quotes (bid/ask/mark/IV/greeks/underlyingPrice), and for the
+Wingspan uses the Schwab Trader API **market data** endpoints for the
+live price of an index or stock, its option quotes (bid/ask/mark/IV/greeks/underlyingPrice), and the
 option chain the Model tab shows. Trading
 endpoints are never called. Live reconciliation against Accounts & Trading
 `positions` is a documented extension point.
@@ -129,6 +129,10 @@ produced.
 - `GET /marketdata/v1/quotes?symbols=$SPX,SPX%20%20%20270219P07325000,…` —
   OSI option symbols, chunked ≤ 50 per request, with 429 backoff and a
   request budget.
+- **The underlying's symbol** is `$SPX`, `$XSP`, `$NDX`, `$RUT` for an index,
+  `AAPL` for a stock and `BRK/B` for a share class (its options are still
+  `BRKB`). Only the symbols
+  asked about are sent: a stock's screen asks nothing about SPX.
 - `GET /marketdata/v1/expirationchain` and `GET /marketdata/v1/chains` — the
   option chain behind the Model tab, below. They go through the same
   authenticated GET, so everything on this list applies to them too.
@@ -172,8 +176,11 @@ separately.
   does not know. Never the calendar.
 - **Kind** is `M` monthly, `W` weekly, `Q` quarterly; anything else
   (Schwab's `S`, "standard", for one) is `unknown`, an open set the SPA shows
-  as it is. `daysToExpiration` is not read — `dte` is computed against the
+  as it is — except on XSP and stocks, whose one PM root leaves only the date
+  to go by: the third Friday is monthly, other Fridays weekly, the rest daily. `daysToExpiration` is not read — `dte` is computed against the
   market date, and expired dates are dropped by the fallback chain, not here.
+- **An adjusted stock root** (`AAPL1`, after a split or spin-off) is skipped:
+  it does not deliver 100 shares.
 - An entry with no readable date, no root, or a root with no settlement is
   skipped (counted in a debug log line, never a panic). If the list has entries
   and none can be read, that is a decode error naming the count, so the
@@ -252,6 +259,8 @@ the failure when one is wrong):
    (a thousand-odd contracts) fits the 10 s request timeout.
 8. `quoteTimeInLong` is present on each contract, and `mark` is populated
    outside regular hours (otherwise the mid is used).
+9. The symbols `$XSP`, `$NDX`, `$RUT` and `BRK/B` are Schwab's spellings on all
+   three endpoints, and XSP's options come back under the root `XSP`.
 
 ## Verification
 
