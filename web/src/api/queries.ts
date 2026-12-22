@@ -754,6 +754,7 @@ export function useGraphDatePrune(): void {
  * since it is the one model hook that is always mounted.
  */
 export function useModelUniverseSync(): void {
+  const client = useQueryClient()
   const pruneExpiredModel = useAppStore((s) => s.pruneExpiredModel)
   const travelling = useTravelling()
   const epoch = useBookEpoch((s) => s.epoch)
@@ -802,12 +803,19 @@ export function useModelUniverseSync(): void {
       sent.current = { key, epoch, group }
       return undefined
     }
-    const timer = setTimeout(() => {
+    const send = (): void => {
+      // A switch in flight decides whose contracts these are: wait for it. A
+      // finished one re-runs this effect; a refused one falls through here.
+      if (client.isMutating({ mutationKey: SET_UNDERLYING }) > 0) {
+        timer = setTimeout(send, MODEL_SYNC_DEBOUNCE_MS)
+        return
+      }
       sent.current = { key, epoch, group }
       mutate(modelContracts(latestLegs.current))
-    }, MODEL_SYNC_DEBOUNCE_MS)
+    }
+    let timer = setTimeout(send, MODEL_SYNC_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [key, epoch, group, ready, mutate, live])
+  }, [key, epoch, group, ready, mutate, live, client])
 }
 
 /* ---------- the trade source (sheet / CSV) ---------- */

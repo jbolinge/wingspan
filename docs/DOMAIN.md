@@ -663,6 +663,12 @@ in `docs/DATA-FORMATS.md`.
 
 ## Providers (`wingspan-marketdata`)
 
+A provider answers only for the symbol it was asked about — never SPX's price
+for a stock. Each spells symbols its own way: an index is `$X` at Schwab, `^X`
+at Yahoo and an `index=` query at tastytrade; a share class is `BRK.B` at Theta
+Data, `BRK/B` at Schwab and tastytrade, `BRK-B` at Yahoo. The stock and XSP
+spellings follow the vendors' documentation and have not been tried live.
+
 Two capabilities, so partial providers compose:
 
 ```rust
@@ -676,26 +682,33 @@ Two capabilities, so partial providers compose:
   0.8.0) — plain `GET`s to the user's own **Theta Terminal v3**
   (`[thetadata] base_url`, default `http://127.0.0.1:25503/v3`), which holds
   the Theta Data login, so Wingspan has **no credential of any kind** for
-  it. Every URL is built from a closed set of fourteen read paths
+  it. Every URL is built from a closed set of eighteen read paths
   (`Endpoint`) — there is no function that takes a path, and `base_url` may
   carry no path but `/v3`, so `/v3/terminal/shutdown` cannot be asked.
   Always `format=json` (the terminal defaults to CSV); dates `YYYYMMDD`,
   times `HH:MM:SS.SSS` New York; response timestamps are New York wall time
   with 0–3 fractional digits and no zone (→ UTC with `chrono-tz`); numbers
-  are read leniently (number or numeric string), unknown keys ignored. Spot
+  are read leniently (number or numeric string), unknown keys ignored. Index spot
   = `/index/snapshot/price?symbol=SPX` (`as_of` = the row's timestamp, a
   price ≤ 0 is no data), change = last − the prior session's
-  `/index/history/eod` close (cached per date). The book's quotes are **one
+  `/index/history/eod` close (cached per symbol and date). A **stock's** spot comes from
+  `/stock/snapshot/quote` and `/stock/snapshot/ohlc`, `venue=nqb` first and
+  `venue=utp_cta` (15 minutes late, reported as `Degraded`) when the plan
+  refuses it: the quote's mid when it is a sane market inside the session,
+  else the day's last trade. The book's quotes are **one
   whole-expiry `/option/snapshot/quote` per `(root, expiry)`** (SPX = AM
   monthly, SPXW = PM — two roots), filtered to the requested contracts; `0 x
   0` is no market, `0 x ask` a real zero bid, mark = mid, `as_of` = each
   row's timestamp (a weekend snapshot is Friday's last quote, honestly
-  aged). XSP is never asked: it is priced off SPXW (`pricing_proxy`). Any
+  aged). An XSP leg is asked for under its own root **and** as its SPXW proxy;
+  a failed XSP group costs only the XSP quotes, any other
   group's hard error fails the whole call, and zero quotes is `NoData`, so
   the ladder falls through rather than publishing a half-priced book.
   Expirations: `/option/list/expirations` for both roots, kept from today
   on, settlement from the root and kind from the root and weekday (SPX →
-  monthly, SPXW Friday → weekly, Mon–Thu → daily). The chain adds
+  monthly, SPXW Friday → weekly, Mon–Thu → daily; a single-root symbol — XSP, a stock —
+  has only the date to go by: third Friday, or the Thursday before a holiday
+  one, is monthly). The chain adds
   best-effort `/option/snapshot/ohlc` (volume; `last` = the day's last trade
   when it traded) and `/option/snapshot/open_interest` (cached per root,
   expiry and market day); their failure never fails the chain. **Greeks are
@@ -708,7 +721,7 @@ Two capabilities, so partial providers compose:
   `iv_hint` is **never** set: a seeded IV solve differs in the tenth
   decimal, and the risk graph must be byte-identical in both greeks modes. A
   greeks failure never fails the quotes; it degrades health with `greeks
-  are computed by Wingspan: …`. History (time travel): `/index/at_time/price`
+  are computed by Wingspan: …`. History (time travel): `/index/at_time/price` (a stock: `/stock/at_time/quote`)
   and `/option/at_time/quote` at T floored to the minute — **one request
   per contract** of the as-of book (`strike`, `right`: at a past minute a
   real terminal takes 4–9 s for a whole expiry and ~50 ms for one contract),
@@ -811,7 +824,8 @@ Two capabilities, so partial providers compose:
   `[yfinance] script` override older than these fields is named in the error
   rather than silently listing nothing.
 - **CachedSnapshot** (both) — the last good snapshot, persisted to
-  `<state_dir>/snapshot.json` and served with its age when everything live
+  `<state_dir>/snapshot.json` (`snapshot-<SYMBOL>.json` for a group other than
+  SPX) and served with its age when everything live
   fails. It also seeds the service at boot so a cold start has a market before
   the first fetch returns; the seed is relabelled on the way in (both sources
   become `cache`, the same `cache: cached snapshot from … (N old)` reason the

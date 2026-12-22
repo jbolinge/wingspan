@@ -188,19 +188,6 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   const setModelUnderlying = useAppStore((s) => s.setModelUnderlying)
   const group = useAppStore((s) => s.group)
   const setUnderlying = useSetUnderlying()
-  // A pill of the group on screen only changes the chain's product; another
-  // group's (SPX or XSP while on a stock) switches there first.
-  const pickProduct = (product: ChainUnderlying): void => {
-    if (groupOf(product) === group) {
-      setModelUnderlying(product)
-      return
-    }
-    setUnderlying.mutateAsync(product).then(
-      () => setModelUnderlying(product),
-      // The refusal is shown under the symbol box.
-      () => {},
-    )
-  }
   const graphMaximized = useAppStore((s) => s.graphMaximized)
   const setGraphMaximized = useAppStore((s) => s.setGraphMaximized)
   const snapshot = useSnapshot()
@@ -284,6 +271,27 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
         ? model.expiry
         : (model.expiry !== AUTO_EXPIRY ? sameDate(model.expiry) : null) ?? auto
   const section = expirations.find((e) => expiryKey(e) === openKey) ?? null
+
+  // A pill of the group on screen only changes the chain's product; another
+  // group's (SPX or XSP while on a stock) switches there first.
+  const pickProduct = (product: ChainUnderlying): void => {
+    if (groupOf(product) === group) {
+      // The chain keeps the date on screen across the products, unless the
+      // trader never picked one and the product has legs of its own to open.
+      const legged =
+        positionsOn(positions, product).size > 0 ||
+        model.legs.some((leg) => underlyingOf(leg.contract) === product)
+      if (model.expiry === AUTO_EXPIRY && openKey !== null && !legged) setModelExpiry(openKey)
+      setModelUnderlying(product)
+      return
+    }
+    setUnderlying.mutateAsync(product).then(
+      () => setModelUnderlying(product),
+      // The refusal is shown under the symbol box.
+      () => {},
+    )
+  }
+
   const showChain = model.view === 'chain'
 
   // Every chain the tab needs: the one on screen, plus the expiries the

@@ -186,7 +186,18 @@ function EmptyGraph({ onModelTab, hiddenModel }: { onModelTab: boolean; hiddenMo
   )
 }
 
+/**
+ * One panel per underlying group: a switch mounts a fresh one. Everything the
+ * panel holds back — its debounced requests above all, but also the last
+ * answer and the cursor — belongs to the symbol it was made for; carried
+ * across, the old symbol's request would go out once more and be refused.
+ */
 export function RiskGraphPanel({ trades }: { trades: Trade[] }) {
+  const group = useAppStore((s) => s.group)
+  return <GroupRiskGraph key={group} trades={trades} />
+}
+
+function GroupRiskGraph({ trades }: { trades: Trade[] }) {
   const selected = useAppStore((s) => s.selected)
   // Mounted on Positions and on the Model tab's graph view; only the wording
   // of the empty state and of the maximize button follows the tab.

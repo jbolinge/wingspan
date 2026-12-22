@@ -134,7 +134,7 @@ state lives, one changes how long a fetch may take, and the last is a share
 link — bearer-equivalent, exactly like a token path — see `docs/DESKTOP.md`.
 
 ## [tastytrade]
-A second live source, alongside Schwab — SPX spot and SPX/SPXW option quotes
+A second live source, alongside Schwab — spot and option quotes (SPX, XSP, stocks)
 over an OAuth2 personal grant. See `docs/TASTYTRADE.md` for how to mint the
 grant and what each health sentence means.
 
@@ -194,8 +194,8 @@ off-hours staleness is indistinguishable from a delayed feed, so an automatic
 detector would cry wolf every evening.
 
 ## [thetadata]
-Theta Data, through the Theta Terminal running on this machine — SPX spot,
-SPX/SPXW quotes, the chain's volume and open interest, optionally Theta Data's
+Theta Data, through the Theta Terminal running on this machine — index
+and stock prices, option quotes, the chain's volume and open interest, optionally Theta Data's
 own greeks, and the history behind time travel. See `docs/THETADATA.md`.
 
 **On by default and first in both default ladders.** There are no
@@ -464,15 +464,32 @@ Two consequences worth knowing:
   "fetch" }` only when the digest changed.
 * **Clear stops showing the trades. It deletes nothing of yours (D23).**
   `clear_trade_source` forgets the pointer, deletes Wingspan's own cached copy
-  (`trade_source_cache.csv` + `.json`) and drops the cached market snapshot
-  (whose quote universe was that book's own contracts). **No byte of your
+  (`trade_source_cache.csv` + `.json`) and drops the cached market snapshots
+  (`snapshot.json` and every `snapshot-<SYMBOL>.json`, whose quote universe was
+  that book's own contracts). **No byte of your
   sheet or your CSV file is read, moved, renamed or removed** — the whole
   command touches only `<state_dir>`. The cleared source goes to the front of
   `recent`, so loading it again is one click. Clearing with nothing loaded is
   a success that changes nothing.
 
-The daily index closes in `closes.json` are unaffected by any of this: they
-are SPX levels from the market, not anything read out of your sheet or CSV.
+The daily closes in `closes.json` (SPX) and `closes-<SYMBOL>.json` (every other
+symbol, XSP included) are unaffected by any of this: they are levels from the
+market, not anything read out of your sheet or CSV.
+
+## The active symbol
+
+Since 0.9.0 Wingspan works on one symbol at a time, picked in the window; there
+is no config key for it. The last one is remembered in
+
+```
+<state_dir>/underlying.json           0600   {"symbol":"AAPL","recent":["AAPL","MSFT"]}
+```
+
+`recent` is the non-SPX symbols used, newest first, at most 10. The file is
+written only when a switch succeeds. One that cannot be read, or that names a
+symbol Wingspan does not support, starts the app on SPX with a note in
+Diagnostics. The demo book and `wingspan-cli` ignore it; `wingspan-cli risk`
+takes `--underlying SYM` instead (default SPX).
 
 ## Accounts
 
@@ -504,14 +521,16 @@ yours:
       "name": "Iron fly lab",               // the display name, 1–64 chars
       "created_at": "2026-12-11T15:04:00Z",
       "fee_per_contract": "1.26",           // $ per contract per side, SPX/SPXW — a decimal string
-      "fee_per_contract_xsp": "1.26" }      // the same for XSP
+      "fee_per_contract_xsp": "1.26",       // the same for XSP
+      "fee_per_contract_other": "0.65" }    // every other symbol (since 0.9.0; 0.65 when absent)
   ]
 }
 ```
 
 The fees default to $1.26 per contract per side for SPX/SPXW and for XSP
 alike (since 0.6.1 — 0.6.0 defaulted XSP to $0.70; accounts created then
-keep what `accounts.json` stores); **New account…** prefills both and you can change them then or later
+keep what `accounts.json` stores), and to $0.65 for every other symbol;
+**New account…** prefills all three and you can change them then or later
 (**Edit fees**), between $0 and $100 to the cent. A change applies to
 later commits only. Every path in there is built by Rust from the slug —
 none comes from the window — and a commit writes only a file the registry

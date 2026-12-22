@@ -470,6 +470,7 @@ The checks, in order (required unless marked optional):
 | 35 | `AAPL close on P` *(optional)* | `/stock/history/eod` |
 | 36 | `AAPL quote at 12:00 on P` *(optional)* | `/stock/at_time/quote` |
 | 37 | `option quotes, AAPL M` *(optional)* — `M` as in check 20 | `/option/snapshot/quote` |
+| 38 | `AAPL last trade, venue utp_cta` *(optional)* — the price Wingspan uses when the quote is unusable | `/stock/snapshot/ohlc` |
 
 A 2xx with at least one row passes; a 472 or an empty answer fails with `no
 data for this request`. The five *recorded* checks (22, 26, 27, 33, 34) pass on any
@@ -533,7 +534,7 @@ Greeks unit cross-check (Wingspan units: per index point, per calendar day, per 
   …
 A ratio near 100 or 0.01 on vega, or near 365 on theta, means a unit is wrong.
 
-Result: PASS — 15 of 15 required checks passed; 2 of 22 optional checks failed
+Result: PASS — 15 of 15 required checks passed; 2 of 23 optional checks failed
 ```
 
 (Theta is a few percent apart even on the fake: Theta Data's is the
@@ -557,11 +558,14 @@ the demo book uses: SPX, XSP and ACME (AAPL answers as ACME does). Run it by han
 ```sh
 wingspan-devserver fake-thetadata --port 25599 [--options-tier value|standard|pro] \
     [--indices-tier none|value|standard|pro] [--mdds connected|unverified|disconnected|error] \
-    [--stocks-tier free|value|standard|pro] [--latency-ms 200]
+    [--stocks-tier free|value|standard|pro] [--delayed-nqb] \
+    [--refuse-symbol XSP] [--latency-ms 200]
 ```
 
 and set `base_url = "http://127.0.0.1:25599/v3"` (`--port 0` picks a free
-port and prints it). It prices from the fixture surface at the real clock, so
+port and prints it). `--delayed-nqb` makes a Stocks Value terminal answer the
+real-time venue 15 minutes late instead of refusing it, and `--refuse-symbol`
+(repeatable) makes every endpoint refuse that symbol. It prices from the fixture surface at the real clock, so
 the app, `thetadata-check` and time travel all work against it. Like the
 real terminal, outside the session (evenings, weekends, holidays) its
 snapshots are the last session's, stamped at that session's close, and a
@@ -627,7 +631,7 @@ releases that follow them.
 **Still unknown:**
 
 Nothing about stocks or XSP has been tried against a real terminal yet; those
-parts are written from the vendor's documentation, and checks 30 to 37 are
+parts are written from the vendor's documentation, and checks 30 to 38 are
 there to settle them:
 
 - Whether the index endpoints know `symbol=XSP`. If not, XSP's level is

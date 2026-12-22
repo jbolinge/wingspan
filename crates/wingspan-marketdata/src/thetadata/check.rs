@@ -35,11 +35,12 @@
 //! two single-contract history requests whose point is their *time* (a
 //! whole expiry at a past minute takes a real terminal about nine seconds —
 //! whether one contract is quicker decides how time travel should ask).
-//! Eight more optional ones ask about the symbols beside SPX: XSP's own index
+//! Nine more optional ones ask about the symbols beside SPX: XSP's own index
 //! level, expirations and option quotes; and AAPL, for any stock — its quote
 //! on both venues (recorded, with the row's age: whether a Stocks Value
 //! terminal refuses the real-time venue or answers it late is not known), its
-//! close and its noon quote on `P`, and its option quotes. Every
+//! close and its noon quote on `P`, its option quotes, and its last trade on
+//! the delayed venue (what the provider prices from off hours). Every
 //! answer that is not a 2xx carries the terminal's own words — status,
 //! content type and body — and a passing check says what its rows look like
 //! (contracts, data rows per contract, `0 x 0` quotes, the index print).
@@ -187,7 +188,7 @@ impl SelfCheckReport {
     }
 }
 
-/// The dates and expirations checks 19–37 are asked about.
+/// The dates and expirations checks 19–38 are asked about.
 struct Session {
     /// The session the check is about (the latest SPX print's date).
     today: NaiveDate,
@@ -649,7 +650,7 @@ impl ThetaData {
             ));
         }
 
-        // 19–37: optional — the rest of what the provider sends, and the
+        // 19–38: optional — the rest of what the provider sends, and the
         // known unknowns a pasted report can settle.
         let monthly_then = listed
             .iter()
@@ -692,7 +693,7 @@ impl ThetaData {
         report
     }
 
-    /// The names of checks 2–37 (for a terminal that did not answer).
+    /// The names of checks 2–38 (for a terminal that did not answer).
     fn remaining_names() -> Vec<(&'static str, Endpoint, bool)> {
         let mut names = vec![
             ("SPX live price", Endpoint::IndexSnapshotPrice, true),
@@ -813,8 +814,8 @@ impl ThetaData {
         ]
     }
 
-    /// Checks 30–37, generically named (for a terminal that did not answer).
-    fn other_symbol_names() -> [(&'static str, Endpoint, bool); 8] {
+    /// Checks 30–38, generically named (for a terminal that did not answer).
+    fn other_symbol_names() -> [(&'static str, Endpoint, bool); 9] {
         [
             ("XSP live price", Endpoint::IndexSnapshotPrice, false),
             ("XSP expirations", Endpoint::OptionListExpirations, false),
@@ -840,10 +841,15 @@ impl ThetaData {
                 false,
             ),
             ("option quotes, AAPL", Endpoint::OptionSnapshotQuote, false),
+            (
+                "AAPL last trade, venue utp_cta",
+                Endpoint::StockSnapshotOhlc,
+                false,
+            ),
         ]
     }
 
-    /// Checks 30–37: XSP on its own, and a stock. All optional. `session` is
+    /// Checks 30–38: XSP on its own, and a stock. All optional. `session` is
     /// the check's day, the one before it, and the SPX monthly expiration a
     /// week out (every optionable stock lists that date too).
     async fn check_other_symbols(
@@ -928,6 +934,20 @@ impl ThetaData {
                 "no SPX monthly expiration a week out is listed to ask AAPL about",
             )
             .await,
+        );
+
+        // 38. The last trade: the price when the quote is unusable (off hours).
+        report.checks.push(
+            self.ask(
+                format!("AAPL last trade, venue {CONSOLIDATED_VENUE}"),
+                Endpoint::StockSnapshotOhlc,
+                Query::new()
+                    .symbol(STOCK)
+                    .param("venue", CONSOLIDATED_VENUE),
+                false,
+            )
+            .await
+            .check,
         );
     }
 

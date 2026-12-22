@@ -427,6 +427,15 @@ describe('ModelTab', () => {
       expect(asked).toContain('XSP')
     })
 
+    it('keeps the date on screen when XSP holds nothing of its own to open', async () => {
+      const user = userEvent.setup()
+      useAppStore.getState().setSelected([STRANGLE])
+      renderWithClient(<ModelTab trades={trades} />)
+      await section(OCT_TITLE)
+      await user.click(within(group()).getByRole('button', { name: 'XSP' }))
+      await section('XSP · 16 Oct 2026 · PM · 46 DTE')
+    })
+
     it('models an XSP leg, then keeps it in the ticket after switching back to SPX', async () => {
       const user = userEvent.setup()
       renderWithClient(<ModelTab trades={trades} />)

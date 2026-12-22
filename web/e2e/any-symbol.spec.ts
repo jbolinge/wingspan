@@ -44,6 +44,8 @@ test('switch by the box, model on ACME, come back by the pill with SPX intact', 
   await expectTape(page, 'SPX', '7,750.00')
   await expect(symbolBox(page)).toHaveValue('')
 
+  // 7500 is past the 32 strikes around spot: ask for them all.
+  await page.getByRole('group', { name: 'Strikes around spot' }).getByRole('button', { name: 'All' }).click()
   // One SPX leg, on the strangle's own (held, so open) October monthly.
   const spxCell = page.getByRole('spinbutton', { name: 'Model quantity, SPX 16 Oct 26 7500 put' })
   await spxCell.fill('-1')

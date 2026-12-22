@@ -90,7 +90,7 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
             "one contract's quote at 12:00 on 2026-08-28 (timing), SPXW 2026-09-04 7750 call",
             "one contract's historical greeks at 12:00 on 2026-08-28 (timing), SPXW 2026-09-04 \
              7750 call",
-            // 30–37, optional: XSP on its own, and a stock.
+            // 30–38, optional: XSP on its own, and a stock.
             "XSP live price",
             "XSP expirations",
             "option quotes, XSP 2026-09-08",
@@ -99,6 +99,7 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
             "AAPL close on 2026-08-28",
             "AAPL quote at 12:00 on 2026-08-28",
             "option quotes, AAPL 2026-09-18",
+            "AAPL last trade, venue utp_cta",
         ]
     );
     for (i, check) in report.checks.iter().enumerate() {
@@ -561,7 +562,7 @@ async fn no_terminal_is_one_sentence_and_every_other_check_skipped() {
     let report = client(&url, GreeksMode::Computed).self_check().await;
     assert!(!report.passed());
     assert_eq!(report.mdds, None);
-    assert_eq!(report.checks.len(), 37);
+    assert_eq!(report.checks.len(), 38);
     assert_eq!(report.checks[0].status, None);
     assert_eq!(
         report.checks[0].detail.as_deref(),

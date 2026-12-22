@@ -32,7 +32,7 @@ import {
   TRADE_DEPENDENT_KEYS,
 } from './queries'
 import { useAppStore } from '../store/appStore'
-import type { MarketSnapshot, ProviderEvent, TradesChangedEvent } from './types'
+import type { MarketSnapshot, ProviderEvent, TradesChangedEvent, UnderlyingsResponse } from './types'
 
 export type StreamStatus = 'connecting' | 'open' | 'closed' | 'mock'
 
@@ -60,6 +60,11 @@ export function useEventStream(): StreamStatus {
 
     const applySnapshot = (snapshot: MarketSnapshot): void => {
       client.setQueryData(snapshotKey(snapshot.spot?.symbol), snapshot)
+      // Another group's tape: the server has switched and this window has not
+      // followed yet. Refetching the old symbol's chain or orders now would
+      // only be refused; the hand-over fetches the new one's.
+      const tape = snapshot.spot?.symbol
+      if (tape !== undefined && tape !== useAppStore.getState().group) return
       for (const key of SNAPSHOT_DEPENDENT_KEYS) void client.invalidateQueries({ queryKey: key })
     }
 
@@ -67,8 +72,27 @@ export function useEventStream(): StreamStatus {
       if (change?.reason === 'underlying') {
         // A switch this window asked for is handled by its own mutation.
         if (client.isMutating({ mutationKey: SET_UNDERLYING }) > 0) return
-        for (const key of CHAIN_KEYS) void client.invalidateQueries({ queryKey: key })
+        // Somebody else switched (another window, a script). Learn the symbol
+        // first: until then every group-scoped request here still names the
+        // old one, and the server refuses those.
+        void client.invalidateQueries({ queryKey: queryKeys.underlyings }).then(() => {
+          const active = client.getQueryData<UnderlyingsResponse>(queryKeys.underlyings)?.active
+          // A different group is the hand-over's (`useGroupHandover`): it
+          // drops these answers and the new group's are fetched fresh.
+          if (active === undefined || active === useAppStore.getState().group) {
+            for (const key of CHAIN_KEYS) void client.invalidateQueries({ queryKey: key })
+            refetchBook()
+          } else {
+            void client.invalidateQueries({ queryKey: queryKeys.time })
+            useBookEpoch.getState().bump()
+          }
+        })
+        return
       }
+      refetchBook()
+    }
+
+    const refetchBook = (): void => {
       for (const key of TRADE_DEPENDENT_KEYS) {
         void client.invalidateQueries({ queryKey: key })
       }
