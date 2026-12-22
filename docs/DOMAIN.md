@@ -330,7 +330,10 @@ is then the New York date of T, and the book is **assembled as of T**
   per contract: delta and gamma per index point, theta per calendar day,
   vega per vol point (Theta Data's vega ÷ 100); a position's greeks are
   per-contract × qty × multiplier exactly as the model path scales. An XSP
-  leg takes its SPXW proxy's provider greeks × 0.1 (the same homogeneity the
+  leg priced off its own quote takes its own provider greeks, converted from
+  XSP to SPX points (delta × 0.1, gamma × 0.01, theta and vega unchanged),
+  and computes any the provider did not send; one priced through its proxy
+  takes the SPXW proxy's provider greeks × 0.1 (the same homogeneity the
   model applies); the XSP chain's own-terms columns scale as `as_product`
   scales model greeks (delta ×1, gamma ×10, theta and vega ÷10). Weighted
   vega is the displayed vega under the unchanged weights. A chain row whose
@@ -405,7 +408,15 @@ is then the New York date of T, and the book is **assembled as of T**
   nothing but a last trade (a `0 x 0` market falls through to its last,
   `iv::mark_and_basis`) still prices its own contract (`mark_from_last`) but never calibrates a forward — two lasts
   traded hours and spot levels apart misstate `C − P` — so such an expiry
-  falls back with `forward_fallback`.
+  falls back with `forward_fallback`. A parity carry past ±50 % a year is
+  refused as a data problem, with one exception: a **stock or ETF** also
+  accepts a forward within 3 % of its spot (`|ln(F/S)| ≤ 0.03`). Its spot may
+  be 15 minutes older than its live options, and on a one-day expiry a 0.5 %
+  gap annualises far past any carry — the forward is right, the spot is
+  stale. Indexes get no such slack.
+- `chain_curve` — the curve any non-SPX chain is solved on: the book's
+  calibrated point for the expiry, else parity from the chain's own quotes,
+  else the configured carry.
 - `greeks` — bump-and-reprice: delta and gamma per 1 index point, vega per 1.00
   vol point, **theta = reprice at T−1 calendar day** (ONE-style). Position
   greeks are Σ qty × mult × greek. Two cases are closed-form: a contract
@@ -569,25 +580,41 @@ settlement from the root, as everywhere, never from the calendar. A Legs row
 whose `OCC Symbol` is an XSP code is read like any other
 (`docs/DATA-FORMATS.md`).
 
-An XSP contract is **priced as its SPXW proxy**: the SPXW contract on the
+**An XSP leg is priced off its own quote when it has one** (since 0.9.0).
+When the snapshot carries XSP quotes, `Market::products["XSP"]` holds XSP's
+own market: a forward curve calibrated on XSP's ATM pairs (SPX's carry, a
+rate, for an expiry with no usable pair) and a surface solved from XSP quotes
+alone. The SPX curve and surface never see them, so SPX numbers are the same
+with or without. Its **spot is SPX ÷ 10**, never XSP's own print: that is
+XSP's definition, the two prints carry different timestamps, and the gap would
+become false basis and move the strike kinks off `10 K`. The leg is valued at
+its own vol, strike and forward with the price axis ÷ 10, so T+0 at spot
+equals its own mark, its kink sits at `10 K`, and its greeks are SPX-point
+exposure like every other leg's.
+
+The choice is **per leg**, and only an exact solved quote counts
+(`Valuation::own_product`): a contract XSP does not quote, or whose IV did not
+solve, uses the proxy below rather than a neighbour on XSP's sparser surface,
+and so does a settled one, where both forms are the same intrinsic. One book
+can hold both kinds. The XSP chain solved on its own quotes
+(`chain_analytics_with` at SPX ÷ 10) returns greeks per SPX point, the leg's
+units.
+
+Otherwise an XSP contract is **priced as its SPXW proxy**: the SPXW contract on the
 same expiry and right at **ten times the strike** (`XSP 650 P` → `SPXW 6500
 P`; a fractional `652.5` → `6525`), with every *price* — bid, ask, mark,
 last, model value — **× 0.1** and the *vol* unchanged.
 `OptionContract::pricing_proxy()` returns that pair (`(contract, 1.0)` for
 SPX), and `wingspan_core::contract::index_proxy` is the one-row table it
 reads (the extension point for another fractional index). BSM homogeneity
-makes this exact: `price(S/10, K) = price(S, 10K)/10`. Because nothing
-quotes XSP in this version, **no provider is ever asked for an `XSP…`
-symbol**: the market service's quote universe (the book's and the model's)
-holds proxies only, the snapshot holds only SPX quotes, and the app scales
-the proxy's quote when it shows an XSP leg's bid/ask. A pricing warning on
-that proxy quote (an IV that would not solve, or was clamped) is a warning on
+makes this exact: `price(S/10, K) = price(S, 10K)/10`. For a leg priced this
+way a pricing warning on the proxy quote (an IV that would not solve, or was clamped) is a warning on
 the XSP leg too: its trade row and Data health list it under the XSP code,
 `… (via SPXW261218P6500)`. When a statement-derived surface holds both an
 SPXW contract's own mark and an XSP mark × 10 for it, the SPXW mark wins.
 
 Greeks follow from bumping the SPX spot through the proxied value, so in the
-engine's SPX-point units an XSP leg's greeks are exactly 0.1 × the proxy's —
+engine's SPX-point units a proxied XSP leg's greeks are exactly 0.1 × the proxy's —
 right for net exposure: ten XSP puts hedge like one SPX put, in the
 positions table, the portfolio cards, the risk graph (whose axis stays in
 SPX points; an XSP strike never drags it to 650) and the model ticket. The
@@ -603,9 +630,36 @@ TOS paste). A single-leg XSP limit price is rounded to the cent — Cboe lists
 Mini-SPX options at a $0.01 minimum increment for every premium — where an
 SPX/SPXW single keeps the $0.05 (below $3) / $0.10 tick; multi-leg orders
 round to the cent on either. A structure label Wingspan writes itself names
-the product before an XSP order's or group's strikes (`10x XSP 650P DEC26`),
-so a tenth-sized strike never reads as an SPX one. Not built: quoting XSP symbols from a provider,
-an XSP config section, and an XSP-point axis on the risk graph.
+the product before any non-SPX group's strikes (`10x XSP 650P DEC26`), so a
+tenth-sized strike never reads as an SPX one. Not built: an XSP config
+section, and an XSP-point axis on the risk graph.
+
+## Other symbols (since 0.9.0)
+
+Wingspan takes any optionable symbol: SPX/SPXW, XSP, NDX/NDXP, RUT/RUTW,
+stocks and ETFs. `wingspan_core::contract` holds the rules; the root table is
+in `docs/DATA-FORMATS.md`.
+
+- **Groups.** Legs are analysed together only when they share a price axis.
+  SPX and XSP are one group, named SPX (`group_of`, `products_of`); every
+  other underlying is its own. The engine always works on one group at a
+  time: its snapshot's spot is the group's.
+- **A trade belongs to one group.** Rows spanning groups are split on read
+  into `Hedge` and `Hedge (AAPL)` (`trade_split_by_underlying`, info), and a
+  commit that would mix groups is refused.
+- **Refused by name.** Index and futures roots whose settlement or
+  multiplier Wingspan does not model, and adjusted contracts, are refused with
+  a reason; an unknown root is never guessed to be SPX-like.
+- **American exercise is not modeled.** Stock and ETF options are American;
+  Wingspan prices them as European on the parity forward, with dividends
+  entering as carry. Since each IV is solved from the option's own mark, the
+  value at spot is still the mark; the early-exercise premium shows up as
+  extra vol. That is small for most options, larger for a **deep
+  in-the-money put** (or a call just before a dividend): one trading at
+  intrinsic is worth more than its European bound, so its IV solves
+  high, and its greeks and T+n lines away from spot are least reliable.
+- **Dividends are not discrete.** An ex-date between two expiries is smeared
+  over the carry of each.
 
 ## Providers (`wingspan-marketdata`)
 
@@ -921,7 +975,7 @@ justfile and the release checklist. This is what they mean.
 `docs/ARCHITECTURE.md` has the table: a strategy is one row in the leg-template
 table, a market-data provider is one trait impl plus a config entry in the
 fallback chain, a statistic is one function plus a column definition, vol
-dynamics is one `VolDynamics` impl, an underlying is one row in the
-settlement-rules table, a graph line type is one `GraphDate` variant plus a
+dynamics is one `VolDynamics` impl, an index with its own AM/PM roots is one
+row in the settlement-rules table (a stock needs none), a graph line type is one `GraphDate` variant plus a
 legend entry, and a trade source (e.g. a broker API) is one impl of
 `TradeSource` plus one `SourceRef`/`SourceKind` variant.

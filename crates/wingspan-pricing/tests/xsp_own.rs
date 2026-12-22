@@ -120,8 +120,8 @@ fn an_own_priced_leg_is_worth_its_own_mark() {
         let (iv, source) = v.base_iv(c);
         assert_eq!(source, IvSource::Solved);
         assert_relative_eq!(iv, planted(c).vol, max_relative = 1e-6);
-        // Visibly not the proxy's number.
-        assert!((v.value_now(c) - v.value_now(&c.proxy_contract()) * 0.1).abs() > 0.01);
+        // Visibly not the proxy's vol.
+        assert!(iv - v.base_iv(&c.proxy_contract()).0 > 0.005);
         assert!(v.vol_warnings(&[PositionLeg::new(c.clone(), 1)]).is_empty());
     }
     // `own_product` is about XSP alone.
@@ -489,4 +489,25 @@ fn a_chain_curve_prefers_the_book_then_the_chains_parity() {
     );
     assert_eq!(none.points, BTreeMap::new());
     assert_eq!(none.carry(near), params.default_carry());
+}
+
+/// American exercise is not modeled: a deep in-the-money stock put marked at
+/// intrinsic sits above its European floor, so it solves to a vol that is too
+/// high (`docs/DOMAIN.md`, "Other symbols") — and still reprices to its mark.
+#[test]
+fn a_deep_itm_american_put_at_intrinsic_solves_high() {
+    let params = PricingParams::default();
+    let c = stock(common::back_expiry(), dec!(250), Right::Put);
+    let mut q = quote(xsp(dec!(650), Right::Put));
+    q.contract = c.clone();
+    q.mark = Some(dec!(70));
+    let (rows, _) = chain_analytics_with(
+        common::now(),
+        180.0,
+        &ForwardCurve::flat(&params),
+        &params,
+        &[q],
+        None,
+    );
+    assert!(rows[0].iv.is_some_and(|iv| iv > 0.3), "{:?}", rows[0]);
 }
