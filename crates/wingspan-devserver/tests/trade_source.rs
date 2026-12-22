@@ -154,7 +154,7 @@ async fn the_trade_source_route_answers_get_probe_put_and_delete() {
     // so nothing required is missing.
     let (status, body) = probe_source(&handle, &csv_body(&csv)).await;
     assert!(status.is_success(), "{body}");
-    assert_eq!(body["trades"]["open"], 3, "{body}");
+    assert_eq!(body["trades"]["open"], 4, "{body}");
     assert_eq!(body["trades"]["closed"], 1, "{body}");
     assert_eq!(body["columns_missing"], json!([]), "{body}");
 
@@ -167,7 +167,7 @@ async fn the_trade_source_route_answers_get_probe_put_and_delete() {
     assert!(status.is_success(), "{body}");
     assert_source_dto(&body);
     assert_eq!(body["kind"], "csv");
-    assert_eq!(body["open_trades"], 3, "{body}");
+    assert_eq!(body["open_trades"], 4, "{body}");
     assert_eq!(body["closed_trades"], 1, "{body}");
     assert!(body["chosen_at"].is_string(), "{body}");
 

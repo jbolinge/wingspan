@@ -206,7 +206,7 @@ fn validate_with_no_argument_reads_the_source_the_app_saved() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
-        text.contains("3 open, 1 closed"),
+        text.contains("4 open, 1 closed"),
         "the saved source must outrank [trades] csv_path:\n{text}"
     );
 }
@@ -270,8 +270,8 @@ fn validate_reads_the_synthetic_demo_book_clean() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    assert!(text.contains("5 execution(s), 5 claimed"), "{text}");
-    assert!(text.contains("3 open, 1 closed"), "{text}");
+    assert!(text.contains("6 execution(s), 6 claimed"), "{text}");
+    assert!(text.contains("4 open, 1 closed"), "{text}");
     assert!(text.contains("Quarantined orders (0)"), "{text}");
     assert!(
         text.contains("Unassigned account positions in earlier statements (0)"),
@@ -293,6 +293,9 @@ fn validate_reads_the_synthetic_demo_book_clean() {
     let hedge = line_with(&text, "XSP Hedge");
     assert!(hedge.contains("10x XSP 650P DEC26"), "{hedge}");
     assert!(text.contains("XSP261218P650"), "{text}");
+    // And a second underlying: the made-up stock's put spread.
+    let acme = line_with(&text, "ACME Put");
+    assert!(acme.contains("-5x ACME VERT 175/165 OCT26"), "{acme}");
     let spread = line_with(&text, "Sep Put S");
     assert!(spread.contains("-2x VERT 7400/7350 SEP26"), "{spread}");
     assert!(spread.contains("429.92"), "{spread}");
@@ -301,14 +304,14 @@ fn validate_reads_the_synthetic_demo_book_clean() {
     }
 
     // The only warnings are the info lines every statement produces.
-    assert!(text.contains("Warnings (20)"), "{text}");
+    assert!(text.contains("Warnings (25)"), "{text}");
     assert!(!text.contains("\n  warn "), "{text}");
     assert!(!text.contains("\n  error "), "{text}");
     assert!(
         text.contains("Reconciliation vs the 2026-08-26 statement"),
         "{text}"
     );
-    assert!(text.contains("7 row(s), 7 match, 0 problem(s)"), "{text}");
+    assert!(text.contains("9 row(s), 9 match, 0 problem(s)"), "{text}");
     assert!(text.contains("reconciliation clean"), "{text}");
 }
 
@@ -339,7 +342,7 @@ fn validate_finds_the_trades_folder_one_level_down() {
     assert!(output.status.success());
     let text = stdout(&output);
     assert!(text.contains("root         fixtures/demo"), "{text}");
-    assert!(text.contains("Open trades (3)"), "{text}");
+    assert!(text.contains("Open trades (4)"), "{text}");
 }
 
 #[test]
@@ -399,6 +402,30 @@ fn risk_lists_the_trades_it_knows_when_the_name_is_wrong() {
         !stderr.contains("m1-2026-07-14"),
         "the account book leaked: {stderr}"
     );
+}
+
+/// One underlying at a time, SPX unless told otherwise: a trade on another
+/// says which flag shows it, and a symbol nothing prices is refused.
+#[test]
+fn risk_draws_the_underlying_it_is_given() {
+    let output = wingspan(None, &["risk", "ACME Put Spread", "--demo"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("`ACME Put Spread` is on ACME; pass --underlying ACME"),
+        "{stderr}"
+    );
+
+    let acme = ["risk", "ACME Put Spread", "--demo", "--underlying", "acme"];
+    let output = wingspan(None, &acme);
+    let text = stdout(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.starts_with("spot 187.50 "), "{text}");
+
+    let output = wingspan(None, &["risk", "--demo", "--underlying", "ZZZZ"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("No price for ZZZZ: "), "{stderr}");
 }
 
 // -------------------------------------------------------------------- doctor

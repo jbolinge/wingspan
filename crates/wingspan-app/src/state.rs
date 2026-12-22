@@ -1508,7 +1508,6 @@ impl AppState {
     /// `travel_gate`, one after the other; read separately, a request landing
     /// in between would price SPX legs on a stock's market. Only the two
     /// pointers are read under the gate — the solve is not.
-    #[must_use]
     pub fn view(&self) -> (Arc<BookState>, Result<Arc<PricedMarket>, ApiError>) {
         let (book, current) = {
             let _gate = self

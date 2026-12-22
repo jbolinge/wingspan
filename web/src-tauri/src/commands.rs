@@ -282,6 +282,28 @@ pub async fn clear_trade_source(slot: State<'_, AppSlot>) -> Answer<dto::TradeSo
 
 // ------------------------------------------------------------------- model
 //
+// The active underlying. Neither takes a path or a secret, and neither changes
+// what the app executes: one lists the symbols the book holds, the other names
+// the symbol to show, checked against the supported set before a provider is
+// asked for it.
+
+#[tauri::command]
+pub async fn underlyings(slot: State<'_, AppSlot>) -> Answer<dto::UnderlyingsResponse> {
+    let rt = slot.ready().await?;
+    off_runtime_infallible(move || service::underlyings(&rt.state)).await
+}
+
+/// `async` like [`set_time_travel`]: a symbol not seen yet is priced over the
+/// network before anything changes.
+#[tauri::command]
+pub async fn set_underlying(
+    slot: State<'_, AppSlot>,
+    request: dto::SetUnderlyingRequest,
+) -> Answer<dto::UnderlyingsResponse> {
+    let rt = slot.ready().await?;
+    off_runtime_async(async move { service::set_underlying(&rt.state, request).await }).await
+}
+
 // The Model tab's four. None takes a path or a secret, and none changes what
 // the app executes: two read a provider's option chain, one adds contracts to
 // the quote universe the refresh loop already fetches, and `model_orders`
@@ -290,9 +312,13 @@ pub async fn clear_trade_source(slot: State<'_, AppSlot>) -> Answer<dto::TradeSo
 // — so they go through [`off_runtime_async`], like the trade-source commands.
 
 #[tauri::command]
-pub async fn chain_expirations(slot: State<'_, AppSlot>) -> Answer<dto::ChainExpirationsResponse> {
+pub async fn chain_expirations(
+    slot: State<'_, AppSlot>,
+    request: Option<dto::ChainExpirationsRequest>,
+) -> Answer<dto::ChainExpirationsResponse> {
     let rt = slot.ready().await?;
-    off_runtime_async(async move { service::chain_expirations(&rt.state).await }).await
+    let request = request.unwrap_or_default();
+    off_runtime_async(async move { service::chain_expirations(&rt.state, request).await }).await
 }
 
 #[tauri::command]

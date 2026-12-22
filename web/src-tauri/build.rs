@@ -24,6 +24,10 @@ fn main() {
         "set_trade_source",
         "clear_trade_source",
         "pick_csv_file",
+        // The active underlying: which symbols the book holds, and which one
+        // is shown. Neither takes a path.
+        "underlyings",
+        "set_underlying",
         // The Model tab: two chain reads, the extra quote universe and the
         // ticket as thinkorswim orders — plus the clipboard those orders are
         // copied to.

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-underlyings"
+description = "Enables the underlyings command without any pre-configured scope."
+commands.allow = ["underlyings"]
+
+[[permission]]
+identifier = "deny-underlyings"
+description = "Denies the underlyings command without any pre-configured scope."
+commands.deny = ["underlyings"]

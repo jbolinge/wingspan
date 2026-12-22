@@ -588,7 +588,7 @@ async fn an_import_is_listed_and_selectable_by_id_but_not_editable() {
             .unwrap(),
     );
     assert_eq!(back["account"]["kind"], "import");
-    assert_eq!(back["open_trades"], 3);
+    assert_eq!(back["open_trades"], 4);
 }
 
 #[tokio::test]

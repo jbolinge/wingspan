@@ -46,6 +46,8 @@ pub fn register<R: tauri::Runtime>(base: tauri::Builder<R>, slot: AppSlot) -> ta
         commands::probe_trade_source,
         commands::set_trade_source,
         commands::clear_trade_source,
+        commands::underlyings,
+        commands::set_underlying,
         commands::chain_expirations,
         commands::option_chain,
         commands::set_model_contracts,

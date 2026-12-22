@@ -233,7 +233,12 @@ fn init_tracing(verbose: u8) {
         _ => "trace,hyper=info,reqwest=info",
     };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default));
-    let _ = fmt().with_env_filter(filter).with_target(false).try_init();
+    // Never on stdout: that is the answer, and `risk --csv` is piped.
+    let _ = fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .try_init();
 }
 
 #[cfg(test)]
