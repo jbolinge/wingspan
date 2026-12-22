@@ -53,8 +53,10 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Timelike, Utc};
 use futures::future::join_all;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
-use wingspan_core::calendar::{market_date, previous_trading_day};
-use wingspan_core::contract::{index_proxy, settlement_for_root, OptionContract, Settlement};
+use wingspan_core::calendar::market_date;
+use wingspan_core::contract::{
+    index_proxy, is_index, settlement_for_root, OptionContract, Settlement,
+};
 use wingspan_core::market::{Health, OptionQuote, UnderlyingQuote};
 
 use super::live::{GreeksByStrike, GreeksCall};
@@ -63,7 +65,7 @@ use super::{refused, Endpoint, HistoryKey, Leg, Query, ThetaData};
 use crate::error::{MarketDataError, Result};
 use crate::history::HistorySource;
 use crate::provider::THETADATA;
-use crate::source::{ChainExpiry, LIST_CHAINS, QUOTE_CHAINS};
+use crate::source::ChainExpiry;
 
 /// A book group (the wanted contracts of one `(root, expiry)`) of at most
 /// this many contracts has its quotes asked for one contract at a time.
@@ -88,14 +90,14 @@ const OPEN: NaiveTime = match NaiveTime::from_hms_opt(9, 30, 0) {
 
 /// One minute of one New York day — what a history request is asked at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Minute {
-    date: NaiveDate,
-    time: NaiveTime,
+pub(super) struct Minute {
+    pub(super) date: NaiveDate,
+    pub(super) time: NaiveTime,
 }
 
 impl Minute {
     /// `at` in New York time, floored to its minute.
-    fn of(at: DateTime<Utc>) -> Self {
+    pub(super) fn of(at: DateTime<Utc>) -> Self {
         let ny = utc_to_ny(at);
         let time = NaiveTime::from_hms_opt(ny.hour(), ny.minute(), 0).unwrap_or(NaiveTime::MIN);
         Self {
@@ -106,7 +108,7 @@ impl Minute {
 
     /// The minute a request for this one is answered from: itself, except
     /// the opening bell, which is read at 09:31 (see the module docs).
-    fn traded(self) -> Self {
+    pub(super) fn traded(self) -> Self {
         if self.time == OPEN {
             Self {
                 date: self.date,
@@ -118,7 +120,7 @@ impl Minute {
     }
 
     /// `2026-08-31 12:00 New York time`
-    fn said(self) -> String {
+    pub(super) fn said(self) -> String {
         format!(
             "{} {} New York time",
             self.date.format("%Y-%m-%d"),
@@ -140,7 +142,7 @@ type QuoteEntries = Arc<Vec<ContractRows<QuoteRow>>>;
 impl ThetaData {
     // ------------------------------------------------------------ errors
 
-    fn no_history(detail: String) -> MarketDataError {
+    pub(super) fn no_history(detail: String) -> MarketDataError {
         MarketDataError::NoHistory {
             provider: THETADATA,
             detail,
@@ -150,17 +152,25 @@ impl ThetaData {
     /// A tier refusal (403; 471 in the vendor's documentation) in history is
     /// "not in your subscription" at that minute — on a real terminal it is
     /// what a date before the subscription's first one answers; every other
-    /// error passes through.
-    fn history_error(endpoint: Endpoint, err: MarketDataError, when: Minute) -> MarketDataError {
+    /// error passes through. `symbol` is what was asked for (named only for
+    /// an index).
+    fn history_error(
+        endpoint: Endpoint,
+        symbol: &str,
+        err: MarketDataError,
+        when: Minute,
+    ) -> MarketDataError {
         match err {
             err if refused(&err) => {
                 let what = match endpoint {
-                    Endpoint::IndexAtTimePrice | Endpoint::IndexHistoryEod => "SPX index history",
-                    Endpoint::OptionHistoryGreeksFirstOrder | Endpoint::OptionHistoryGreeksAll => {
-                        "option greeks history"
+                    Endpoint::IndexAtTimePrice | Endpoint::IndexHistoryEod => {
+                        format!("{symbol} index history")
                     }
-                    Endpoint::OptionListContractsQuote => "the option contract list",
-                    _ => "option quote history",
+                    Endpoint::OptionHistoryGreeksFirstOrder | Endpoint::OptionHistoryGreeksAll => {
+                        "option greeks history".to_string()
+                    }
+                    Endpoint::OptionListContractsQuote => "the option contract list".to_string(),
+                    _ => "option quote history".to_string(),
                 };
                 Self::no_history(format!(
                     "your Theta Data subscription does not cover {what} at {} — the date may \
@@ -184,18 +194,21 @@ impl ThetaData {
     // ------------------------------------------------------------- cache
 
     /// Whether the answer for `when` can no longer change: its minute is over.
-    fn is_settled(&self, when: Minute) -> bool {
+    pub(super) fn is_settled(&self, when: Minute) -> bool {
         when.ends() <= self.clock().now()
     }
 
-    fn cached<T: std::any::Any + Send + Sync>(&self, key: &HistoryKey) -> Option<Arc<T>> {
+    pub(super) fn cached<T: std::any::Any + Send + Sync>(
+        &self,
+        key: &HistoryKey,
+    ) -> Option<Arc<T>> {
         let hit = self.history_cache().get::<T>(key);
         hit
     }
 
     /// Keep `value`, which holds `rows` rows (contracts, prints,
     /// expirations): the cache is bounded by rows as well as entries.
-    fn remember<T: std::any::Any + Send + Sync>(
+    pub(super) fn remember<T: std::any::Any + Send + Sync>(
         &self,
         key: HistoryKey,
         value: Arc<T>,
@@ -206,11 +219,10 @@ impl ThetaData {
 
     // ------------------------------------------------------------ groups
 
-    /// Whether a history request can quote `contract` at `date`: an SPX/SPXW
-    /// contract (never XSP — it is priced off SPXW), not yet expired, and not
-    /// an AM contract on its own expiry date (no data that day).
+    /// Whether a history request can quote `contract` at `date`: a root of
+    /// its underlying, not yet expired, and not an AM contract on its own expiry date (no data that day).
     fn quotable_on(contract: &OptionContract, date: NaiveDate) -> bool {
-        if contract.is_proxied() || contract.expiry < date {
+        if contract.expiry < date {
             return false;
         }
         match settlement_for_root(&contract.underlying, &contract.root) {
@@ -269,7 +281,7 @@ impl ThetaData {
                     .time("time_of_day", when.time),
             )
             .await
-            .map_err(|err| Self::history_error(Endpoint::OptionAtTimeQuote, err, when))?;
+            .map_err(|err| Self::history_error(Endpoint::OptionAtTimeQuote, root, err, when))?;
         if let Some(leg) = only {
             // Whatever else an answer holds, it answers for the one contract
             // that was asked: N single answers must not each quote the book.
@@ -449,7 +461,7 @@ impl ThetaData {
             }
         }
         if groups.is_empty() {
-            // Nothing the terminal could be asked about (expired, XSP, ...):
+            // Nothing the terminal could be asked about (all expired):
             // not quoted, which the chain reports as missing quotes.
             return Ok(Vec::new());
         }
@@ -459,10 +471,19 @@ impl ThetaData {
             }))
             .await;
         let mut out = Vec::with_capacity(contracts.len());
-        for answer in answers {
-            out.extend(answer?);
+        // As in the live half: a failed XSP group beside others costs only
+        // its own quotes, which the SPXW proxy stands in for.
+        let main = Self::has_main_contract(groups.values());
+        for (((root, expiry), _), answer) in groups.iter().zip(answers) {
+            match answer {
+                Ok(quotes) => out.extend(quotes),
+                Err(err) if main && index_proxy(root).is_some() => {
+                    tracing::debug!(%err, root, %expiry, "thetadata quotes failed; the proxy stands in");
+                }
+                Err(err) => return Err(err),
+            }
         }
-        if out.is_empty() {
+        if !out.iter().any(|q| !main || !q.contract.is_proxied()) {
             return Err(Self::no_history(format!(
                 "no option quotes at {}",
                 when.said()
@@ -497,7 +518,9 @@ impl ThetaData {
                     .time("time_of_day", when.time),
             )
             .await
-            .map_err(|err| Self::history_error(Endpoint::IndexAtTimePrice, err, when))?;
+            .map_err(|err| {
+                Self::history_error(Endpoint::IndexAtTimePrice, underlying, err, when)
+            })?;
         let rows = Arc::new(rows);
         if !rows.is_empty() && self.is_settled(when) {
             self.remember(key, rows.clone(), rows.len());
@@ -511,36 +534,31 @@ impl ThetaData {
             .find(|p| *p > Decimal::ZERO)
     }
 
-    async fn spot_at_inner(&self, underlying: &str, at: DateTime<Utc>) -> Result<UnderlyingQuote> {
+    async fn index_level_at(&self, underlying: &str, at: DateTime<Utc>) -> Result<Decimal> {
         let when = Minute::of(at);
         // The first print lands just after the bell: 09:30 is read at 09:31.
-        let last = Self::positive_price(&self.price_rows(underlying, when.traded()).await?);
-        let Some(last) = last else {
-            return Err(Self::no_history(format!(
-                "no {underlying} index level at {}",
-                when.said()
-            )));
-        };
-        let previous = previous_trading_day(when.date);
-        let change = match self.eod_close(previous).await {
-            Ok(Some(close)) => Some(last - close),
-            Ok(None) => None,
-            Err(err) => {
-                tracing::debug!(%err, %previous, "thetadata prior close failed");
-                None
-            }
+        Self::positive_price(&self.price_rows(underlying, when.traded()).await?).ok_or_else(|| {
+            Self::no_history(format!("no {underlying} index level at {}", when.said()))
+        })
+    }
+
+    async fn spot_at_inner(&self, underlying: &str, at: DateTime<Utc>) -> Result<UnderlyingQuote> {
+        let last = if is_index(underlying) {
+            self.index_level_at(underlying, at).await?
+        } else {
+            self.stock_price_at(underlying, at).await?
         };
         Ok(UnderlyingQuote {
             symbol: underlying.to_string(),
             last,
-            change,
+            change: self.day_change(underlying, last, at).await,
             as_of: at,
         })
     }
 
     // ------------------------------------------------------- expirations
 
-    /// `/option/list/contracts/quote` for the roots of `underlying`: both in
+    /// `/option/list/contracts/quote` for the roots of `underlying`: all in
     /// one request, or — when the terminal refuses the comma form (473/475)
     /// — one request per root.
     async fn listed_contracts(
@@ -594,12 +612,10 @@ impl ThetaData {
         if let Some(hit) = self.cached::<Vec<ChainExpiry>>(&key) {
             return Ok((*hit).clone());
         }
-        let mut roots = Self::underlying_roots(underlying).to_vec();
-        roots.dedup();
-        let rows = self
-            .listed_contracts(&roots, date)
-            .await
-            .map_err(|err| Self::history_error(Endpoint::OptionListContractsQuote, err, when))?;
+        let roots = Self::underlying_roots(underlying);
+        let rows = self.listed_contracts(&roots, date).await.map_err(|err| {
+            Self::history_error(Endpoint::OptionListContractsQuote, underlying, err, when)
+        })?;
         let mut out = Vec::new();
         for row in rows {
             if row.expiration < date || !roots.contains(&row.symbol) {
@@ -690,13 +706,15 @@ impl HistorySource for ThetaData {
     }
 
     fn health(&self) -> Health {
-        self.status().health()
+        self.status().history_health()
     }
 
     async fn spot_at(&self, underlying: &str, at: DateTime<Utc>) -> Result<UnderlyingQuote> {
         let result = self.spot_at_inner(underlying, at).await;
         match &result {
             Err(err) if err.is_no_history() => {}
+            // XSP's own level is an extra: SPX ÷ 10 stands in for it.
+            _ if index_proxy(underlying).is_some() => {}
             other => self.record_spot(other.as_ref().map(|_| ())),
         }
         result
@@ -722,12 +740,6 @@ impl HistorySource for ThetaData {
         underlying: &str,
         at: DateTime<Utc>,
     ) -> Result<Vec<ChainExpiry>> {
-        if index_proxy(underlying).is_some() {
-            return Err(MarketDataError::Unsupported {
-                provider: THETADATA,
-                what: LIST_CHAINS,
-            });
-        }
         let result = self.expirations_at_inner(underlying, at).await;
         self.note_options(&result);
         result
@@ -741,24 +753,17 @@ impl HistorySource for ThetaData {
         _window: Option<(Decimal, Decimal)>,
         at: DateTime<Utc>,
     ) -> Result<Vec<OptionQuote>> {
-        if index_proxy(underlying).is_some() {
-            return Err(MarketDataError::Unsupported {
-                provider: THETADATA,
-                what: QUOTE_CHAINS,
-            });
-        }
         let result = self.chain_at_inner(underlying, expiry, at).await;
         self.note_options(&result);
         result
     }
 
-    /// The SPX close of `date`'s session (`Ok(None)` on a day that did not
-    /// trade or has no row). Only the index itself: an XSP leg settles off
-    /// its SPX proxy.
+    /// The close of `date`'s session (`Ok(None)` on a day that did not trade
+    /// or has no row), of any underlying: the index report's or the stock's.
     async fn close_on(&self, underlying: &str, date: NaiveDate) -> Result<Option<f64>> {
-        if underlying != "SPX" {
-            return Ok(None);
-        }
-        Ok(self.eod_close(date).await?.and_then(|close| close.to_f64()))
+        Ok(self
+            .eod_close(underlying, date)
+            .await?
+            .and_then(|close| close.to_f64()))
     }
 }

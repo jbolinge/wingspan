@@ -9,12 +9,17 @@
 //!
 //! What it asks, and only ever asks (the closed set, [`Endpoint`]):
 //!
-//! * **spot** — `/index/snapshot/price?symbol=SPX`, with the day change taken
-//!   from the prior session's `/index/history/eod` close (cached per day);
+//! * **an index level** — `/index/snapshot/price` (SPX, XSP, NDX, RUT), with
+//!   the day change taken from the prior session's `/index/history/eod` close
+//!   (cached per symbol and day);
+//! * **a stock's price** — `/stock/snapshot/quote` with `/stock/snapshot/ohlc`
+//!   beside it, on the real-time venue (`nqb`) first and on the 15-minute
+//!   delayed one (`utp_cta`) for a plan that refuses it; see `stock.rs`;
 //! * **the book's quotes** — ONE whole-expiry `/option/snapshot/quote` per
 //!   `(root, expiry)` the book holds, filtered to the requested contracts, so
 //!   a refresh costs as many requests as the book has expiries, not legs;
-//! * **the chain** — `/option/list/expirations` for `SPX` and `SPXW`, then the
+//! * **the chain** — `/option/list/expirations` for each root of the underlying
+//!   (`SPX` and `SPXW`; `XSP`; `AAPL`), then the
 //!   whole-expiry snapshot plus best-effort `/option/snapshot/ohlc` (volume)
 //!   and `/option/snapshot/open_interest` (cached per market day);
 //! * **greeks** — only when `[thetadata] greeks = "thetadata"`: one
@@ -53,6 +58,7 @@ pub mod check;
 mod endpoint;
 mod history;
 mod live;
+mod stock;
 mod url;
 pub(crate) mod wire;
 
@@ -364,6 +370,11 @@ pub struct ThetaDataStatus {
     /// Why greeks are not Theta Data's (first_order refused, timeout, 5xx,
     /// decode); cleared by a greeks success. Never set by a refused `/greeks/all`.
     pub greeks_error: Option<String>,
+    /// Set while the stock price being served is the delayed one, as the
+    /// sentence the user reads (`"AAPL price is 15 minutes delayed (your Theta
+    /// Data stock plan)"`); cleared by a real-time stock price and by an index
+    /// spot. Not an error: the price is used.
+    pub delayed_spot: Option<String>,
     pub last_success: Option<DateTime<Utc>>,
     /// The last failed request could not connect at all.
     pub unreachable: bool,
@@ -379,6 +390,7 @@ impl ThetaDataStatus {
             spot_error: None,
             options_error: None,
             greeks_error: None,
+            delayed_spot: None,
             last_success: None,
             unreachable: false,
             max_in_flight: config.max_in_flight.max(1),
@@ -388,7 +400,9 @@ impl ThetaDataStatus {
     /// unreachable → `Unavailable`; else an options or spot failure →
     /// `Degraded` (options first); else, in `thetadata` greeks mode, a greeks
     /// failure → `Degraded("greeks are computed by Wingspan: …")`; else
-    /// `Ready`.
+    /// `Ready`. A delayed stock price is `Degraded` too, joined to whichever
+    /// of those applies: it is true at the same time, and hiding either would
+    /// hide why the numbers look the way they do.
     #[must_use]
     pub fn health(&self) -> Health {
         if self.unreachable {
@@ -401,15 +415,34 @@ impl ThetaDataStatus {
                     }),
             );
         }
-        if let Some(reason) = self.options_error.as_ref().or(self.spot_error.as_ref()) {
-            return Health::Degraded(reason.clone());
+        let failure = self
+            .options_error
+            .as_ref()
+            .or(self.spot_error.as_ref())
+            .cloned()
+            .or_else(|| {
+                (self.greeks == GreeksMode::ThetaData)
+                    .then_some(self.greeks_error.as_ref())
+                    .flatten()
+                    .map(|reason| format!("greeks are computed by Wingspan: {reason}"))
+            });
+        match (failure, &self.delayed_spot) {
+            (Some(failure), Some(delayed)) => Health::Degraded(format!("{failure}; {delayed}")),
+            (Some(reason), None) => Health::Degraded(reason),
+            (None, Some(delayed)) => Health::Degraded(delayed.clone()),
+            (None, None) => Health::Ready,
         }
-        if self.greeks == GreeksMode::ThetaData {
-            if let Some(reason) = &self.greeks_error {
-                return Health::Degraded(format!("greeks are computed by Wingspan: {reason}"));
-            }
+    }
+
+    /// [`ThetaDataStatus::health`] of the archive: a delayed *live* price
+    /// says nothing about a past instant's.
+    #[must_use]
+    pub fn history_health(&self) -> Health {
+        Self {
+            delayed_spot: None,
+            ..self.clone()
         }
-        Health::Ready
+        .health()
     }
 }
 
@@ -602,8 +635,12 @@ pub struct ThetaData {
     /// the same request with rows, so history skips `/all`
     /// ([`ThetaData::greeks_for`]). Never read by the live path.
     history_first_order: AtomicBool,
-    /// Prior-session closes, per date. Only `Some` answers are kept.
-    eod: Mutex<BTreeMap<NaiveDate, Decimal>>,
+    /// The real-time stock venue refused us, so stock prices come from the
+    /// delayed one for the life of the client (a settings change builds a new
+    /// client, so an upgraded plan is noticed then).
+    stocks_delayed: AtomicBool,
+    /// Session closes, per symbol and date. Only `Some` answers are kept.
+    eod: Mutex<BTreeMap<(String, NaiveDate), Decimal>>,
     /// Open interest per `(root, expiry)` and the market day it is for.
     open_interest: Mutex<HashMap<(String, NaiveDate), CachedOpenInterest>>,
     /// The past (`history.rs`).
@@ -678,6 +715,7 @@ impl ThetaData {
             tier_gate: tokio::sync::Mutex::new(()),
             tier_failures: AtomicU64::new(0),
             history_first_order: AtomicBool::new(false),
+            stocks_delayed: AtomicBool::new(false),
             eod: Mutex::new(BTreeMap::new()),
             open_interest: Mutex::new(HashMap::new()),
         }
@@ -698,9 +736,12 @@ impl ThetaData {
         &self.clock
     }
 
-    /// `[underlying, weekly_root(underlying)]` — `SPX`, `SPXW`.
-    pub(crate) fn underlying_roots(underlying: &str) -> [String; 2] {
-        [underlying.to_string(), weekly_root(underlying)]
+    /// The option roots of `underlying`: `[SPX, SPXW]`, or one root for an
+    /// underlying that lists everything on its own (`[XSP]`, `[AAPL]`).
+    pub(crate) fn underlying_roots(underlying: &str) -> Vec<String> {
+        let mut roots = vec![underlying.to_string(), weekly_root(underlying)];
+        roots.dedup();
+        roots
     }
 
     /// The contract a `{contract, …}` entry names, for an underlying whose
@@ -753,6 +794,11 @@ impl ThetaData {
                 s.unreachable = Self::is_not_running(err);
             }
         });
+    }
+
+    /// Whether the spot just served is the delayed one (`Some` sentence).
+    pub(crate) fn record_delayed_spot(&self, sentence: Option<String>) {
+        self.update_status(|s| s.delayed_spot = sentence);
     }
 
     /// An options attempt (quotes, listing, chain, history) finished.
@@ -1406,6 +1452,15 @@ mod tests {
         assert_eq!(status.health(), Health::Degraded("options".into()));
         status.unreachable = true;
         assert_eq!(status.health(), Health::Unavailable("spot".into()));
+        // A delayed stock price is said beside whatever else is wrong, and
+        // is no reason at all for the archive.
+        let mut delayed = ThetaDataStatus::empty(&ThetaDataConfig::default());
+        delayed.delayed_spot = Some("late".into());
+        assert_eq!(delayed.health(), Health::Degraded("late".into()));
+        assert_eq!(delayed.history_health(), Health::Ready);
+        delayed.options_error = Some("options".into());
+        assert_eq!(delayed.health(), Health::Degraded("options; late".into()));
+        assert_eq!(delayed.history_health(), Health::Degraded("options".into()));
         // A greeks error says nothing in computed mode (none is ever asked).
         let mut computed = ThetaDataStatus::empty(&ThetaDataConfig::default());
         computed.greeks_error = Some("x".into());

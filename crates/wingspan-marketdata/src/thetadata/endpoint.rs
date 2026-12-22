@@ -26,6 +26,14 @@ pub enum Endpoint {
     IndexHistoryEod,
     /// `/index/at_time/price`
     IndexAtTimePrice,
+    /// `/stock/snapshot/quote`
+    StockSnapshotQuote,
+    /// `/stock/snapshot/ohlc`
+    StockSnapshotOhlc,
+    /// `/stock/history/eod`
+    StockHistoryEod,
+    /// `/stock/at_time/quote`
+    StockAtTimeQuote,
     /// `/option/list/expirations`
     OptionListExpirations,
     /// `/option/list/contracts/quote`
@@ -50,11 +58,15 @@ pub enum Endpoint {
 
 impl Endpoint {
     /// Every endpoint, in declaration order.
-    pub const ALL: [Endpoint; 14] = [
+    pub const ALL: [Endpoint; 18] = [
         Endpoint::MddsStatus,
         Endpoint::IndexSnapshotPrice,
         Endpoint::IndexHistoryEod,
         Endpoint::IndexAtTimePrice,
+        Endpoint::StockSnapshotQuote,
+        Endpoint::StockSnapshotOhlc,
+        Endpoint::StockHistoryEod,
+        Endpoint::StockAtTimeQuote,
         Endpoint::OptionListExpirations,
         Endpoint::OptionListContractsQuote,
         Endpoint::OptionSnapshotQuote,
@@ -76,6 +88,10 @@ impl Endpoint {
             Endpoint::IndexSnapshotPrice => "/index/snapshot/price",
             Endpoint::IndexHistoryEod => "/index/history/eod",
             Endpoint::IndexAtTimePrice => "/index/at_time/price",
+            Endpoint::StockSnapshotQuote => "/stock/snapshot/quote",
+            Endpoint::StockSnapshotOhlc => "/stock/snapshot/ohlc",
+            Endpoint::StockHistoryEod => "/stock/history/eod",
+            Endpoint::StockAtTimeQuote => "/stock/at_time/quote",
             Endpoint::OptionListExpirations => "/option/list/expirations",
             Endpoint::OptionListContractsQuote => "/option/list/contracts/quote",
             Endpoint::OptionSnapshotQuote => "/option/snapshot/quote",
@@ -104,6 +120,10 @@ impl Endpoint {
             Endpoint::IndexSnapshotPrice => "index snapshot price",
             Endpoint::IndexHistoryEod => "index end-of-day",
             Endpoint::IndexAtTimePrice => "index price at a time",
+            Endpoint::StockSnapshotQuote => "stock snapshot quote",
+            Endpoint::StockSnapshotOhlc => "stock snapshot price",
+            Endpoint::StockHistoryEod => "stock end-of-day",
+            Endpoint::StockAtTimeQuote => "stock quote at a time",
             Endpoint::OptionListExpirations => "option expiration list",
             Endpoint::OptionListContractsQuote => "option contract list",
             Endpoint::OptionSnapshotQuote => "option snapshot quote",
@@ -124,6 +144,8 @@ impl Endpoint {
         matches!(
             self,
             Endpoint::IndexAtTimePrice
+                | Endpoint::StockHistoryEod
+                | Endpoint::StockAtTimeQuote
                 | Endpoint::OptionAtTimeQuote
                 | Endpoint::OptionHistoryGreeksFirstOrder
                 | Endpoint::OptionHistoryGreeksAll
@@ -153,9 +175,13 @@ impl Endpoint {
     pub const fn subscription_need(self) -> &'static str {
         match self {
             Endpoint::MddsStatus => "the terminal status",
-            Endpoint::IndexSnapshotPrice => "real-time SPX index data (Indices Standard or Pro)",
-            Endpoint::IndexHistoryEod => "SPX end-of-day data",
-            Endpoint::IndexAtTimePrice => "historical SPX index data (Indices Value or better)",
+            Endpoint::IndexSnapshotPrice => "real-time index data (Indices Standard or Pro)",
+            Endpoint::IndexHistoryEod => "index end-of-day data",
+            Endpoint::IndexAtTimePrice => "historical index data (Indices Value or better)",
+            Endpoint::StockSnapshotQuote => "stock quotes (Stocks Value or better)",
+            Endpoint::StockSnapshotOhlc => "stock prices (Stocks Value or better)",
+            Endpoint::StockHistoryEod => "stock end-of-day data",
+            Endpoint::StockAtTimeQuote => "historical stock quotes (Stocks Value or better)",
             Endpoint::OptionListExpirations => "the option expiration list",
             Endpoint::OptionListContractsQuote => {
                 "the historical option contract list (Options Value or better)"
@@ -287,12 +313,50 @@ mod tests {
     }
 
     #[test]
+    fn the_stock_paths_are_the_four_a_value_plan_covers() {
+        assert_eq!(Endpoint::ALL.len(), 18);
+        for (endpoint, path, need) in [
+            (
+                Endpoint::StockSnapshotQuote,
+                "/stock/snapshot/quote",
+                "stock quotes (Stocks Value or better)",
+            ),
+            (
+                Endpoint::StockSnapshotOhlc,
+                "/stock/snapshot/ohlc",
+                "stock prices (Stocks Value or better)",
+            ),
+            (
+                Endpoint::StockHistoryEod,
+                "/stock/history/eod",
+                "stock end-of-day data",
+            ),
+            (
+                Endpoint::StockAtTimeQuote,
+                "/stock/at_time/quote",
+                "historical stock quotes (Stocks Value or better)",
+            ),
+        ] {
+            assert_eq!(endpoint.path(), path);
+            assert_eq!(endpoint.subscription_need(), need);
+            assert!(!endpoint.is_per_contract(), "{path}");
+        }
+        // Both need Stocks Standard: never asked for.
+        assert_eq!(Endpoint::from_path("/stock/snapshot/trade"), None);
+        assert_eq!(Endpoint::from_path("/stock/snapshot/market_value"), None);
+    }
+
+    #[test]
     fn history_endpoints_get_the_long_timeout() {
         assert!(Endpoint::OptionAtTimeQuote.is_history());
         assert!(Endpoint::IndexAtTimePrice.is_history());
         assert!(Endpoint::OptionListContractsQuote.is_history());
         assert!(Endpoint::OptionHistoryGreeksAll.is_history());
+        assert!(Endpoint::StockHistoryEod.is_history());
+        assert!(Endpoint::StockAtTimeQuote.is_history());
         assert!(!Endpoint::OptionSnapshotQuote.is_history());
+        assert!(!Endpoint::StockSnapshotQuote.is_history());
+        assert!(!Endpoint::StockSnapshotOhlc.is_history());
         assert!(!Endpoint::IndexHistoryEod.is_history());
         assert!(!Endpoint::MddsStatus.is_history());
     }

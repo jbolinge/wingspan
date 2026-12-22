@@ -367,6 +367,9 @@ async fn the_book_costs_one_whole_expiry_request_per_root_and_expiry() {
             ("/option/snapshot/quote", "SPX", "20261016") => json(&json!({"response": [
                 quote_entry("SPX", "2026-10-16", 6000.0, "PUT", 30.1, 30.9, "2026-09-01T10:14:00")
             ]})),
+            ("/option/snapshot/quote", "XSP", "20260918") => json(&json!({"response": [
+                quote_entry("XSP", "2026-09-18", 640.0, "PUT", 1.24, 1.26, "2026-09-01T10:14:00")
+            ]})),
             _ => text(472, "NO_DATA"),
         }
     })
@@ -374,7 +377,7 @@ async fn the_book_costs_one_whole_expiry_request_per_root_and_expiry() {
     let theta = client(&server);
     let mut legs = book();
     legs.push(contract("SPX", oct16, 6000, Right::Put));
-    // The same contract twice, and an XSP leg the app would have proxied.
+    // The same contract twice, and an XSP leg, which has quotes of its own.
     legs.push(contract("SPXW", sep18(), 6400, Right::Put));
     let mut xsp = contract("XSP", sep18(), 640, Right::Put);
     xsp.underlying = "XSP".into();
@@ -391,12 +394,13 @@ async fn the_book_costs_one_whole_expiry_request_per_root_and_expiry() {
         vec![
             "symbol=SPX&expiration=20261016&format=json",
             "symbol=SPXW&expiration=20260918&format=json",
+            "symbol=XSP&expiration=20260918&format=json",
         ],
         "one request per (root, expiry); never strike or right"
     );
-    assert_eq!(requests(&server).await.len(), 2, "nothing else, no greeks");
-    // Three SPXW legs (the duplicate once) and the SPX one.
-    assert_eq!(quotes.len(), 4);
+    assert_eq!(requests(&server).await.len(), 3, "nothing else, no greeks");
+    // Three SPXW legs (the duplicate once), the SPX one and the XSP one.
+    assert_eq!(quotes.len(), 5);
     let put = quotes
         .iter()
         .find(|q| q.contract == contract("SPXW", sep18(), 6400, Right::Put))
@@ -613,7 +617,7 @@ async fn every_status_code_becomes_its_sentence() {
     let err = client(&server).spot("SPX").await.unwrap_err();
     assert_eq!(
         err.to_string(),
-        "thetadata returned HTTP 471: your Theta Data subscription does not include real-time SPX index data (Indices Standard or Pro)"
+        "thetadata returned HTTP 471: your Theta Data subscription does not include real-time index data (Indices Standard or Pro)"
     );
 }
 

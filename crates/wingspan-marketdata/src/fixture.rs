@@ -556,6 +556,27 @@ impl FixtureSource {
     pub fn listed_expirations(&self, today: NaiveDate) -> Vec<ChainExpiry> {
         self.config.listed_expirations(today, &self.calendar)
     }
+
+    /// [`FixtureSource::listed_expirations`] of any symbol this source holds
+    /// (none for one it does not) — what the fake Theta Terminal lists.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn listed_expirations_of(
+        &self,
+        underlying: &str,
+        today: NaiveDate,
+    ) -> Vec<ChainExpiry> {
+        self.config_of(underlying)
+            .map(|config| config.listed_expirations(today, &self.calendar))
+            .unwrap_or_default()
+    }
+
+    /// The strikes `underlying` lists `dte` days out around a level of `spot`.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn strikes_of(&self, underlying: &str, spot: f64, dte: i64) -> Vec<Decimal> {
+        self.config_of(underlying)
+            .map(|config| config.strikes_around(spot, dte))
+            .unwrap_or_default()
+    }
 }
 
 impl FixtureConfig {

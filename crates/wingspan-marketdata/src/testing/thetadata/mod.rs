@@ -34,6 +34,14 @@
 //!   the real one (it would kill it) and is logged with no endpoint, so a
 //!   test can prove the client never asks for it.
 //!
+//! The option roots it serves are those of SPX, XSP and two stocks, ACME and
+//! AAPL (one surface under two names: the self-check asks for AAPL by name).
+//! On a stock snapshot `venue=nqb` is real time and refused on Stocks Value
+//! (403), or — with [`FakeTerminalConfig::delayed_nqb`], since it is not known
+//! which a real terminal does — answered 15 minutes late; `venue=utp_cta` is
+//! always 15 minutes late. Outside the session a stock's quote is absurdly
+//! wide, as the vendor's own sample is.
+//!
 //! Every price is synthesized from a [`FixtureSource`] (see
 //! [`FakeThetaTerminal::fixture`]), so a test computes its expectation from
 //! the same surface: `fixture.quote_at_spot(c, fixture.history_spot(T), T)`.
@@ -58,7 +66,9 @@ use serde_json::{json, Map, Value};
 use wingspan_core::calendar::{
     close_instant, is_trading_day, market_date, open_instant, previous_trading_day,
 };
-use wingspan_core::contract::{settlement_for_root, OptionContract, Right, Settlement};
+use wingspan_core::contract::{
+    is_index, settlement_for_root, underlying_of_root, OptionContract, Right, Settlement,
+};
 use wingspan_core::market::OptionQuote;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -150,6 +160,45 @@ impl FromStr for IndicesTier {
     }
 }
 
+/// The Stocks subscription the fake pretends to have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum StocksTier {
+    /// End-of-day reports only.
+    Free,
+    #[default]
+    Value,
+    Standard,
+    Pro,
+}
+
+impl StocksTier {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StocksTier::Free => "free",
+            StocksTier::Value => "value",
+            StocksTier::Standard => "standard",
+            StocksTier::Pro => "pro",
+        }
+    }
+}
+
+impl FromStr for StocksTier {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "free" => Ok(StocksTier::Free),
+            "value" => Ok(StocksTier::Value),
+            "standard" => Ok(StocksTier::Standard),
+            "pro" => Ok(StocksTier::Pro),
+            other => Err(format!(
+                "{other:?} is not a stocks tier (free, value, standard or pro)"
+            )),
+        }
+    }
+}
+
 /// An injected failure.
 #[derive(Debug, Clone)]
 pub enum Failure {
@@ -178,6 +227,13 @@ pub struct FakeTerminalConfig {
     pub history_anchor: Option<DateTime<Utc>>,
     pub options_tier: OptionsTier,
     pub indices_tier: IndicesTier,
+    pub stocks_tier: StocksTier,
+    /// On Stocks Value, answer `venue=nqb` 15 minutes late instead of
+    /// refusing it.
+    pub delayed_nqb: bool,
+    /// Symbols every endpoint refuses with a 403 (`XSP`: the hedge then has
+    /// only its SPXW proxy).
+    pub refused_symbols: Vec<String>,
     pub mdds: MddsStatus,
     pub latency: Duration,
 }
@@ -190,6 +246,9 @@ impl Default for FakeTerminalConfig {
             history_anchor: None,
             options_tier: OptionsTier::default(),
             indices_tier: IndicesTier::default(),
+            stocks_tier: StocksTier::default(),
+            delayed_nqb: false,
+            refused_symbols: Vec::new(),
             mdds: MddsStatus::Connected,
             latency: Duration::ZERO,
         }
@@ -217,6 +276,9 @@ const LOG_CAP: usize = 10_000;
 struct Inner {
     options_tier: OptionsTier,
     indices_tier: IndicesTier,
+    stocks_tier: StocksTier,
+    delayed_nqb: bool,
+    refused_symbols: BTreeSet<String>,
     mdds: MddsStatus,
     latency: Duration,
     /// The failure and how many more requests it applies to (`None`: until
@@ -287,7 +349,20 @@ impl FakeThetaTerminal {
 
     async fn serve(server: MockServer, config: FakeTerminalConfig) -> Self {
         let anchor = config.history_anchor.unwrap_or_else(|| config.clock.now());
-        let fixture = FixtureSource::new(config.fixture)
+        let mut fixture = FixtureSource::new(config.fixture);
+        for extra in [
+            FixtureConfig::xsp(),
+            FixtureConfig::acme(),
+            FixtureConfig {
+                underlying: "AAPL".to_string(),
+                ..FixtureConfig::acme()
+            },
+        ] {
+            if fixture.config_of(&extra.underlying).is_none() {
+                fixture = fixture.with_symbol(extra);
+            }
+        }
+        let fixture = fixture
             .with_clock(config.clock.clone())
             .with_history_anchor(anchor);
         let state = Arc::new(FakeState {
@@ -296,6 +371,13 @@ impl FakeThetaTerminal {
             inner: Mutex::new(Inner {
                 options_tier: config.options_tier,
                 indices_tier: config.indices_tier,
+                stocks_tier: config.stocks_tier,
+                delayed_nqb: config.delayed_nqb,
+                refused_symbols: config
+                    .refused_symbols
+                    .iter()
+                    .map(|s| s.to_ascii_uppercase())
+                    .collect(),
                 mdds: config.mdds,
                 latency: config.latency,
                 failures: HashMap::new(),
@@ -323,7 +405,8 @@ impl FakeThetaTerminal {
     }
 
     /// The exact source every price is synthesized from:
-    /// `FixtureSource::new(config.fixture).with_clock(config.clock).with_history_anchor(anchor)`.
+    /// `FixtureSource::new(config.fixture)`, XSP, ACME and AAPL, all on
+    /// `config.clock` and the history anchor.
     #[must_use]
     pub fn fixture(&self) -> &FixtureSource {
         &self.state.fixture
@@ -335,6 +418,23 @@ impl FakeThetaTerminal {
 
     pub fn set_indices_tier(&self, tier: IndicesTier) {
         self.state.inner().indices_tier = tier;
+    }
+
+    pub fn set_stocks_tier(&self, tier: StocksTier) {
+        self.state.inner().stocks_tier = tier;
+    }
+
+    /// See [`FakeTerminalConfig::delayed_nqb`].
+    pub fn set_delayed_nqb(&self, delayed: bool) {
+        self.state.inner().delayed_nqb = delayed;
+    }
+
+    /// Refuse (403) every request that names `symbol`, on any endpoint.
+    pub fn refuse_symbol(&self, symbol: &str) {
+        self.state
+            .inner()
+            .refused_symbols
+            .insert(symbol.to_ascii_uppercase());
     }
 
     pub fn set_mdds(&self, status: MddsStatus) {
@@ -453,9 +553,34 @@ impl FakeState {
         self.inner().indices_tier
     }
 
+    pub(crate) fn stocks_tier(&self) -> StocksTier {
+        self.inner().stocks_tier
+    }
+
+    /// The underlying of `root` and the root's settlement, when the fake
+    /// serves it.
+    pub(crate) fn served(&self, root: &str) -> Option<(String, Settlement)> {
+        let underlying = underlying_of_root(root)?;
+        self.fixture.config_of(&underlying)?;
+        let settlement = settlement_for_root(&underlying, root)?;
+        Some((underlying, settlement))
+    }
+
+    /// The synthetic level of a served `underlying` at `at`.
+    pub(crate) fn spot_of(&self, underlying: &str, at: DateTime<Utc>) -> f64 {
+        self.fixture
+            .history_spot_of(underlying, at)
+            .unwrap_or_default()
+    }
+
+    /// Whether the fake has `symbol` as an index (or, `index` false, a stock).
+    pub(crate) fn has_symbol(&self, symbol: &str, index: bool) -> bool {
+        is_index(symbol) == index && self.fixture.config_of(symbol).is_some()
+    }
+
     /// The contracts of `(root, expiry)` at `at`: the fixture's strikes
     /// around the synthetic spot at `at`, plus any registered ones, both
-    /// rights. Empty for a root other than SPX/SPXW or an expiry before
+    /// rights. Empty for a root the fake does not serve or an expiry before
     /// `at`'s market date.
     pub(crate) fn contracts_for(
         &self,
@@ -463,19 +588,20 @@ impl FakeState {
         expiry: NaiveDate,
         at: DateTime<Utc>,
     ) -> Vec<OptionContract> {
-        let Some(settlement) = settlement_for_root("SPX", root) else {
+        let Some((underlying, settlement)) = self.served(root) else {
             return Vec::new();
         };
         let today = market_date(at);
         if expiry < today {
             return Vec::new();
         }
-        let spot = self.fixture.history_spot(at);
-        let mut strikes: BTreeSet<Decimal> =
-            FixtureSource::chain_strikes_around(spot, (expiry - today).num_days())
-                .into_iter()
-                .map(|k| k.normalize())
-                .collect();
+        let spot = self.spot_of(&underlying, at);
+        let mut strikes: BTreeSet<Decimal> = self
+            .fixture
+            .strikes_of(&underlying, spot, (expiry - today).num_days())
+            .into_iter()
+            .map(|k| k.normalize())
+            .collect();
         for contract in &self.inner().registered {
             if contract.root == root && contract.expiry == expiry {
                 strikes.insert(contract.strike.normalize());
@@ -485,7 +611,7 @@ impl FakeState {
         for strike in strikes {
             for right in [Right::Call, Right::Put] {
                 out.push(OptionContract {
-                    underlying: "SPX".to_string(),
+                    underlying: underlying.clone(),
                     root: root.to_string(),
                     expiry,
                     settlement,
@@ -531,9 +657,9 @@ impl FakeState {
     }
 
     fn allowed(&self, endpoint: Endpoint) -> bool {
-        let (options, indices) = {
+        let (options, indices, stocks) = {
             let inner = self.inner();
-            (inner.options_tier, inner.indices_tier)
+            (inner.options_tier, inner.indices_tier, inner.stocks_tier)
         };
         match endpoint {
             // The vendor's Index Data access table: VALUE has "Price" (the
@@ -542,6 +668,9 @@ impl FakeState {
             // standard`. So on Indices Value the live spot is refused.
             Endpoint::IndexSnapshotPrice => indices >= IndicesTier::Standard,
             Endpoint::IndexAtTimePrice => indices >= IndicesTier::Value,
+            Endpoint::StockSnapshotQuote
+            | Endpoint::StockSnapshotOhlc
+            | Endpoint::StockAtTimeQuote => stocks >= StocksTier::Value,
             Endpoint::OptionSnapshotGreeksFirstOrder | Endpoint::OptionHistoryGreeksFirstOrder => {
                 options >= OptionsTier::Standard
             }
@@ -553,16 +682,26 @@ impl FakeState {
     }
 
     /// The terminal's 403 for an endpoint above the configured tier.
-    fn refusal(&self, endpoint: Endpoint) -> ResponseTemplate {
-        let (options, indices) = {
+    pub(crate) fn refusal(&self, endpoint: Endpoint) -> ResponseTemplate {
+        let (options, indices, stocks) = {
             let inner = self.inner();
-            (inner.options_tier, inner.indices_tier)
+            (inner.options_tier, inner.indices_tier, inner.stocks_tier)
         };
         let (family, need, have) = match endpoint {
             Endpoint::IndexSnapshotPrice => ("index", "standard", indices.as_str()),
             Endpoint::IndexAtTimePrice | Endpoint::IndexHistoryEod => {
                 ("index", "value", indices.as_str())
             }
+            Endpoint::StockSnapshotQuote | Endpoint::StockSnapshotOhlc
+                if stocks >= StocksTier::Value =>
+            {
+                // The venue, not the endpoint: `nqb` is real time.
+                ("stock", "standard", stocks.as_str())
+            }
+            Endpoint::StockSnapshotQuote
+            | Endpoint::StockSnapshotOhlc
+            | Endpoint::StockHistoryEod
+            | Endpoint::StockAtTimeQuote => ("stock", "value", stocks.as_str()),
             Endpoint::OptionSnapshotGreeksAll | Endpoint::OptionHistoryGreeksAll => {
                 ("option", "professional", options.as_str())
             }
@@ -656,12 +795,20 @@ impl FakeState {
         if self.inner().mdds != MddsStatus::Connected {
             return (text(474, "DISCONNECTED"), delay);
         }
-        if !self.allowed(endpoint) {
+        let refused = params
+            .symbols()
+            .iter()
+            .any(|s| self.inner().refused_symbols.contains(s));
+        if refused || !self.allowed(endpoint) {
             return (self.refusal(endpoint), delay);
         }
         let answer = match endpoint {
             Endpoint::IndexSnapshotPrice => self.index_price(params),
-            Endpoint::IndexHistoryEod => self.index_eod(params),
+            Endpoint::IndexHistoryEod => self.eod(params, true),
+            Endpoint::StockHistoryEod => self.eod(params, false),
+            Endpoint::StockSnapshotQuote | Endpoint::StockSnapshotOhlc => {
+                self.stock_snapshot(endpoint, params)
+            }
             Endpoint::OptionListExpirations => self.list_expirations(params),
             Endpoint::OptionSnapshotQuote
             | Endpoint::OptionSnapshotOhlc
@@ -670,6 +817,7 @@ impl FakeState {
             | Endpoint::OptionSnapshotGreeksAll => self.option_snapshot(endpoint, params),
             Endpoint::MddsStatus
             | Endpoint::IndexAtTimePrice
+            | Endpoint::StockAtTimeQuote
             | Endpoint::OptionListContractsQuote
             | Endpoint::OptionAtTimeQuote
             | Endpoint::OptionHistoryGreeksFirstOrder
@@ -688,27 +836,72 @@ impl FakeState {
 
     fn index_price(&self, params: &Params) -> Result<Vec<Value>, ResponseTemplate> {
         let symbol = params.symbol()?;
-        if symbol != "SPX" {
+        if !self.has_symbol(&symbol, true) {
             return Err(no_data());
         }
         let (at, _) = snapshot_instant(self.now());
-        let spot = round_cents(self.fixture.history_spot(at));
+        let spot = round_cents(self.spot_of(&symbol, at));
         Ok(vec![json!({
-            "symbol": "SPX",
+            "symbol": symbol,
             "price": spot,
             "timestamp": ny(at),
             "ext": 0,
         })])
     }
 
-    /// `/index/history/eod`: one row per trading day of `start_date..=end_date`
+    /// `/stock/snapshot/{quote,ohlc}`: a two-cent market around the price in
+    /// the session, an absurd one after it; the day bar's close is the price
+    /// either way.
+    fn stock_snapshot(
+        &self,
+        endpoint: Endpoint,
+        params: &Params,
+    ) -> Result<Vec<Value>, ResponseTemplate> {
+        let symbol = params.symbol()?;
+        let real_time = params.venue()?;
+        let (tier, delayed_nqb) = {
+            let inner = self.inner();
+            (inner.stocks_tier, inner.delayed_nqb)
+        };
+        if real_time && tier == StocksTier::Value && !delayed_nqb {
+            return Err(self.refusal(endpoint));
+        }
+        if !self.has_symbol(&symbol, false) {
+            return Err(no_data());
+        }
+        let late = !real_time || tier == StocksTier::Value;
+        let seen = self.now() - chrono::Duration::minutes(if late { 15 } else { 0 });
+        let (at, live) = snapshot_instant(seen);
+        let price = round_cents(self.spot_of(&symbol, at));
+        let mut row = if endpoint == Endpoint::StockSnapshotOhlc {
+            let open = open_instant(market_date(at)).with_timezone(&Utc);
+            let open = round_cents(self.spot_of(&symbol, open));
+            json!({
+                "timestamp": ny(at),
+                "open": open, "high": open.max(price), "low": open.min(price), "close": price,
+                "volume": 1_000_000, "count": 5_000, "ext": 0,
+            })
+        } else if live {
+            stock_quote_row(price, at, true)
+        } else {
+            // The evening session runs to 20:00.
+            stock_quote_row(price, seen.min(at + chrono::Duration::hours(4)), false)
+        };
+        row["symbol"] = json!(symbol);
+        Ok(vec![row])
+    }
+
+    /// `/index/history/eod`, `/stock/history/eod`: one row per trading day of `start_date..=end_date`
     /// whose report exists (it is generated at 17:15 New York).
-    fn index_eod(&self, params: &Params) -> Result<Vec<Value>, ResponseTemplate> {
+    fn eod(&self, params: &Params, index: bool) -> Result<Vec<Value>, ResponseTemplate> {
         let symbol = params.symbol()?;
         let start = params.date("start_date")?;
         let end = params.date("end_date")?;
-        if symbol != "SPX" {
+        if !self.has_symbol(&symbol, index) {
             return Err(no_data());
+        }
+        if !index && start < first_date_stocks(self.stocks_tier(), true) {
+            return Err(self.refusal(Endpoint::StockHistoryEod));
         }
         let now = self.now();
         let today = market_date(now);
@@ -721,8 +914,8 @@ impl FakeState {
             if is_trading_day(day) && reported {
                 let open_at = open_instant(day).with_timezone(&Utc);
                 let close_at = close_instant(day).with_timezone(&Utc);
-                let open = round_cents(self.fixture.history_spot(open_at));
-                let close = round_cents(self.fixture.history_spot(close_at));
+                let open = round_cents(self.spot_of(&symbol, open_at));
+                let close = round_cents(self.spot_of(&symbol, close_at));
                 let created = day.and_time(report_time);
                 rows.push(json!({
                     "created": format!("{}", created.format("%Y-%m-%dT%H:%M:%S%.3f")),
@@ -751,13 +944,13 @@ impl FakeState {
     /// 2012).
     fn list_expirations(&self, params: &Params) -> Result<Vec<Value>, ResponseTemplate> {
         let root = params.symbol()?;
-        if settlement_for_root("SPX", &root).is_none() {
+        let Some((underlying, _)) = self.served(&root) else {
             return Err(no_data());
-        }
+        };
         let today = market_date(self.now());
         let mut expiries: BTreeSet<NaiveDate> = self
             .fixture
-            .listed_expirations(today)
+            .listed_expirations_of(&underlying, today)
             .into_iter()
             .filter(|e| e.root == root)
             .map(|e| e.expiry)
@@ -785,7 +978,10 @@ impl FakeState {
         // on its own expiry date ("there won't be data the same day").
         let (now, live) = snapshot_instant(self.now());
         let session = market_date(now);
-        let am = settlement_for_root("SPX", &root) == Some(Settlement::Am);
+        let Some((underlying, settlement)) = self.served(&root) else {
+            return Err(no_data());
+        };
+        let am = settlement == Settlement::Am;
         if expiry == session && (am || !live) {
             return Err(no_data());
         }
@@ -793,7 +989,7 @@ impl FakeState {
         if contracts.is_empty() {
             return Err(no_data());
         }
-        let spot = self.fixture.history_spot(now);
+        let spot = self.spot_of(&underlying, now);
         let today = market_date(now);
         let oi_stamp =
             ny_naive(today.and_time(NaiveTime::from_hms_opt(6, 30, 0).unwrap_or_default()));
@@ -804,7 +1000,7 @@ impl FakeState {
                 let data = match endpoint {
                     Endpoint::OptionSnapshotOhlc => {
                         let k = strike_int(c);
-                        let volume = ((k / 5) % 11) * 17;
+                        let volume = q.volume.map_or(((k / 5) % 11) * 17, u64::cast_signed);
                         let mark = decimal_f64(q.mark);
                         json!({
                             "open": mark, "high": mark, "low": mark, "close": mark,
@@ -815,7 +1011,9 @@ impl FakeState {
                     Endpoint::OptionSnapshotOpenInterest => {
                         let k = strike_int(c);
                         json!({
-                            "open_interest": ((k / 5) % 13) * 101,
+                            "open_interest": q
+                                .open_interest
+                                .map_or(((k / 5) % 13) * 101, u64::cast_signed),
                             "timestamp": oi_stamp.clone(),
                             "ext": 0,
                         })
@@ -850,26 +1048,47 @@ pub(crate) fn snapshot_instant(now: DateTime<Utc>) -> (DateTime<Utc>, bool) {
     (close_instant(previous).with_timezone(&Utc), false)
 }
 
-/// SPXW: the ten weekdays before `today`; SPX: the three third Fridays
-/// before it.
+/// The expired expirations the real list still carries: SPXW and XSP, the ten
+/// weekdays before `today`; SPX, the three third Fridays before it; a stock,
+/// the three Fridays before it.
 fn past_expirations(root: &str, today: NaiveDate) -> Vec<NaiveDate> {
+    let daily = matches!(root, "SPXW" | "XSP");
     let mut out = Vec::new();
     let mut day = today;
     for _ in 0..200 {
         let Some(prev) = day.pred_opt() else { break };
         day = prev;
-        let weekday = !matches!(day.weekday(), Weekday::Sat | Weekday::Sun);
-        let third_friday = day.weekday() == Weekday::Fri && (15..=21).contains(&day.day());
-        match root {
-            "SPXW" if weekday => out.push(day),
-            "SPX" if third_friday => out.push(day),
-            _ => {}
+        let friday = day.weekday() == Weekday::Fri;
+        let listed = match root {
+            _ if daily => !matches!(day.weekday(), Weekday::Sat | Weekday::Sun),
+            "SPX" => friday && (15..=21).contains(&day.day()),
+            _ => friday,
+        };
+        if listed {
+            out.push(day);
         }
-        if (root == "SPXW" && out.len() >= 10) || (root == "SPX" && out.len() >= 3) {
+        if out.len() >= if daily { 10 } else { 3 } {
             break;
         }
     }
     out
+}
+
+/// One stock quote row (no `symbol`: the at-time endpoint has none): a cent
+/// either side of `price`, or — `tight` false, after hours — half and one and
+/// a half times it.
+pub(crate) fn stock_quote_row(price: f64, ts: DateTime<Utc>, tight: bool) -> Value {
+    let (bid, ask) = if tight {
+        (price - 0.01, price + 0.01)
+    } else {
+        (price * 0.5, price * 1.5)
+    };
+    json!({
+        "timestamp": ny(ts),
+        "bid_size": 3, "bid_exchange": 7, "bid": round_cents(bid), "bid_condition": 0,
+        "ask_size": 2, "ask_exchange": 7, "ask": round_cents(ask), "ask_condition": 0,
+        "ext": 0,
+    })
 }
 
 fn strike_int(contract: &OptionContract) -> i64 {
@@ -905,6 +1124,16 @@ impl Params {
             .map(|s| s.trim().to_ascii_uppercase())
             .filter(|s| !s.is_empty())
             .ok_or_else(|| invalid("symbol is required"))
+    }
+
+    /// Whether `venue` is the real-time one: `nqb` (the default) or
+    /// `utp_cta`; anything else → 473.
+    pub(crate) fn venue(&self) -> Result<bool, ResponseTemplate> {
+        match self.get("venue") {
+            None | Some("nqb") => Ok(true),
+            Some("utp_cta") => Ok(false),
+            Some(other) => Err(invalid(&format!("venue={other} is not a venue"))),
+        }
     }
 
     /// `YYYYMMDD` or `YYYY-MM-DD`; missing or malformed → 473.
@@ -1031,6 +1260,19 @@ pub(crate) fn first_date_indices(tier: IndicesTier) -> NaiveDate {
         IndicesTier::Standard => NaiveDate::from_ymd_opt(2022, 1, 1).unwrap_or_default(),
         IndicesTier::Pro => NaiveDate::from_ymd_opt(2017, 1, 1).unwrap_or_default(),
     }
+}
+
+/// The first date the Stocks tier serves history for; `eod` is the end-of-day
+/// report, which every tier has.
+pub(crate) fn first_date_stocks(tier: StocksTier, eod: bool) -> NaiveDate {
+    match tier {
+        StocksTier::Free if !eod => Some(NaiveDate::MAX),
+        StocksTier::Free => NaiveDate::from_ymd_opt(2023, 6, 1),
+        StocksTier::Value => NaiveDate::from_ymd_opt(2021, 1, 1),
+        StocksTier::Standard => NaiveDate::from_ymd_opt(2016, 1, 1),
+        StocksTier::Pro => NaiveDate::from_ymd_opt(2012, 6, 1),
+    }
+    .unwrap_or_default()
 }
 
 /// An instant as the terminal prints it: New York wall time, milliseconds,
@@ -1340,6 +1582,11 @@ mod tests {
         assert!("gold".parse::<OptionsTier>().is_err());
         assert_eq!("none".parse::<IndicesTier>(), Ok(IndicesTier::None));
         assert_eq!(IndicesTier::Value.as_str(), "value");
+        for tier in ["free", "value", "standard", "pro"] {
+            assert_eq!(tier.parse::<StocksTier>().unwrap().as_str(), tier);
+        }
+        assert!("none".parse::<StocksTier>().is_err());
+        assert_eq!(StocksTier::default(), StocksTier::Value);
         assert!(IndicesTier::None < IndicesTier::Value);
         assert!(OptionsTier::Value < OptionsTier::Pro);
     }
@@ -1359,6 +1606,10 @@ mod tests {
                 NaiveDate::from_ymd_opt(2026, 6, 19).unwrap(),
             ]
         );
+        assert_eq!(past_expirations("XSP", today), spxw);
+        let acme = past_expirations("ACME", today);
+        assert_eq!(acme.len(), 3);
+        assert!(acme.iter().all(|d| d.weekday() == Weekday::Fri));
     }
 
     fn is_weekday(d: NaiveDate) -> bool {

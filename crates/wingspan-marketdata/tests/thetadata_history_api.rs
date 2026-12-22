@@ -325,16 +325,16 @@ async fn every_quote_of_a_mixed_book_is_stamped_at_and_unreachable_ones_are_skip
         spxw(feb20(), dec!(7750), Right::Put),
         spxw(feb20(), dec!(7800), Right::Call),
         spxw(day(2026, 3, 20), dec!(7500), Right::Put),
-        // Expired before `at`: not asked about. XSP: never asked of the terminal.
+        // Expired before `at`: not asked about. XSP: asked under its own root.
         spxw(day(2026, 1, 9), dec!(7750), Right::Put),
         xsp,
     ];
     let quotes = td.quotes_at(&book, winter()).await.unwrap();
-    assert_eq!(quotes.len(), 3);
+    assert_eq!(quotes.len(), 4);
     assert!(quotes.iter().all(|q| q.as_of == winter()));
     // One request per contract that can be asked about; none for the
-    // expired leg or the XSP one.
-    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 3);
+    // expired leg.
+    assert_eq!(count(&fake, Endpoint::OptionAtTimeQuote), 4);
     assert!(raw_queries(&fake, Endpoint::OptionAtTimeQuote)
         .iter()
         .all(|q| q.contains("&strike=") && q.contains("&right=")));
@@ -502,14 +502,19 @@ async fn a_single_contract_answer_only_ever_quotes_that_contract() {
 async fn a_book_with_nothing_to_ask_is_empty_without_a_request() {
     let fake = FakeThetaTerminal::start().await;
     let td = client(&fake, GreeksMode::Computed);
+    let expired = spxw(day(2026, 1, 9), dec!(7750), Right::Put);
+    assert!(td.quotes_at(&[expired], winter()).await.unwrap().is_empty());
+    assert!(td.quotes_at(&[], winter()).await.unwrap().is_empty());
+    assert!(fake.requests().is_empty());
+    // An XSP leg is something to ask: one contract, under its own root.
     let mut xsp = spxw(feb20(), dec!(775), Right::Put);
     xsp.underlying = "XSP".into();
     xsp.root = "XSP".into();
-    assert!(td.quotes_at(&[xsp], winter()).await.unwrap().is_empty());
-    assert!(td.quotes_at(&[], winter()).await.unwrap().is_empty());
-    assert!(fake.requests().is_empty());
-    let err = td.expirations_at("XSP", winter()).await.unwrap_err();
-    assert!(matches!(err, MarketDataError::Unsupported { .. }), "{err}");
+    assert_eq!(td.quotes_at(&[xsp], winter()).await.unwrap().len(), 1);
+    assert!(raw_queries(&fake, Endpoint::OptionAtTimeQuote)[0]
+        .starts_with("symbol=XSP&expiration=20260220&strike=775.000&right=put"));
+    let listed = td.expirations_at("XSP", winter()).await.unwrap();
+    assert!(listed.iter().all(|e| e.root == "XSP"));
 }
 
 // ------------------------------------------------------------- listing
@@ -1009,8 +1014,13 @@ async fn the_close_is_the_eod_close_and_a_closed_day_is_none() {
         .is_some());
     assert_eq!(count(&fake, Endpoint::IndexHistoryEod), 3);
 
-    // XSP settles off its SPX proxy, not off this.
-    assert_eq!(td.close_on("XSP", day(2026, 1, 14)).await.unwrap(), None);
+    // XSP's close is its own, kept apart from SPX's.
+    let xsp = td.close_on("XSP", day(2026, 1, 14)).await.unwrap().unwrap();
+    let want = fake
+        .fixture()
+        .history_spot_of("XSP", close_instant(day(2026, 1, 14)).with_timezone(&Utc))
+        .unwrap();
+    assert_relative_eq!(xsp, want, epsilon = 1e-9);
 }
 
 /// Today's EOD report is generated at 17:15 New York. Before it, whatever a

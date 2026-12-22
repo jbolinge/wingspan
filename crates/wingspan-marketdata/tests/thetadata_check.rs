@@ -90,6 +90,15 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
             "one contract's quote at 12:00 on 2026-08-28 (timing), SPXW 2026-09-04 7750 call",
             "one contract's historical greeks at 12:00 on 2026-08-28 (timing), SPXW 2026-09-04 \
              7750 call",
+            // 30–37, optional: XSP on its own, and a stock.
+            "XSP live price",
+            "XSP expirations",
+            "option quotes, XSP 2026-09-08",
+            "AAPL quote, venue nqb, real time (recorded)",
+            "AAPL quote, venue utp_cta, delayed (recorded)",
+            "AAPL close on 2026-08-28",
+            "AAPL quote at 12:00 on 2026-08-28",
+            "option quotes, AAPL 2026-09-18",
         ]
     );
     for (i, check) in report.checks.iter().enumerate() {
@@ -120,6 +129,22 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
                      PROFESSIONAL subscription, but you only have a STANDARD subscription"
                 )),
                 "{check:#?}"
+            );
+        } else if check.name.starts_with("AAPL quote, venue nqb") {
+            // Stocks Value: the real-time venue is refused, in its own words.
+            assert_eq!(check.outcome, CheckOutcome::Pass, "{check:#?}");
+            assert_eq!(check.status, Some(403));
+            assert_eq!(check.query, "symbol=AAPL&venue=nqb&format=json");
+            assert!(check
+                .answer
+                .as_deref()
+                .is_some_and(|a| a.contains("only have a VALUE subscription")));
+        } else if check.name.starts_with("AAPL quote, venue utp_cta") {
+            assert_eq!(check.status, Some(200));
+            let detail = check.detail.as_deref().unwrap();
+            assert!(
+                detail.contains("stamped 2026-08-31 11:45:00, 15 min old"),
+                "{detail}"
             );
         } else if check.name.ends_with("recorded)") {
             // The index before its first date, and at the bell itself: a
@@ -536,7 +561,7 @@ async fn no_terminal_is_one_sentence_and_every_other_check_skipped() {
     let report = client(&url, GreeksMode::Computed).self_check().await;
     assert!(!report.passed());
     assert_eq!(report.mdds, None);
-    assert_eq!(report.checks.len(), 29);
+    assert_eq!(report.checks.len(), 37);
     assert_eq!(report.checks[0].status, None);
     assert_eq!(
         report.checks[0].detail.as_deref(),
