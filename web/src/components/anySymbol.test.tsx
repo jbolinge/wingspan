@@ -96,6 +96,40 @@ describe('SymbolBox', () => {
     expect(box()).toHaveValue('')
   })
 
+  it('selects its text after a switch and after Escape, so the next symbol replaces it', async () => {
+    const user = userEvent.setup()
+    renderWithClient(<Box />)
+    await user.type(box(), 'acme{Enter}')
+    await waitFor(() => expect(useAppStore.getState().group).toBe('ACME'))
+    await waitFor(() => expect(box()).not.toHaveAttribute('readonly'))
+    expect(box()).toHaveFocus()
+    await user.keyboard('zz')
+    expect(box()).toHaveValue('ZZ')
+    // Once closes the list (if open), once more drops the draft.
+    await user.keyboard('{Escape}{Escape}')
+    expect(box()).toHaveValue('ACME')
+    await user.keyboard('spx{Enter}')
+    await waitFor(() => expect(useAppStore.getState().group).toBe('SPX'))
+    await waitFor(() => expect(box()).toHaveValue(''))
+  })
+
+  it.each(['xsp', '$XSP'])('opens the XSP chain on %s, from SPX and from a stock', async (typed) => {
+    const user = userEvent.setup()
+    renderWithClient(<Box />)
+    await user.type(box(), `${typed}{Enter}`)
+    await waitFor(() => expect(useAppStore.getState().model.underlying).toBe('XSP'))
+    await waitFor(() => expect(box()).toHaveValue(''))
+    await user.keyboard('spxw{Enter}')
+    await waitFor(() => expect(useAppStore.getState().model.underlying).toBe('SPX'))
+    await waitFor(() => expect(box()).toHaveValue(''))
+    await user.keyboard('acme{Enter}')
+    await waitFor(() => expect(useAppStore.getState().group).toBe('ACME'))
+    await waitFor(() => expect(box()).not.toHaveAttribute('readonly'))
+    await user.keyboard(`${typed}{Enter}`)
+    await waitFor(() => expect(useAppStore.getState().group).toBe('SPX'))
+    await waitFor(() => expect(useAppStore.getState().model.underlying).toBe('XSP'))
+  })
+
   it('offers a symbol that only has parked model legs', async () => {
     const user = userEvent.setup()
     useAppStore.getState().adoptGroup('MSFT')

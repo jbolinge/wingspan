@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEventStream } from './api/events'
 import {
+  forgetRefusedSwitches,
   useGraphDatePrune,
   useGroupHandover,
   useGroupReady,
@@ -71,6 +73,12 @@ export default function App() {
   const positionsRef = useRef<HTMLElement>(null)
 
   useEffect(() => applyTheme(theme), [theme])
+
+  // A refused switch of symbol is shared by the controls of every tab, so one
+  // answered after the tab was changed still shows. One already read goes with
+  // the tab it was shown on.
+  const client = useQueryClient()
+  useEffect(() => () => forgetRefusedSwitches(client), [client, tab])
 
   // Esc brings the dashboard back around a maximized graph. A modal on top
   // swallows Esc first (capture + stopPropagation), so this never closes

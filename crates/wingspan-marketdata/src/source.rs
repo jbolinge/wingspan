@@ -7,6 +7,8 @@
 //! `LIVE · Schwab` for the spot and `OFFLINE · statement marks` for the quotes
 //! at the same time.
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use chrono::{Datelike, NaiveDate, Weekday};
 use rust_decimal::Decimal;
@@ -115,6 +117,18 @@ pub trait OptionQuoteSource: std::fmt::Debug + Send + Sync {
     /// fewer than requested is normal (and reported); returning an error means
     /// the provider itself failed and the chain should fall through.
     async fn quotes(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>>;
+
+    /// [`OptionQuoteSource::quotes`], told which of `contracts` are there for
+    /// put-call parity only: their greeks are shown nowhere, so a source that
+    /// pays extra for greeks need not fetch them. Default: no difference.
+    async fn quotes_for(
+        &self,
+        contracts: &[OptionContract],
+        parity_only: &BTreeSet<OptionContract>,
+    ) -> Result<Vec<OptionQuote>> {
+        let _ = parity_only;
+        self.quotes(contracts).await
+    }
 
     fn health(&self) -> Health;
 

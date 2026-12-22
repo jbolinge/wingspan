@@ -310,6 +310,9 @@ pub enum DemoPrices {
     /// SPX alone: a provider with no XSP data, so every XSP number is the
     /// SPXW ÷ 10 fallback. For tests of that path.
     SpxOnly,
+    /// [`DemoPrices::SpxOnly`] with no history provider either: a close the
+    /// app did not record stays unknown, and there is no time travel.
+    SpxOnlyNoHistory,
 }
 
 /// The demo provider set with its two clocks told apart.
@@ -333,7 +336,9 @@ pub fn demo_with(
     // source's own clock, they are told the instant.
     let source = match prices {
         DemoPrices::Full => FixtureSource::demo(),
-        DemoPrices::SpxOnly => FixtureSource::new(FixtureConfig::default()),
+        DemoPrices::SpxOnly | DemoPrices::SpxOnlyNoHistory => {
+            FixtureSource::new(FixtureConfig::default())
+        }
     };
     let fixture = Arc::new(
         source
@@ -341,8 +346,11 @@ pub fn demo_with(
             .with_history_anchor(base.now()),
     );
     registry.both(fixture.clone());
-    let history: Arc<dyn HistorySource> = fixture;
-    registry.history(history.clone());
+    let mut history: Vec<Arc<dyn HistorySource>> = Vec::new();
+    if prices != DemoPrices::SpxOnlyNoHistory {
+        registry.history(fixture.clone());
+        history.push(fixture);
+    }
     let clock = valuation;
     Providers {
         registry,
@@ -356,7 +364,7 @@ pub fn demo_with(
         statement: Arc::new(ReloadableStatementIv::default()),
         cache: Arc::new(CachedSnapshot::open(state_dir).with_clock(clock.clone())),
         closes: Arc::new(Closes::open(state_dir)),
-        history: vec![history],
+        history,
         notes: vec![(
             provider::FIXTURE,
             "demo mode: prices are synthetic, not market data".to_string(),

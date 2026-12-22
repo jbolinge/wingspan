@@ -19,8 +19,8 @@ use wingspan_app::state::{
     AppOptions, AppState, SavedSourcePolicy, ServerEvent, TradesChangedReason,
 };
 use wingspan_app::{active_underlying, demo, dto, service};
-use wingspan_marketdata::testing::thetadata::FakeThetaTerminal;
-use wingspan_marketdata::Clock;
+use wingspan_marketdata::testing::thetadata::{fake_now, FakeTerminalConfig, FakeThetaTerminal};
+use wingspan_marketdata::{Clock, FixedClock};
 
 // ------------------------------------------------------------------ helpers
 
@@ -44,6 +44,16 @@ fn ny(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Utc> {
 
 fn demo_csv() -> PathBuf {
     demo::demo_book_root().join("legs.csv")
+}
+
+/// A clock a test moves.
+#[derive(Debug)]
+struct Step(Mutex<DateTime<Utc>>);
+
+impl Clock for Step {
+    fn now(&self) -> DateTime<Utc> {
+        *self.0.lock().unwrap()
+    }
 }
 
 /// The bundled demo book on the demo market.
@@ -604,16 +614,133 @@ async fn an_expired_acme_leg_settles_on_the_backfilled_close() {
     );
 }
 
+/// On AAPL over the bell the app files no SPX close, so coming back to SPX
+/// asks the history source for it, as it does for a stock.
+#[tokio::test]
+async fn an_spx_leg_that_expired_while_acme_was_active_settles_on_the_official_close() {
+    let dir = demo::scratch_dir();
+    let csv = dir.join("legs.csv");
+    std::fs::write(
+        &csv,
+        "Trade,Side,Qty,Opened,Open Price,Status,Expiry,OCC Symbol\n\
+         Mix,SELL,1,2026-08-10,3.00,Open,2026-08-31,SPXW260831P7800\n\
+         Mix,SELL,1,2026-08-10,3.00,Open,2026-10-16,SPXW261016P7000\n",
+    )
+    .unwrap();
+    let clock = Arc::new(Step(Mutex::new(ny(2026, 8, 31, 15, 0))));
+    let mut options = demo::demo_options();
+    options.valuation_date = None;
+    options.clock = clock.clone();
+    options.source_override = Some(SourceRef::Csv { path: csv });
+    let state = AppState::build(demo::demo_config(dir), options)
+        .await
+        .unwrap();
+    let ledger = state.closes().for_underlying("SPX");
+    let expiry = day(2026, 8, 31);
+    assert!(!ledger.print_at(expiry, None).unwrap().is_final);
+
+    switched(&state, "ACME").await;
+    *clock.0.lock().unwrap() = ny(2026, 9, 1, 11, 0);
+    service::reload(&state).await.unwrap();
+    assert!(!ledger.has_final_at(expiry, None), "nothing recorded it");
+    switched(&state, "SPX").await;
+
+    let close = ledger.print_at(expiry, None).unwrap();
+    assert!(close.is_final);
+    assert_eq!(close.seen, Some(ny(2026, 8, 31, 16, 0)));
+    let trades = wire(&service::trades(&state).unwrap());
+    assert!(
+        !trades
+            .to_string()
+            .contains("expired_leg_unknown_settlement"),
+        "{trades}"
+    );
+}
+
+/// 16:05 on Stocks Value: the terminal still serves the 15:50 price. It is
+/// neither filed nor settled on as the session's close.
+#[tokio::test]
+async fn a_delayed_stock_price_after_the_bell_is_not_filed_as_the_close() {
+    let now = ny(2026, 8, 31, 16, 5);
+    let fake = FakeThetaTerminal::start_with(FakeTerminalConfig {
+        clock: Arc::new(FixedClock(now)),
+        history_anchor: Some(fake_now()),
+        ..FakeTerminalConfig::default()
+    })
+    .await;
+    let dir = demo::scratch_dir();
+    let mut config = demo::demo_config(dir.clone());
+    config.thetadata.enabled = true;
+    config.thetadata.base_url = fake.base_url();
+    config.yfinance.enabled = false;
+    let options = AppOptions {
+        clock: Arc::new(FixedClock(now)),
+        source_override: Some(SourceRef::Csv { path: demo_csv() }),
+        ..AppOptions::default()
+    };
+    let state = AppState::build(config, options).await.unwrap();
+    switched(&state, "ACME").await;
+    let snapshot = state.market.refresh_once().await.unwrap();
+    assert_eq!(snapshot.spot.as_of, ny(2026, 8, 31, 15, 50));
+    state.observe_snapshot(&snapshot);
+    let print = state
+        .closes()
+        .for_underlying("ACME")
+        .print(day(2026, 8, 31))
+        .expect("an estimate");
+    assert_eq!(
+        (print.seen, print.is_final),
+        (Some(ny(2026, 8, 31, 15, 50)), false)
+    );
+}
+
+/// A start with no provider answering, on the stock used last: SPX was priced
+/// in the run before, so its book is still one switch away.
+#[tokio::test]
+async fn offline_a_switch_falls_back_on_the_groups_own_cached_snapshot() {
+    let dir = demo::scratch_dir();
+    let spot = {
+        let fake = FakeThetaTerminal::start().await;
+        let state = ordinary(&fake.base_url(), &dir, AppOptions::default()).await;
+        let spot = state.snapshot().unwrap().spot.clone();
+        switched(&state, "ACME").await;
+        state.market.refresh_once().await.unwrap();
+        spot
+    };
+    // Nothing listens on the discard port.
+    let state = ordinary("http://127.0.0.1:9", &dir, AppOptions::default()).await;
+    assert_eq!(state.underlying(), "ACME");
+
+    let before = footprint(&state);
+    let refused = switch(&state, "ZZZZ").await.unwrap_err();
+    assert_eq!(refused.slug, "underlying-unavailable");
+    assert_eq!(footprint(&state), before, "a refusal still changes nothing");
+
+    switched(&state, "SPX").await;
+    let snapshot = state.snapshot().unwrap();
+    assert_eq!(snapshot.spot, spot);
+    assert_eq!(
+        (&*snapshot.spot_source, &*snapshot.option_source),
+        ("cache", "cache")
+    );
+    assert!(
+        snapshot
+            .degraded
+            .iter()
+            .any(|d| d.starts_with("cache: cached snapshot from ")),
+        "{:?}",
+        snapshot.degraded
+    );
+    let trades = wire(&service::trades(&state).unwrap());
+    assert_eq!(trade_ids(&trades).len(), 3);
+    // The refresh the switch asks for goes through the cache rung, now SPX's.
+    let refreshed = state.market.refresh_once().await.unwrap();
+    assert_eq!(refreshed.spot.symbol, "SPX");
+}
+
 /// The date rolls while ACME is active: the symbol stays.
 #[tokio::test]
 async fn a_new_market_date_keeps_the_symbol() {
-    #[derive(Debug)]
-    struct Step(Mutex<DateTime<Utc>>);
-    impl Clock for Step {
-        fn now(&self) -> DateTime<Utc> {
-            *self.0.lock().unwrap()
-        }
-    }
     let clock = Arc::new(Step(Mutex::new(ny(2026, 8, 31, 12, 0))));
     let mut options = demo::demo_options();
     options.valuation_date = None;

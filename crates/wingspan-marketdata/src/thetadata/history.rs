@@ -45,7 +45,7 @@
 //! best-effort, so a failure leaves the quotes without hints and one
 //! remembered sentence in the status.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -415,13 +415,18 @@ impl ThetaData {
         root: &str,
         expiry: NaiveDate,
         wanted: &Wanted,
+        parity_only: &BTreeSet<OptionContract>,
         when: Minute,
         at: DateTime<Utc>,
     ) -> Result<Vec<OptionQuote>> {
         let when = when.traded();
+        // Calibration candidates would push a small group over the greeks
+        // bound, for greeks nobody is shown.
+        let mut shown = wanted.clone();
+        shown.retain(|_, contracts| contracts.iter().any(|c| !parity_only.contains(c)));
         let (answers, greeks) = futures::join!(
             self.wanted_entries(root, expiry, wanted, when),
-            self.wanted_greeks(root, expiry, wanted, when)
+            self.wanted_greeks(root, expiry, &shown, when)
         );
         let answers = answers?;
         let mut out = Vec::new();
@@ -446,6 +451,7 @@ impl ThetaData {
     async fn quotes_at_inner(
         &self,
         contracts: &[OptionContract],
+        parity_only: &BTreeSet<OptionContract>,
         at: DateTime<Utc>,
     ) -> Result<Vec<OptionQuote>> {
         let when = Minute::of(at);
@@ -465,11 +471,10 @@ impl ThetaData {
             // not quoted, which the chain reports as missing quotes.
             return Ok(Vec::new());
         }
-        let answers =
-            join_all(groups.iter().map(|((root, expiry), wanted)| {
-                self.quote_group_at(root, *expiry, wanted, when, at)
-            }))
-            .await;
+        let answers = join_all(groups.iter().map(|((root, expiry), wanted)| {
+            self.quote_group_at(root, *expiry, wanted, parity_only, when, at)
+        }))
+        .await;
         let mut out = Vec::with_capacity(contracts.len());
         // As in the live half: a failed XSP group beside others costs only
         // its own quotes, which the SPXW proxy stands in for.
@@ -725,10 +730,19 @@ impl HistorySource for ThetaData {
         contracts: &[OptionContract],
         at: DateTime<Utc>,
     ) -> Result<Vec<OptionQuote>> {
+        self.quotes_at_for(contracts, &BTreeSet::new(), at).await
+    }
+
+    async fn quotes_at_for(
+        &self,
+        contracts: &[OptionContract],
+        parity_only: &BTreeSet<OptionContract>,
+        at: DateTime<Utc>,
+    ) -> Result<Vec<OptionQuote>> {
         if contracts.is_empty() {
             return Ok(Vec::new());
         }
-        let result = self.quotes_at_inner(contracts, at).await;
+        let result = self.quotes_at_inner(contracts, parity_only, at).await;
         if result.as_ref().map_or(true, |quotes| !quotes.is_empty()) {
             self.note_options(&result);
         }

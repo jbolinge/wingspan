@@ -216,17 +216,44 @@ export function useGroupHandover(): void {
 
 export const SET_UNDERLYING = ['set-underlying'] as const
 
+/** The app's one switch of underlying, as every control sees it. */
+export interface SetUnderlying {
+  /** Ask for a symbol; rejects with the server's refusal. */
+  mutateAsync: (symbol: string) => Promise<UnderlyingsResponse>
+  isPending: boolean
+  /** The symbol being switched to, while pending. */
+  symbol: string | undefined
+  /** Why the last switch was refused; null once another starts. */
+  error: Error | null
+  /** Withdraw the refusal. */
+  reset: () => void
+}
+
 /**
  * `set_underlying` — switch the active group (a symbol, or a product such as
  * XSP, which is group SPX). A refusal rejects with the server's sentence and
  * changes nothing. On success the new group's trades are fetched first (so the
  * screen does not blank), then the answer goes into the cache and the store
- * adopts it — before the caller's own `onSuccess`, which may therefore pick a
+ * adopts it — before `mutateAsync` resolves, whose caller may therefore pick a
  * product with `setModelUnderlying`.
+ *
+ * The pending state and the refusal are **shared**: they are the app's one
+ * switch, whichever control asked for it, so a control mounted since (the tab
+ * was changed meanwhile) shows them too, and none starts a second one.
  */
-export function useSetUnderlying(): UseMutationResult<UnderlyingsResponse, Error, string> {
+export function useSetUnderlying(): SetUnderlying {
   const client = useQueryClient()
-  return useMutation({
+  const switches = useMutationState({
+    filters: { mutationKey: SET_UNDERLYING },
+    select: ({ state }) => ({
+      status: state.status,
+      error: state.error,
+      symbol: state.variables as string | undefined,
+    }),
+  })
+  const pending = switches.find((s) => s.status === 'pending')
+  const latest = switches.at(-1)
+  const { mutateAsync } = useMutation({
     mutationKey: SET_UNDERLYING,
     mutationFn: (symbol: string) =>
       call<UnderlyingsResponse>('set_underlying', { request: { symbol } satisfies SetUnderlyingRequest }),
@@ -248,6 +275,21 @@ export function useSetUnderlying(): UseMutationResult<UnderlyingsResponse, Error
       })
     },
   })
+  return {
+    mutateAsync,
+    isPending: pending !== undefined,
+    symbol: pending?.symbol,
+    error: pending === undefined && latest?.status === 'error' ? latest.error : null,
+    reset: () => forgetRefusedSwitches(client),
+  }
+}
+
+/** Withdraw the refusal on screen: a pending switch is not touched. */
+export function forgetRefusedSwitches(client: QueryClient): void {
+  const cache = client.getMutationCache()
+  for (const mutation of cache.findAll({ mutationKey: SET_UNDERLYING, status: 'error' })) {
+    cache.remove(mutation)
+  }
 }
 
 /**

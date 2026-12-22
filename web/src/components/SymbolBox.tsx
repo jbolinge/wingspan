@@ -8,12 +8,11 @@
  * other group it shows the symbol.
  */
 
-import type { UseMutationResult } from '@tanstack/react-query'
-import { useId, useState, type KeyboardEvent } from 'react'
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { errorDetail } from '../api/client'
-import { useUnderlyings } from '../api/queries'
+import { useUnderlyings, type SetUnderlying } from '../api/queries'
 import type { UnderlyingsResponse } from '../api/types'
-import { DEFAULT_GROUP } from '../lib/symbols'
+import { DEFAULT_GROUP, normalizeSymbol } from '../lib/symbols'
 import { parkedModelGroups, useAppStore } from '../store/appStore'
 import { Spinner } from './ui'
 
@@ -42,17 +41,21 @@ export function SymbolBox({
 }: {
   /** `useSetUnderlying()`, held by the toolbar so its pills share the spinner
    *  and the refusal. */
-  set: UseMutationResult<UnderlyingsResponse, Error, string>
+  set: SetUnderlying
 }) {
   const data = useUnderlyings().data
   const group = useAppStore((s) => s.group)
   const parked = useAppStore((s) => s.parked)
   const activeLegs = useAppStore((s) => s.model.legs.length)
+  const setModelUnderlying = useAppStore((s) => s.setModelUnderlying)
   const current = group === DEFAULT_GROUP ? '' : group
   /** What the trader is typing; `null` = show the active symbol. */
   const [draft, setDraft] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(-1)
+  const input = useRef<HTMLInputElement>(null)
+  /** Counts the times the box went back to the active symbol by itself. */
+  const [reverted, setReverted] = useState(0)
   const listId = useId()
   const errorId = useId()
 
@@ -65,7 +68,18 @@ export function SymbolBox({
     setOpen(false)
   }
 
+  // The box keeps the focus then, so select its text as focusing it would:
+  // the next symbol typed replaces this one instead of being appended to it.
+  useEffect(() => {
+    if (reverted > 0 && document.activeElement === input.current) input.current?.select()
+  }, [reverted])
+  const revert = (): void => {
+    setDraft(null)
+    setReverted((count) => count + 1)
+  }
+
   const modeled = [...parkedModelGroups(parked), ...(activeLegs > 0 ? [group] : [])]
+  const refused = set.error !== null
   const typed = draft?.trim() ?? ''
   const options = symbolOptions(data, modeled).filter((o) => o.symbol.startsWith(typed))
   const expanded = open && !set.isPending && options.length > 0
@@ -80,7 +94,16 @@ export function SymbolBox({
     close()
     if (symbol === '' || set.isPending) return
     setDraft(symbol)
-    set.mutate(symbol, { onSuccess: () => setDraft(null) })
+    set.mutateAsync(symbol).then(
+      () => {
+        // `XSP` names a product of its group, not just the group.
+        const named = normalizeSymbol(symbol)
+        if (named.ok) setModelUnderlying(named.symbol)
+        revert()
+      },
+      // The refusal is shown under the box.
+      () => {},
+    )
   }
   const move = (step: 1 | -1): void => {
     if (!expanded) {
@@ -99,11 +122,11 @@ export function SymbolBox({
       submit(options[highlighted]?.symbol ?? typed)
     } else if (event.key === 'Escape') {
       // Ours alone: the tab's Esc (restoring a maximized graph) is not meant.
-      if (expanded || draft !== null || set.isError) event.stopPropagation()
+      if (expanded || draft !== null || refused) event.stopPropagation()
       event.preventDefault()
       if (expanded) close()
       else {
-        setDraft(null)
+        revert()
         set.reset()
       }
     }
@@ -112,6 +135,7 @@ export function SymbolBox({
   return (
     <div className="relative flex items-center gap-1">
       <input
+        ref={input}
         className="ws-input uppercase placeholder:normal-case"
         style={{ width: '6.5rem' }}
         role="combobox"
@@ -120,7 +144,7 @@ export function SymbolBox({
         aria-controls={listId}
         aria-autocomplete="list"
         aria-activedescendant={highlighted >= 0 ? optionId(highlighted) : undefined}
-        aria-describedby={set.isError ? errorId : undefined}
+        aria-describedby={refused ? errorId : undefined}
         aria-busy={set.isPending}
         placeholder="Symbol…"
         autoComplete="off"
@@ -132,7 +156,7 @@ export function SymbolBox({
           setDraft(event.target.value.toUpperCase())
           setOpen(true)
           setActive(-1)
-          if (set.isError) set.reset()
+          if (refused) set.reset()
         }}
         onClick={() => setOpen(true)}
         onFocus={(event) => event.target.select()}
@@ -172,7 +196,7 @@ export function SymbolBox({
             ))
           : null}
       </ul>
-      {set.isError ? (
+      {refused ? (
         <p
           id={errorId}
           role="alert"

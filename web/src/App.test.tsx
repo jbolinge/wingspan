@@ -28,6 +28,39 @@ afterEach(() => {
   vi.mocked(call).mockClear()
 })
 
+describe('a switch of symbol refused after the tab changed', () => {
+  it('is pending, then refused, on the tab now on screen, and goes with that tab', async () => {
+    const user = userEvent.setup()
+    const actual = await vi.importActual<typeof import('./api/client')>('./api/client')
+    let refuse = (): void => {}
+    vi.mocked(call).mockImplementation((command, args, signal) =>
+      command === 'set_underlying'
+        ? new Promise((_resolve, reject) => {
+            refuse = () => reject(new Error('No price for MSFT: nobody has one'))
+          })
+        : actual.call(command, args, signal),
+    )
+    onTestFinished(() => {
+      vi.mocked(call).mockImplementation(actual.call)
+    })
+    useAppStore.getState().setTab('model')
+    renderWithClient(<App />)
+    await user.type(await screen.findByRole('combobox', { name: 'Symbol' }), 'msft{Enter}')
+    await user.click(screen.getByRole('button', { name: 'Positions' }))
+
+    const select = await screen.findByRole('combobox', { name: 'Underlying' })
+    expect(select).toBeDisabled()
+    act(() => refuse())
+    expect(await screen.findByText(/No price for MSFT/)).toHaveAttribute('role', 'alert')
+    expect(select).toBeEnabled()
+    expect(useAppStore.getState().group).toBe('SPX')
+
+    await user.click(screen.getByRole('button', { name: /^Model/ }))
+    await screen.findByRole('combobox', { name: 'Symbol' })
+    expect(screen.queryByText(/No price for MSFT/)).not.toBeInTheDocument()
+  })
+})
+
 describe('App', () => {
   it('boots into the positions tab against the mock API', async () => {
     renderWithClient(<App />)

@@ -1267,6 +1267,7 @@ async fn a_zero_of_n_schwab_response_falls_through_to_the_next_option_source() {
         .resolve_quotes(
             &contracts,
             &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
             Some(&spot.1),
         )
         .await;

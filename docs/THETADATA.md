@@ -313,7 +313,9 @@ bar is live. Moving to a past instant T:
   quick requests, four at a time. A group of more than 40 contracts in one
   expiry is still one whole-expiry request (more than 6 for the greeks,
   whose single-contract request is slower), and so is one whose whole
-  expiry is already cached;
+  expiry is already cached. The at-the-money strikes a stock or XSP expiry is
+  asked for on top of its legs, for the forward, are quoted without greeks
+  and do not count towards those 6;
 - **a chain (Model tab) at a past instant is the whole expiry**, so opening
   one waits those 4–9 s the first time; coming back to it is instant (the
   cache below), and so are the book's legs in that expiry;

@@ -92,8 +92,7 @@ use crate::chain::{
 };
 use crate::clock::{system_clock, Clock};
 use crate::error::Result;
-use crate::provider;
-use crate::source::{health_reason, ChainExpiry, ProviderHealth, SpotSource};
+use crate::source::{ChainExpiry, ProviderHealth};
 
 /// How long a fetched list of expirations is served before it is re-fetched.
 /// The list changes once a day at most; a quarter of an hour keeps a session
@@ -350,17 +349,7 @@ impl MarketService {
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<CachedSnapshot>) -> Self {
         cache.select(&self.config.underlying);
-        if let Some(seed) = cache.snapshot() {
-            let mut seed = (*seed).clone();
-            seed.spot_source = provider::CACHE.to_string();
-            seed.option_source = provider::CACHE.to_string();
-            // Take the sentence from the cache, not from `self.clock`: every
-            // caller builds `.with_cache(..).with_clock(..)`, so our clock is
-            // still the system one here — the cache already holds the injected
-            // one.
-            if let Some(reason) = health_reason(&SpotSource::health(&*cache)) {
-                seed.degraded.push(format!("{}: {reason}", provider::CACHE));
-            }
+        if let Some(seed) = cache.replay(&self.config.underlying) {
             let seed = Arc::new(seed);
             self.current.store(Some(seed.clone()));
             let _ = self.tx.send(Some(seed));
@@ -430,6 +419,14 @@ impl MarketService {
             .iter()
             .find(|s| s.spot.symbol == underlying)
             .cloned()
+    }
+
+    /// `underlying`'s last-good snapshot on disk, labelled as one
+    /// ([`CachedSnapshot::replay`]) — what a switch falls back on when no
+    /// provider answers. The cache goes on serving the active group.
+    #[must_use]
+    pub fn cached(&self, underlying: &str) -> Option<MarketSnapshot> {
+        self.cache.as_ref()?.replay(underlying)
     }
 
     /// The live snapshot of the active group: the current one, or the stash
@@ -1333,6 +1330,7 @@ mod tests {
     use super::*;
     use crate::chain::ProviderRegistry;
     use crate::clock::FixedClock;
+    use crate::provider;
     use crate::testing::{contract, CountingSource, FailingSource};
     use crate::{FixtureConfig, FixtureSource};
     use chrono::{DateTime, TimeZone, Utc};

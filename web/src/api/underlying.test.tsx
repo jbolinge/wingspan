@@ -149,7 +149,7 @@ const request: RiskGraphRequest = {
 }
 
 describe('the hand-over', () => {
-  it('keys by group, never stands one group’s data in for another’s, and drops the old group', async () => {
+  it('keys by group and drops the old group’s answers', async () => {
     const { client, wrapper } = harness()
     const { result } = renderHook(
       () => {

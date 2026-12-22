@@ -193,7 +193,16 @@ Assembly, in order:
    provider) at or after that session's close instant — 16:00 ET, 13:00 ET on
    an early close — which an off-hours replay of the prior close always is. A
    spot served by the cache rung counts at its own print time, never the
-   fetch time: it is an old level replayed, not new evidence. For a
+   fetch time: it is an old level replayed, not new evidence. So does a
+   print made more than five minutes before the close: a provider 15 minutes
+   behind still serves the 15:50 level at 16:05. A **stock** also trades
+   before the open and after the close, so its prints are judged by their own
+   time alone: a pre-market one is not filed, one is final only within ten
+   seconds of the close, the one nearest the close is kept, and the history
+   provider's official close outranks them all. The app records only the
+   active symbol, so on a load, a switch or the return to Live it asks the
+   history provider for the closes the active group's expired legs still
+   miss, SPX's included. For a
    PM-settled contract a final entry *is* the settlement print, so nothing is
    warned; an entry recorded before the close (the app was quit
    mid-session and not run again until the next session) is only the last

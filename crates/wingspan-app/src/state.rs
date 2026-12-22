@@ -2912,9 +2912,9 @@ impl AppState {
     /// the preview or quoted afterwards through the history ladder — never
     /// lost to a fetch discarded at the switch.
     ///
-    /// **Back to Live** never fails and never needs a network (on a group other
-    /// than SPX it may first ask, briefly, for a missing settlement close —
-    /// [`AppState::backfill_loaded`]): unpin, leave
+    /// **Back to Live** never fails and never needs a network (it may first
+    /// ask, briefly, for a missing settlement close —
+    /// [`AppState::live_closes`]): unpin, leave
     /// history mode (the live snapshot from before the trip is shown at once
     /// and a live fetch requested), re-assemble the live book from the same
     /// text, emit. Already live: a no-op that succeeds.
@@ -3048,8 +3048,9 @@ impl AppState {
     /// and the ledgers cannot give: one per underlying and expiry date of an
     /// expired leg (any trade, open or closed) and of a held leg that expires
     /// on `at`'s own date and has settled by then, with no final print usable
-    /// at `at`. An XSP leg asks for XSP's close and, separately, SPX's. Asked
-    /// of each history source in turn; the first level wins.
+    /// at `at` (for a stock: whose official close is not held yet). An XSP leg
+    /// asks for XSP's close and, separately, SPX's. The dates are asked for
+    /// together, each of the history sources in turn; the first level wins.
     ///
     /// `within` caps the whole pass: what has not answered by then is
     /// skipped. Never fails: a date no source can answer is skipped too, and
@@ -3080,60 +3081,64 @@ impl AppState {
                 for underlying in [contract.underlying.as_str(), base] {
                     let ledger = self.closes.for_underlying(underlying);
                     if ledger.close_instant(contract.expiry) <= at
-                        && !ledger.has_final_at(contract.expiry, Some(at))
+                        && ledger.needs_official(contract.expiry, Some(at))
                     {
                         wanted.insert((underlying.to_string(), contract.expiry));
                     }
                 }
             }
         }
-        let mut found = Vec::with_capacity(wanted.len());
-        for (underlying, date) in wanted {
-            for source in &self.history {
-                let asked = source.close_on(&underlying, date);
-                let answer = match deadline {
-                    None => asked.await,
-                    Some(deadline) => {
-                        let Ok(answer) = tokio::time::timeout_at(deadline, asked).await else {
-                            tracing::info!(
-                                "no time left to ask for the {underlying} close of {date}"
-                            );
-                            return found;
-                        };
-                        answer
+        let asked = wanted.into_iter().map(|(underlying, date)| async move {
+            let answer = self.official_close(&underlying, date);
+            let level = match deadline {
+                None => answer.await,
+                Some(deadline) => {
+                    if let Ok(level) = tokio::time::timeout_at(deadline, answer).await {
+                        level
+                    } else {
+                        tracing::info!("no time left to ask for the {underlying} close of {date}");
+                        None
                     }
-                };
-                match answer {
-                    Ok(Some(level)) if level.is_finite() && level > 0.0 => {
-                        found.push(BackfilledClose {
-                            underlying,
-                            date,
-                            level,
-                        });
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(err) => {
-                        tracing::info!(
-                            "no {underlying} close for {date} from {}: {err}",
-                            source.name()
-                        );
-                    }
+                }
+            };
+            level.map(|level| BackfilledClose {
+                underlying,
+                date,
+                level,
+            })
+        });
+        futures::future::join_all(asked)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// `underlying`'s close of `date` from the first history source that has
+    /// it.
+    async fn official_close(&self, underlying: &str, date: NaiveDate) -> Option<f64> {
+        for source in &self.history {
+            match source.close_on(underlying, date).await {
+                Ok(Some(level)) if level.is_finite() && level > 0.0 => return Some(level),
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::info!(
+                        "no {underlying} close for {date} from {}: {err}",
+                        source.name()
+                    );
                 }
             }
         }
-        found
+        None
     }
 
     /// The closes a **live** book needs, within [`LIVE_BACKFILL_CAP`].
     ///
-    /// Only for a group other than SPX: the app records a close only for the
-    /// symbol it is on, so nothing filed AAPL's while SPX was active. SPX
-    /// live settles on what the app recorded itself, as it always has.
+    /// For every group, SPX included: the app records a close only for the
+    /// group it is on, so an app left on AAPL over the bell filed none for
+    /// SPX, and the other way round. A book whose expiry dates all have a
+    /// final index print on file asks for nothing.
     async fn live_closes(&self, book: &BookState, now: DateTime<Utc>) -> Vec<BackfilledClose> {
-        if book.underlying == DEFAULT_UNDERLYING {
-            return Vec::new();
-        }
         self.backfill_closes(book, now, Some(LIVE_BACKFILL_CAP))
             .await
     }
@@ -3141,7 +3146,7 @@ impl AppState {
     /// Hold the settlement closes a freshly **loaded** book needs: while
     /// travelling for any group (an account switch, a commit's re-read, a
     /// refetch: its expired legs may not be the ones the switch backfilled),
-    /// live only as [`AppState::live_closes`] says. The caller holds
+    /// live within [`LIVE_BACKFILL_CAP`]. The caller holds
     /// [`AppState::reload_lock`] (or is the boot), so the instant cannot move
     /// under it; the closes are facts about the past, so holding them before
     /// the publish changes nothing a refusal would have to undo.
@@ -3175,7 +3180,9 @@ impl AppState {
     ///    `bad-request` with the reason; the active group is a no-op success;
     /// 2. the book, from memory, seen through the new group;
     /// 3. a market for it: live, the snapshot this session last had of the
-    ///    group, else a preview through the live ladder; while travelling, a
+    ///    group, else a preview through the live ladder, else (nobody
+    ///    answering) the group's last snapshot on disk, labelled `cache` with
+    ///    its age; while travelling, a
     ///    preview through the history ladder at the **same** instant. Failing
     ///    that is what a mistyped symbol looks like: 422
     ///    `underlying-unavailable` (live) or `no-history` (travelling), and
@@ -3229,7 +3236,13 @@ impl AppState {
             let snapshot = if let Some(kept) = self.market.retained(&group) {
                 (*kept).clone()
             } else {
-                self.preview_live(&group, contracts.clone()).await?
+                match self.preview_live(&group, contracts.clone()).await {
+                    Ok(snapshot) => snapshot,
+                    // Priced before, just not now: shown as old as it is,
+                    // like a start with no provider. A mistyped symbol has
+                    // no such file.
+                    Err(refusal) => self.market.cached(&group).ok_or(refusal)?,
+                }
             };
             let closes = self.live_closes(&book_state, self.now()).await;
             (snapshot, None, closes)

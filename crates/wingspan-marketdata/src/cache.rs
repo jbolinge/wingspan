@@ -200,6 +200,38 @@ impl CachedSnapshot {
         self.cached.load_full()
     }
 
+    /// `underlying`'s last-good snapshot — the held one, or read off disk
+    /// without changing what is [selected](CachedSnapshot::select) — ready to
+    /// be shown: both sources say `cache` and `degraded` carries its age, as
+    /// if the `cache` rung had served it. `as_of` stays the stored one.
+    #[must_use]
+    pub fn replay(&self, underlying: &str) -> Option<MarketSnapshot> {
+        let _guard = lock(&self.generation);
+        let mut snapshot = if self.selected() == underlying {
+            (*self.snapshot()?).clone()
+        } else {
+            self.read_from_disk(underlying)?
+        };
+        snapshot.spot_source = provider::CACHE.to_string();
+        snapshot.option_source = provider::CACHE.to_string();
+        // The age by the cache's own clock, which is the injected one.
+        snapshot.degraded.push(format!(
+            "{}: {}",
+            provider::CACHE,
+            self.age_sentence(&snapshot)
+        ));
+        Some(snapshot)
+    }
+
+    /// `cached snapshot from … (2 h old)`.
+    fn age_sentence(&self, snapshot: &MarketSnapshot) -> String {
+        format!(
+            "cached snapshot from {} ({} old)",
+            snapshot.as_of.format("%Y-%m-%d %H:%M UTC"),
+            describe_age(self.clock.now() - snapshot.as_of)
+        )
+    }
+
     /// Age of the held snapshot at `now`.
     #[must_use]
     pub fn age(&self, now: DateTime<Utc>) -> Option<chrono::Duration> {
@@ -483,14 +515,7 @@ fn cache_health(cache: &CachedSnapshot) -> Health {
             "no cached snapshot yet ({})",
             cache.held_path().display()
         )),
-        Some(s) => {
-            let age = cache.clock.now() - s.as_of;
-            Health::Degraded(format!(
-                "cached snapshot from {} ({} old)",
-                s.as_of.format("%Y-%m-%d %H:%M UTC"),
-                describe_age(age)
-            ))
-        }
+        Some(s) => Health::Degraded(cache.age_sentence(&s)),
     }
 }
 

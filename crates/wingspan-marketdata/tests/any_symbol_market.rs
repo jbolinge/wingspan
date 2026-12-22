@@ -507,6 +507,32 @@ async fn missing_xsp_quotes_and_level_cost_one_sentence_each_and_never_a_count()
         .any(|q| q.contract == c("SPXW261016P7000")));
 }
 
+/// Another rung's XSP level may be a delayed one: it never stands beside the
+/// SPX of the rung that has none, and is not even asked for.
+#[tokio::test]
+async fn an_xsp_level_comes_from_the_rung_that_served_spx_or_not_at_all() {
+    let source = Double::new(demo());
+    source.no_xsp_level.store(true, Ordering::SeqCst);
+    let mut registry = ProviderRegistry::new();
+    registry.both(source.clone()).spot(Arc::new(demo()));
+    let chain = registry
+        .chain(
+            &[DOUBLE.to_string(), provider::FIXTURE.to_string()],
+            &[DOUBLE.to_string()],
+        )
+        .with_clock(fixed(present()));
+    assert!(chain.spot_names().contains(&provider::FIXTURE));
+    let snapshot = chain
+        .snapshot(&SnapshotRequest::new("SPX", vec![c("XSP261016P750")]))
+        .await
+        .unwrap();
+    assert_eq!(snapshot.spot_source, DOUBLE);
+    assert!(snapshot.product_spots.is_empty());
+    assert!(snapshot
+        .degraded
+        .contains(&"XSP level taken as SPX ÷ 10 (no XSP level from double)".to_string()));
+}
+
 /// A provider that answers every symbol with the index's level is not
 /// believed about XSP.
 #[tokio::test]

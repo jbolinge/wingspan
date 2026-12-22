@@ -14,9 +14,10 @@ use wingspan_core::market::Health;
 use wingspan_marketdata::testing::thetadata::{
     fake_now, Failure, FakeTerminalConfig, FakeThetaTerminal, StocksTier,
 };
+use wingspan_marketdata::thetadata::GREEKS_SINGLY_MAX;
 use wingspan_marketdata::{
-    Endpoint, ExpiryKind, FixedClock, GreeksMode, HistorySource, OptionQuoteSource, SpotSource,
-    ThetaData, ThetaDataConfig,
+    Endpoint, ExpiryKind, FixedClock, GreeksMode, HistorySource, OptionQuoteSource,
+    ProviderRegistry, SnapshotRequest, SpotSource, ThetaData, ThetaDataConfig,
 };
 
 const DELAYED: &str = "ACME price is 15 minutes delayed (your Theta Data stock plan)";
@@ -454,4 +455,49 @@ async fn a_past_the_plan_does_not_cover_is_a_sentence_and_no_fault() {
         "{err}"
     );
     assert_eq!(HistorySource::health(&td), Health::Ready);
+}
+
+/// A two-leg spread in one expiry comes with a dozen calibration candidates.
+/// They are quoted, but their greeks are shown nowhere and are not asked for,
+/// so the legs' own still go contract by contract.
+#[tokio::test]
+async fn calibration_candidates_ask_for_no_history_greeks() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = ThetaData::with_clock(
+        ThetaDataConfig::new(&fake.base_url())
+            .unwrap()
+            .with_greeks(GreeksMode::ThetaData)
+            .with_retries(0, Duration::from_millis(1), Duration::from_millis(1)),
+        Arc::new(FixedClock(fake_now())),
+    );
+    let mut registry = ProviderRegistry::new();
+    registry.history(Arc::new(td));
+    let at = ny(2026, 8, 27, 12, 0);
+    let expiry = day(2026, 10, 16);
+    let legs = vec![
+        option("ACME", "ACME", expiry, dec!(175)),
+        option("ACME", "ACME", expiry, dec!(165)),
+    ];
+    let snapshot = registry
+        .history_chain_at(at)
+        .unwrap()
+        .snapshot(&SnapshotRequest::new("ACME", legs.clone()))
+        .await
+        .unwrap();
+    assert!(
+        snapshot.quotes.len() > GREEKS_SINGLY_MAX,
+        "{} quotes, candidates included",
+        snapshot.quotes.len()
+    );
+    let asked = queries(&fake, Endpoint::OptionHistoryGreeksFirstOrder);
+    assert_eq!(asked.len(), legs.len(), "{asked:?}");
+    assert!(asked.iter().all(|q| q.contains("&strike=")), "{asked:?}");
+    for quote in &snapshot.quotes {
+        assert_eq!(
+            quote.greeks_hint.is_some(),
+            legs.contains(&quote.contract),
+            "{}",
+            quote.contract.to_tos_code()
+        );
+    }
 }

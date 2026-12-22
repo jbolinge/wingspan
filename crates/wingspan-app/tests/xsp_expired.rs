@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde_json::{json, Value};
+use wingspan_app::providers::DemoPrices;
 use wingspan_app::source::SourceRef;
 use wingspan_app::state::AppState;
 use wingspan_app::{demo, dto, service};
@@ -64,7 +65,8 @@ fn close(a: f64, b: f64, what: &str) {
 
 /// A fixture-priced app over `csv`, its clock `clock`, its close ledger
 /// pre-seeded with `closes` — no pinned valuation date, so "today" comes
-/// from the clock exactly as it does in the shipped app.
+/// from the clock exactly as it does in the shipped app — and no history
+/// provider, which would be asked for any close the ledger lacks.
 async fn state_over(
     csv: &str,
     clock: Arc<dyn Clock>,
@@ -75,6 +77,7 @@ async fn state_over(
     std::fs::write(&book, csv).unwrap();
     seed_closes(&dir.join("demo"), closes);
     let mut options = demo::spx_only_options();
+    options.demo_prices = DemoPrices::SpxOnlyNoHistory;
     options.valuation_date = None;
     options.clock = clock;
     options.source_override = Some(SourceRef::Csv { path: book });
@@ -376,6 +379,7 @@ async fn an_intraday_level_is_not_taken_for_the_pm_settlement_print() {
         )],
     );
     let mut options = demo::spx_only_options();
+    options.demo_prices = DemoPrices::SpxOnlyNoHistory;
     options.valuation_date = None;
     options.clock = monday();
     options.source_override = Some(SourceRef::Csv { path: book });
@@ -419,6 +423,7 @@ async fn an_old_bare_ledger_level_settles_as_an_estimate() {
     std::fs::write(&book, EXPIRED).unwrap();
     seed_ledger(&dir.join("demo"), vec![(day(2026, 12, 18), json!(6400.0))]);
     let mut options = demo::spx_only_options();
+    options.demo_prices = DemoPrices::SpxOnlyNoHistory;
     options.valuation_date = None;
     options.clock = monday();
     options.source_override = Some(SourceRef::Csv { path: book });
@@ -449,6 +454,7 @@ async fn a_failed_roll_backs_off_instead_of_refetching_every_tick() {
     let book = dir.join("legs.csv");
     std::fs::write(&book, SAME_DAY).unwrap();
     let mut options = demo::spx_only_options();
+    options.demo_prices = DemoPrices::SpxOnlyNoHistory;
     options.valuation_date = None;
     options.clock = clock.clone();
     options.source_override = Some(SourceRef::Csv { path: book.clone() });

@@ -9,7 +9,14 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import type { TradesResponse, UnderlyingsResponse } from '../src/api/types'
 import { DEMO_BASE_URL } from '../playwright.config'
-import { collectConsoleErrors, DEMO_ACME_TRADE_ID, gotoApp, tradeRow, tradeRows } from './helpers'
+import {
+  collectConsoleErrors,
+  DEMO_ACME_TRADE_ID,
+  gotoApp,
+  graphReadout,
+  tradeRow,
+  tradeRows,
+} from './helpers'
 
 test.use({ baseURL: DEMO_BASE_URL })
 
@@ -83,7 +90,9 @@ test('switch by the box, model on ACME, come back by the pill with SPX intact', 
   // The graph is ACME's: its axis, and breakevens read in dollars.
   await page.getByRole('button', { name: 'Risk graph', exact: true }).click()
   await expect(page.getByTestId('risk-chart')).toBeVisible()
-  await expect(page.getByText(/XSP in SPX pts/)).toHaveCount(0)
+  // Long the 175 put: it breaks even a few dollars under its strike.
+  await expect(graphReadout(page, 'BE')).toHaveText(/^1[67]\d\.\d$/)
+  await expect(page.locator('[data-unit="spot-override"]')).toHaveText('$')
 
   // Back by the pill (shown in graph view too): SPX's model and selection.
   await pills(page).getByRole('button', { name: 'SPX' }).click()
@@ -96,6 +105,26 @@ test('switch by the box, model on ACME, come back by the pill with SPX intact', 
   await expect(page.getByRole('checkbox', { name: 'Select Oct Strangle', exact: true })).toBeChecked()
 
   expect(consoleErrors).toEqual([])
+})
+
+test('typed one after another, each symbol replaces the last, and xsp opens the XSP chain', async ({ page }) => {
+  await gotoApp(page, { tab: 'model' })
+  await expectTape(page, 'SPX', '7,750.00')
+  await symbolBox(page).focus()
+  for (const [typed, symbol, level] of [
+    ['acme', 'ACME', '187.50'],
+    ['xsp', 'XSP', '775.03'],
+    ['acme', 'ACME', '187.50'],
+    ['spx', 'SPX', '7,750.00'],
+  ] as const) {
+    await page.keyboard.type(typed)
+    await page.keyboard.press('Enter')
+    await expectTape(page, symbol, level)
+    await expect(symbolBox(page)).toHaveValue(symbol === 'ACME' ? 'ACME' : '')
+    // Read-only while a switch is on its way.
+    await expect(symbolBox(page)).toBeEditable()
+    await expect(symbolBox(page)).toBeFocused()
+  }
 })
 
 test('the XSP pill from ACME switches to group SPX on the XSP chain', async ({ page, request }) => {

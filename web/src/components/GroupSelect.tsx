@@ -24,7 +24,7 @@ export function GroupSelect() {
 
   return (
     <span className="flex items-center gap-1.5">
-      {set.isError ? (
+      {set.error ? (
         <span role="alert" className="max-w-[24rem] truncate text-[11px] text-neg" title={errorDetail(set.error)}>
           {errorDetail(set.error)}
         </span>
@@ -34,9 +34,9 @@ export function GroupSelect() {
         <span className="ws-label">Underlying</span>
         <select
           className="ws-input"
-          value={set.isPending ? set.variables : group}
+          value={set.isPending && set.symbol !== undefined && entries.has(set.symbol) ? set.symbol : group}
           disabled={set.isPending}
-          onChange={(event) => set.mutate(event.target.value)}
+          onChange={(event) => void set.mutateAsync(event.target.value).catch(() => {})}
         >
           {shown.map(([symbol, meta]) => (
             <option key={symbol} value={symbol}>
@@ -50,7 +50,8 @@ export function GroupSelect() {
 }
 
 /** "No open ACME trades. 3 open on SPX." with a way there; null while the
- *  trades are elsewhere nowhere. */
+ *  trades are elsewhere nowhere. A refusal shows in the `GroupSelect` of the
+ *  same card. */
 export function TradesElsewhere({ kind }: { kind: 'open' | 'closed' }) {
   const data = useUnderlyings().data
   const group = useAppStore((s) => s.group)
@@ -71,15 +72,10 @@ export function TradesElsewhere({ kind }: { kind: 'open' | 'closed' }) {
         type="button"
         className="ws-btn mt-2"
         disabled={set.isPending}
-        onClick={() => set.mutate(other.symbol)}
+        onClick={() => void set.mutateAsync(other.symbol).catch(() => {})}
       >
         Show {other.symbol}
       </button>
-      {set.isError ? (
-        <p role="alert" className="m-0 mt-2 text-neg">
-          {errorDetail(set.error)}
-        </p>
-      ) : null}
     </div>
   )
 }

@@ -427,10 +427,12 @@ impl FallbackChain {
     /// The winner's sentence counts the contracts it did not quote, except
     /// those in `optional`: contracts asked for on the chance they are listed
     /// (calibration candidates) or that have a fallback of their own (XSP).
+    /// `parity_only` is [`OptionQuoteSource::quotes_for`]'s.
     pub async fn resolve_quotes(
         &self,
         contracts: &[OptionContract],
         optional: &BTreeSet<OptionContract>,
+        parity_only: &BTreeSet<OptionContract>,
         spot: Option<&UnderlyingQuote>,
     ) -> (Result<(&'static str, Vec<OptionQuote>)>, Vec<String>) {
         let mut reasons = Vec::new();
@@ -441,7 +443,7 @@ impl FallbackChain {
             }
         }
         for source in &self.options {
-            match source.quotes(contracts).await {
+            match source.quotes_for(contracts, parity_only).await {
                 Ok(quotes) => {
                     if let Some(reason) = health_reason(&source.health()) {
                         reasons.push(format!("{}: {reason}", source.name()));
@@ -575,9 +577,10 @@ impl FallbackChain {
     }
 
     /// The level of `product` (XSP), asked of the rung that served the index
-    /// and those below it — a rung that just failed for SPX is not worth a
-    /// second timeout. Quiet about failures: the level is for display and
-    /// settlement, and the caller says once that there is none.
+    /// and of no other: a lower rung's may be delayed, and would stand beside
+    /// a real-time SPX (and be filed as XSP's close) with nothing saying so.
+    /// Quiet about failures: the level is for display and settlement, and the
+    /// caller says once that there is none.
     async fn product_level(
         &self,
         product: &str,
@@ -586,25 +589,21 @@ impl FallbackChain {
         index: &UnderlyingQuote,
     ) -> Option<UnderlyingQuote> {
         let expected = index.last.to_f64()? / f64::from(ratio);
-        for source in self.spot.iter().skip_while(|s| s.name() != from) {
-            match source.spot(product).await {
-                Ok(quote) => {
-                    let level = quote.last.to_f64().unwrap_or_default();
-                    if (level / expected - 1.0).abs() <= MAX_PRODUCT_GAP {
-                        return Some(UnderlyingQuote {
-                            symbol: product.to_string(),
-                            ..quote
-                        });
-                    }
-                    tracing::warn!(
-                        "{}: ignoring a {product} level of {level}, far from {expected}",
-                        source.name()
-                    );
+        let source = self.spot.iter().find(|s| s.name() == from)?;
+        match source.spot(product).await {
+            Ok(quote) => {
+                let level = quote.last.to_f64().unwrap_or_default();
+                if (level / expected - 1.0).abs() <= MAX_PRODUCT_GAP {
+                    return Some(UnderlyingQuote {
+                        symbol: product.to_string(),
+                        ..quote
+                    });
                 }
-                Err(err) => {
-                    tracing::debug!("no {product} level: {}", describe(source.name(), &err));
-                }
+                tracing::warn!(
+                    "{from}: ignoring a {product} level of {level}, far from {expected}"
+                );
             }
+            Err(err) => tracing::debug!("no {product} level: {}", describe(from, &err)),
         }
         None
     }
@@ -676,6 +675,8 @@ impl FallbackChain {
             .filter(|c| !asked.contains(c))
             .cloned()
             .collect();
+        // Quoted for put-call parity alone: nobody reads their greeks.
+        let parity_only = optional.clone();
         optional.extend(
             products
                 .values()
@@ -702,7 +703,9 @@ impl FallbackChain {
             }
         }
 
-        let (quotes, quote_reasons) = self.resolve_quotes(&wanted, &optional, Some(&spot)).await;
+        let (quotes, quote_reasons) = self
+            .resolve_quotes(&wanted, &optional, &parity_only, Some(&spot))
+            .await;
         degraded.extend(quote_reasons);
         let (option_source, quotes) = quotes?;
         for (product, (ratio, legs)) in &products {

@@ -131,7 +131,8 @@ SPX). The group already active is a success that changes nothing.
 
 The new market is fetched **before** anything changes: live, the snapshot this
 session last had of that group, else a fetch through the `spot_sources` /
-`option_sources` ladders; while travelling, a fetch from the history provider
+`option_sources` ladders, else — when no provider answers — that group's
+last snapshot on disk, labelled `cache` with its age; while travelling, a fetch from the history provider
 at the same instant, which does not move. Then the book, the market and the
 symbol change together, the registered model contracts are cleared, and
 `trades_changed { "reason": "underlying" }` is emitted, followed by
@@ -145,7 +146,7 @@ A refusal leaves the book, the market and the remembered symbol as they were:
 | status | slug | when |
 |---|---|---|
 | 400 | `bad-request` | not a symbol, or one whose options Wingspan does not support ("VIX options are not supported: …") |
-| 422 | `underlying-unavailable` | live, and no provider priced it — which is what a mistyped symbol looks like: `No price for ZZZZ: <every provider's sentence, joined with "; ">` |
+| 422 | `underlying-unavailable` | live, no provider priced it, and there is no snapshot of it on disk — which is what a mistyped symbol looks like: `No price for ZZZZ: <every provider's sentence, joined with "; ">` |
 | 422 | `no-history` | travelling, and the history provider could not serve it: `Option data is not available for ZZZZ at <instant>: <reasons>` |
 
 ### `trades`
@@ -273,10 +274,12 @@ proxy: `intrinsic(SPX close, 10 K) ÷ 10`), which for a PM-settled contract *is*
 print when it was seen at or after that day's close, an estimate when it was
 recorded earlier in the session (the app was not running at the close), and
 for an AM one always an estimate of the official SET; else intrinsic against
-the current level. A symbol's close is recorded only while it is active, so
-for one other than SPX the app asks the history provider, when there is one,
-for the closes its expired legs miss — on a switch and on every load, for at
-most 10 s, held in memory. The estimates carry an
+the current level. A symbol's close is recorded only while it is active, SPX's
+included, so the app asks the history provider, when there is one, for the
+closes its expired legs miss — on a switch, on every load and on going back to
+Live, for at most 10 s, held in memory. An index with a final print on file is
+not asked about; a stock's official close is always asked for, and preferred
+to a price the app recorded itself. The estimates carry an
 `expired_leg_unknown_settlement` warning naming what the leg was valued
 against and asking for the settlement to be recorded as a Closed row in the
 Legs sheet; with no level at all the leg is worth 0 and the warning says so.
@@ -1922,7 +1925,7 @@ understand the error. The slugs, beyond the per-command notes above:
 | 422 | `sheet-unreachable` | a network error, a timeout, a 5xx, or a response past the size limit; the previous book stays on screen |
 | 422 | `invalid-trade-source` | a URL or path Wingspan will not use (bad shape, a host that is not `docs.google.com`, a CSV path that did not come from the picker), a spreadsheet id `docs.google.com` answers `404` for, a CSV it cannot parse, or a required column the header does not carry |
 | 422 | `out-of-range` | `risk_graph` with `points` > 2001 or more than 32 `dates`; `what_if` with a `date` before the valuation date; `risk_graph`/`what_if` with a date more than 20000 days from today (a graph nothing could draw, and an offset chrono would overflow on) — a past `expiry:<date>` is not refused but dropped, with `stale_graph_date`; more than 64 `model_legs` or model contracts, a modeled `qty` of 0 or past ±999, a modeled strike ≤ 0 or > 100000, a modeled expiry before the valuation date or more than 20000 days out; a `commit_model` `price` below 0, above 100000 or with more than 4 decimals, more than 64 `trade_ids`, or a result past the 8 MiB Legs-file limit; an account fee below 0, above 100 or with more than 2 decimals; a 65th model account; a `set_time_travel` target after the present or on a day the market was closed |
-| 422 | `underlying-unavailable` | `set_underlying` to a symbol no provider could price, a mistyped one included (since 0.9.0) |
+| 422 | `underlying-unavailable` | `set_underlying` to a symbol no provider could price and with no snapshot on disk, a mistyped one included (since 0.9.0) |
 | 422 | `history-unavailable` | `set_time_travel` with no history provider configured (since 0.7.0) |
 | 422 | `no-history` | `set_time_travel` to an instant the history provider cannot serve, or `set_underlying` to a symbol it cannot serve at the current one (since 0.9.0): before its `earliest`, or its fetch failed (since 0.7.0). With Theta Data (since 0.8.0) `earliest` is unknown, so the provider's own sentence says what was asked in New York time — "no SPX index level at 2021-06-01 10:00 New York time", or that the subscription does not include that history |
 | 422 | `unprocessable` | a file the native chooser returned that this computer has no path for, or more than one file; a `reveal_folder` path outside its allow-list |
