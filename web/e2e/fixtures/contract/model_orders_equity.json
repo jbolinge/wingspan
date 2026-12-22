@@ -1,0 +1,67 @@
+{
+  "orders": [
+    {
+      "legs": [
+        {
+          "contract": {
+            "expiry": "2026-10-16",
+            "multiplier": 100,
+            "osi": "ACME  261016C00200000",
+            "right": "call",
+            "root": "ACME",
+            "settlement": "pm",
+            "strike": 200.0,
+            "tos_code": "ACME261016C200",
+            "underlying": "ACME"
+          },
+          "qty": -5
+        },
+        {
+          "contract": {
+            "expiry": "2026-10-16",
+            "multiplier": 100,
+            "osi": "ACME  261016C00210000",
+            "right": "call",
+            "root": "ACME",
+            "settlement": "pm",
+            "strike": 210.0,
+            "tos_code": "ACME261016C210",
+            "underlying": "ACME"
+          },
+          "qty": 5
+        }
+      ],
+      "line": "SELL -5 VERTICAL ACME 100 16 OCT 26 200/210 CALL @2.50 LMT",
+      "net_price": 2.5,
+      "qty": 5,
+      "side": "sell",
+      "strategy": "vertical",
+      "unquoted": []
+    },
+    {
+      "legs": [
+        {
+          "contract": {
+            "expiry": "2026-10-16",
+            "multiplier": 100,
+            "osi": "ACME  261016P00175000",
+            "right": "put",
+            "root": "ACME",
+            "settlement": "pm",
+            "strike": 175.0,
+            "tos_code": "ACME261016P175",
+            "underlying": "ACME"
+          },
+          "qty": 1
+        }
+      ],
+      "line": "BUY +1 ACME 100 16 OCT 26 175 PUT @5.75 LMT",
+      "net_price": 5.75,
+      "qty": 1,
+      "side": "buy",
+      "strategy": "single",
+      "unquoted": []
+    }
+  ],
+  "text": "SELL -5 VERTICAL ACME 100 16 OCT 26 200/210 CALL @2.50 LMT\nBUY +1 ACME 100 16 OCT 26 175 PUT @5.75 LMT\n"
+}

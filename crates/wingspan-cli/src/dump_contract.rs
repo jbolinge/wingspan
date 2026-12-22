@@ -51,8 +51,9 @@ use wingspan_pricing::PriceRange;
 
 use crate::cli::DumpContractArgs;
 use wingspan_app::dto::{
-    ModelContractDto, ModelLegDto, ModelOrdersRequest, OptionChainRequest, PortfolioRequest,
-    RightDto, RiskGraphRequest, SetModelContractsRequest, SettlementDto, WhatIfRequest,
+    ChainExpirationsRequest, ModelContractDto, ModelLegDto, ModelOrdersRequest, OptionChainRequest,
+    PortfolioRequest, RightDto, RiskGraphRequest, SetModelContractsRequest, SetUnderlyingRequest,
+    SettlementDto, WhatIfRequest,
 };
 use wingspan_app::error::ApiResult;
 use wingspan_app::service;
@@ -90,6 +91,11 @@ const XSP_EXPIRY: NaiveDate = match NaiveDate::from_ymd_opt(2026, 12, 18) {
     Some(date) => date,
     None => panic!("2026-12-18 is a date"),
 };
+
+/// The demo book's one trade on another underlying, dumped last of all as the
+/// `*_equity.json` files.
+const EQUITY: &str = "ACME";
+const EQUITY_ID: &str = "acme-put-spread-2026-08-25";
 
 /// Decimals every `f64` in a dumped body is rounded to.
 ///
@@ -132,7 +138,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
     }
 
     // Ownership is settled first, before the book is loaded and long before
-    // a byte lands in `--out`: this command rewrites twenty-one fixed
+    // a byte lands in `--out`: this command rewrites twenty-eight fixed
     // filenames and deletes the leftovers of a previous dump, and neither
     // may happen in a directory that is not ours.
     prepare_out_dir(&args.out)?;
@@ -237,7 +243,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
             // An XSP (Mini-SPX) leg on December's third Friday: never grouped
             // with the SPX lines, written `XSP 100 18 DEC 26 …` (no
             // `(Weeklys)` on a third Friday, never `[AM]`).
-            xsp_leg(XSP_EXPIRY, 760.0, RightDto::Put, 1),
+            pm_leg("XSP", XSP_EXPIRY, 760.0, RightDto::Put, 1),
         ]
     };
     // Both halves of the rule an empty id list follows once there is a
@@ -260,7 +266,17 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
     // they go straight through the providers (the CLI has no refresh loop to
     // warm a cache), and a reload in between would change nothing they read
     // but would still be one more moving part.
-    let chain_expirations = dump(service::chain_expirations(&state).await)?;
+    let chain_expirations =
+        dump(service::chain_expirations(&state, ChainExpirationsRequest::default()).await)?;
+    let chain_expirations_xsp = dump(
+        service::chain_expirations(
+            &state,
+            ChainExpirationsRequest {
+                underlying: Some("XSP".to_string()),
+            },
+        )
+        .await,
+    )?;
     let option_chain = dump(
         service::option_chain(
             &state,
@@ -273,15 +289,14 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
         )
         .await,
     )?;
-    // The same chain machinery seen as XSP: December's PM section, asked
-    // for the way the SPA asks (the SPXW listing root plus `underlying`),
-    // answered in XSP points — strikes, spot, forward and prices ÷ 10.
+    // XSP's own December chain, asked for the way the SPA asks: its listing's
+    // root plus `underlying`.
     let option_chain_xsp = dump(
         service::option_chain(
             &state,
             OptionChainRequest {
                 expiry: XSP_EXPIRY,
-                root: "SPXW".to_string(),
+                root: "XSP".to_string(),
                 scope: ChainScope::default(),
                 underlying: Some("XSP".to_string()),
             },
@@ -292,8 +307,9 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
     // Order matters twice. The model dumps come after every other read,
     // because registering the model adds its contracts to the snapshot (a
     // `quote_count` the market dump must not see). And `reload.json` comes
-    // last of all: it re-reads the book and broadcasts a `trades_changed`
-    // event, so every other call sees the same, undisturbed load.
+    // last of the SPX answers: it re-reads the book and broadcasts a
+    // `trades_changed` event, so every other call sees the same, undisturbed
+    // load. The other underlying's answers follow it.
     let mut entries: Vec<(&str, Value)> = vec![
         ("health.json", to_value(&service::health())?),
         (
@@ -302,6 +318,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
         ),
         ("time_travel.json", to_value(&service::time_travel(&state))?),
         ("config.json", service::config(&state)),
+        ("underlyings.json", to_value(&service::underlyings(&state))?),
         ("trades.json", dump(service::trades(&state))?),
         ("trades_closed.json", to_value(&closed)?),
         (
@@ -341,6 +358,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
             dump(service::what_if(&state, what_if_request))?,
         ),
         ("chain_expirations.json", chain_expirations),
+        ("chain_expirations_xsp.json", chain_expirations_xsp),
         ("option_chain.json", option_chain),
         ("option_chain_xsp.json", option_chain_xsp),
     ];
@@ -384,6 +402,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
         ))?,
     ));
     entries.push(("reload.json", dump(service::reload(&state).await)?));
+    entries.extend(equity_entries(&state).await?);
 
     // The redaction targets, longest/most-specific first so a nested path
     // (repo, inside home) is never half-replaced by the shorter one.
@@ -429,6 +448,76 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// The answers with [`EQUITY`] active. Taken after everything else, so
+/// nothing above can differ for the switch having happened.
+async fn equity_entries(state: &AppState) -> anyhow::Result<Vec<(&'static str, Value)>> {
+    let request = SetUnderlyingRequest {
+        symbol: EQUITY.to_string(),
+    };
+    let switched = service::set_underlying(state, request)
+        .await
+        .map_err(|e| anyhow::anyhow!("dump-contract: set_underlying failed: {}", e.detail))?;
+    let mut entries = vec![
+        ("underlyings_equity.json", to_value(&switched)?),
+        ("trades_equity.json", dump(service::trades(state))?),
+        (
+            "option_chain_equity.json",
+            dump(
+                service::option_chain(
+                    state,
+                    OptionChainRequest {
+                        expiry: MODEL_EXPIRY,
+                        root: EQUITY.to_string(),
+                        scope: ChainScope::default(),
+                        underlying: None,
+                    },
+                )
+                .await,
+            )?,
+        ),
+        (
+            "risk_graph_equity.json",
+            dump(service::risk_graph(
+                state,
+                RiskGraphRequest {
+                    trade_ids: vec![EQUITY_ID.to_string()],
+                    price_range: None,
+                    points: Some(241),
+                    dates: None,
+                    vol_shift: 0.0,
+                    vol_shift_by_expiry: BTreeMap::new(),
+                    spot_override: None,
+                    include_realized: true,
+                    model_legs: Vec::new(),
+                },
+            ))?,
+        ),
+    ];
+    // Rolling the short side out: a call spread and a single, so the lines
+    // show a stock's spelling and its tick.
+    let ticket: Vec<ModelLegDto> = [
+        (200.0, RightDto::Call, -5),
+        (210.0, RightDto::Call, 5),
+        (175.0, RightDto::Put, 1),
+    ]
+    .into_iter()
+    .map(|(strike, right, qty)| pm_leg(EQUITY, MODEL_EXPIRY, strike, right, qty))
+    .collect();
+    register_model(
+        state,
+        ticket.iter().map(|leg| leg.contract.clone()).collect(),
+    )
+    .await?;
+    entries.push((
+        "model_orders_equity.json",
+        dump(service::model_orders(
+            state,
+            &ModelOrdersRequest { model_legs: ticket },
+        ))?,
+    ));
+    Ok(entries)
+}
+
 /// One modeled leg on an SPX monthly (AM) contract, in the request shape.
 fn model_leg(expiry: NaiveDate, strike: f64, right: RightDto, qty: i32) -> ModelLegDto {
     ModelLegDto {
@@ -445,12 +534,13 @@ fn model_leg(expiry: NaiveDate, strike: f64, right: RightDto, qty: i32) -> Model
     }
 }
 
-/// One modeled XSP (Mini-SPX) leg: root `XSP`, always PM-settled.
-fn xsp_leg(expiry: NaiveDate, strike: f64, right: RightDto, qty: i32) -> ModelLegDto {
+/// One modeled leg on a product whose one root is its symbol, always
+/// PM-settled: XSP, or a stock.
+fn pm_leg(product: &str, expiry: NaiveDate, strike: f64, right: RightDto, qty: i32) -> ModelLegDto {
     ModelLegDto {
         contract: ModelContractDto {
-            underlying: Some("XSP".to_string()),
-            root: "XSP".to_string(),
+            underlying: Some(product.to_string()),
+            root: product.to_string(),
             expiry,
             settlement: SettlementDto::Pm,
             strike,
@@ -499,7 +589,7 @@ fn to_value<T: Serialize>(v: &T) -> anyhow::Result<Value> {
 /// Create `--out` if it is missing, prove it is ours, and only then mark it.
 ///
 /// `--out` is a path a human typed, and this command is destructive twice
-/// over: it overwrites twenty-one fixed filenames — `config.json`,
+/// over: it overwrites twenty-eight fixed filenames — `config.json`,
 /// `health.json`, `trades.json` are among the commonest names there are —
 /// and it deletes the `*.json` a previous dump left behind. R2's rule (never
 /// destroy a byte the user did not ask us to) covers both, so ownership is
@@ -667,7 +757,7 @@ mod tests {
 
     /// The gate is a precondition of *writing*, not merely of deleting. A
     /// directory whose only file is the user's own `config.json` — one of
-    /// the twenty-one names this command writes — is refused with its bytes
+    /// the twenty-eight names this command writes — is refused with its bytes
     /// intact, and no marker is planted, so the refusal cannot be undone by
     /// the very run it refused.
     #[test]

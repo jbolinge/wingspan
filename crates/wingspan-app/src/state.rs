@@ -115,6 +115,12 @@ pub struct AppOptions {
     pub secrets: std::collections::BTreeMap<String, String>,
     /// What the demo's synthetic market lists. Ignored without `demo`.
     pub demo_prices: providers::DemoPrices,
+    /// Start on the underlying the last run was on, and remember a switch
+    /// for the next one (`<state_dir>/underlying.json`). `false` — the CLI,
+    /// which prints one answer and must not move the app's symbol — starts on
+    /// SPX and never touches the file, as do `demo` and
+    /// [`SavedSourcePolicy::Ignore`] whatever this says.
+    pub remember_underlying: bool,
 }
 
 /// Does this run honour `<state_dir>/trade_source.json`?
@@ -158,6 +164,7 @@ impl Default for AppOptions {
             saved_source: SavedSourcePolicy::Honour,
             secrets: std::collections::BTreeMap::new(),
             demo_prices: providers::DemoPrices::default(),
+            remember_underlying: true,
         }
     }
 }
@@ -304,7 +311,8 @@ impl BookState {
 
     /// The group `assembled` belongs to. A trade nothing says a symbol about
     /// counts as SPX's, so it is never lost from every view.
-    fn group_of_trade<'a>(&'a self, assembled: &'a AssembledTrade) -> &'a str {
+    #[must_use]
+    pub fn group_of_trade<'a>(&'a self, assembled: &'a AssembledTrade) -> &'a str {
         self.groups
             .get(&assembled.trade.id)
             .map(String::as_str)
@@ -312,7 +320,8 @@ impl BookState {
             .unwrap_or(DEFAULT_UNDERLYING)
     }
 
-    fn is_active(&self, assembled: &AssembledTrade) -> bool {
+    #[must_use]
+    pub fn is_active(&self, assembled: &AssembledTrade) -> bool {
         self.group_of_trade(assembled) == self.underlying
     }
 
@@ -3593,7 +3602,9 @@ fn not_listed(product: &str, expiry: NaiveDate, root: &str) -> ApiError {
 /// Whether this run reads and writes `underlying.json` — see
 /// [`crate::active_underlying`].
 fn remembers_underlying(options: &AppOptions) -> bool {
-    options.saved_source == SavedSourcePolicy::Honour && !options.demo
+    options.remember_underlying
+        && options.saved_source == SavedSourcePolicy::Honour
+        && !options.demo
 }
 
 /// The `LoadOptions` every assembly of the book uses. The valuation date

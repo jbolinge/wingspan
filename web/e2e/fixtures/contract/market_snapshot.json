@@ -8,7 +8,15 @@
   "historical": false,
   "market_open": true,
   "option_source": "fixture",
-  "quote_count": 13,
+  "product_spots": [
+    {
+      "as_of": "2026-08-31T16:00:00Z",
+      "change": -1.25,
+      "last": 775.03,
+      "symbol": "XSP"
+    }
+  ],
+  "quote_count": 18,
   "spot": {
     "as_of": "2026-08-31T16:00:00Z",
     "change": -12.5,

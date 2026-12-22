@@ -44,5 +44,6 @@
       "warnings": [],
       "weighted_vega": -0.0
     }
-  ]
+  ],
+  "underlying": "SPX"
 }

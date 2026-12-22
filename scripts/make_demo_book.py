@@ -10,6 +10,8 @@ the demo's P&L and greeks come out plausible rather than random.
 The book (valued by `--demo` on 2026-08-31):
 
     Open Trades/Oct Strangle Aug 24 2026      a ~45-DTE short strangle
+    Open Trades/ACME Put Spread Aug 25 2026   a 5-lot put credit spread on ACME, a
+                                              made-up stock: a second underlying
     Open Trades/Nov Condor Aug 26 2026        a 2-lot iron condor, one expiry out
     Open Trades/XSP Hedge Aug 26 2026         ten long Mini-SPX (XSP) December
                                               puts: a tail hedge, priced as the
@@ -67,31 +69,41 @@ NEW_YORK = ZoneInfo("America/New_York")
 CHICAGO = ZoneInfo("America/Chicago")
 
 # --------------------------------------------------------------- the surface
-# A copy of `FixtureConfig::default()` — the demo prices are solved on this
+# A copy of `FixtureConfig`'s own numbers — the demo prices are solved on this
 # smile at run time, so fills taken from the same smile a few days earlier
 # land where the dashboard expects them.
-SPOT_VALUATION = 7750.0
-ATM_SHORT = 0.185
-ATM_LONG = 0.130
-TERM_TAU = 0.60
-SVI_B = 0.60
-SVI_RHO = -0.50
-SVI_SIGMA = 1.50
-CARRY = 0.028
-RATE = 0.042
+@dataclass(frozen=True)
+class Surface:
+    """The numbers of one `FixtureConfig`."""
+
+    atm_short: float = 0.185
+    atm_long: float = 0.130
+    term_tau: float = 0.60
+    svi_b: float = 0.60
+    svi_rho: float = -0.50
+    svi_sigma: float = 1.50
+    carry: float = 0.028
+    rate: float = 0.042
 
 
-def atm_vol(t: float) -> float:
+SPX_SURFACE = Surface()
+# `FixtureConfig::acme()`: a made-up stock with listed options, 187.50 on the
+# demo's valuation day.
+ACME_SURFACE = Surface(atm_short=0.42, atm_long=0.34, svi_rho=-0.35, carry=0.040)
+
+
+def atm_vol(t: float, surface: Surface = SPX_SURFACE) -> float:
     t = max(t, 0.0)
-    return ATM_LONG + (ATM_SHORT - ATM_LONG) * math.exp(-t / TERM_TAU)
+    return surface.atm_long + (surface.atm_short - surface.atm_long) * math.exp(-t / surface.term_tau)
 
 
-def implied_vol(k: float, t: float) -> float:
+def implied_vol(k: float, t: float, surface: Surface = SPX_SURFACE) -> float:
     """Raw-SVI in standardised moneyness `k = ln(K/F)`; see fixture.rs."""
     t = max(t, 1.0 / 365.0 / 8.0)
-    v = atm_vol(t)
+    v = atm_vol(t, surface)
     c = -k / (v * math.sqrt(t))
-    factor = 1.0 + SVI_B * (-SVI_RHO * c + math.sqrt(c * c + SVI_SIGMA * SVI_SIGMA) - SVI_SIGMA)
+    sigma = surface.svi_sigma
+    factor = 1.0 + surface.svi_b * (-surface.svi_rho * c + math.sqrt(c * c + sigma * sigma) - sigma)
     return min(max(v * math.sqrt(max(factor, 0.0)), 0.001), 5.0)
 
 
@@ -99,13 +111,13 @@ def norm_cdf(x: float) -> float:
     return 0.5 * math.erfc(-x / math.sqrt(2.0))
 
 
-def theoretical(right: str, spot: float, strike: float, t: float) -> float:
+def theoretical(right: str, spot: float, strike: float, t: float, surface: Surface = SPX_SURFACE) -> float:
     """Black-76 on the forward, discounted — `bsm::price` in the pricing crate."""
     if t <= 0.0:
         return max(spot - strike, 0.0) if right == "CALL" else max(strike - spot, 0.0)
-    forward = spot * math.exp(CARRY * t)
-    discount = math.exp(-RATE * t)
-    vol = implied_vol(math.log(strike / forward), t)
+    forward = spot * math.exp(surface.carry * t)
+    discount = math.exp(-surface.rate * t)
+    vol = implied_vol(math.log(strike / forward), t, surface)
     sd = vol * math.sqrt(t)
     d1 = (math.log(forward / strike) + 0.5 * sd * sd) / sd
     d2 = d1 - sd
@@ -120,7 +132,7 @@ def nickel(value: float) -> Decimal:
 
 
 def cent(value: float) -> Decimal:
-    """XSP's prices are a tenth of SPX's, so they land on a penny grid."""
+    """The penny grid of a stock's options, and of XSP's: a tenth of SPX's."""
     return (Decimal(round(value * 100)) / Decimal(100)).quantize(Decimal("0.01"))
 
 
@@ -139,6 +151,9 @@ def tos_tick(value: Decimal) -> Decimal:
 # (Mini-SPX) is always PM-settled, root `XSP`.
 INDEX_PROXIES: dict[str, int] = {"XSP": 10}
 
+# The stocks, priced on a surface of their own; PM-settled, root = symbol.
+EQUITIES: dict[str, Surface] = {"ACME": ACME_SURFACE}
+
 
 # --------------------------------------------------------------- the book
 
@@ -148,18 +163,19 @@ class Contract:
     expiry: date
     strike: int
     right: str  # CALL | PUT
-    underlying: str = "SPX"  # SPX (AM monthly, root SPX) | XSP (PM, root XSP)
+    # SPX (AM monthly, root SPX) | XSP (PM, root XSP) | a stock (PM, its symbol)
+    underlying: str = "SPX"
 
     @property
     def ratio(self) -> int:
-        """1 for SPX; 10 for XSP, which is priced as the SPX contract at ten
+        """1 for SPX and a stock; 10 for XSP, which is priced as the SPX contract at ten
         times the strike, every price / 10 (`OptionContract::pricing_proxy`)."""
         return INDEX_PROXIES.get(self.underlying, 1)
 
     @property
     def pm(self) -> bool:
-        # Every SPX contract in this book is an AM monthly; XSP is always PM.
-        return self.underlying in INDEX_PROXIES
+        # Every SPX contract in this book is an AM monthly; nothing else is.
+        return self.underlying != "SPX"
 
     @property
     def code(self) -> str:
@@ -170,8 +186,8 @@ class Contract:
         return f"{self.expiry.day} {self.expiry:%b} {self.expiry:%y}".upper()
 
     def expiry_instant(self) -> datetime:
-        # SPX monthlies settle AM: 09:30 New York on the expiry date; XSP at
-        # the 16:00 close.
+        # SPX monthlies settle AM: 09:30 New York on the expiry date; XSP and
+        # a stock at the 16:00 close.
         return datetime.combine(self.expiry, time(16, 0) if self.pm else time(9, 30), tzinfo=NEW_YORK)
 
     def years_to_expiry(self, now: datetime) -> float:
@@ -180,6 +196,9 @@ class Contract:
 
     def mark(self, now: datetime, spot: float) -> Decimal:
         t = self.years_to_expiry(now)
+        surface = EQUITIES.get(self.underlying)
+        if surface is not None:
+            return cent(theoretical(self.right, spot, float(self.strike), t, surface))
         if self.ratio == 1:
             return nickel(theoretical(self.right, spot, float(self.strike), t))
         # The SPX spot, the SPX strike: the proxy's value, then / ratio.
@@ -187,7 +206,7 @@ class Contract:
 
     def fill(self, now: datetime, spot: float) -> Decimal:
         """What a leg fills at: its mark, which for SPX is already on the
-        nickel grid; an XSP mark (a penny grid) snapped to `tos_tick`."""
+        nickel grid and for a stock on the penny one; an XSP mark (a penny grid) snapped to `tos_tick`."""
         mark = self.mark(now, spot)
         return mark if self.ratio == 1 else tos_tick(mark)
 
@@ -224,8 +243,21 @@ SPOTS: dict[date, tuple[float, float]] = {
     date(2026, 8, 10): (7690.0, 7702.0),
     date(2026, 8, 21): (7735.0, 7738.0),
     date(2026, 8, 24): (7760.0, 7764.0),
+    date(2026, 8, 25): (7751.0, 7748.0),
     date(2026, 8, 26): (7742.0, 7745.0),
 }
+
+# The same for ACME, from the day it is first traded.
+ACME_SPOTS: dict[date, tuple[float, float]] = {
+    date(2026, 8, 25): (184.60, 185.10),
+    date(2026, 8, 26): (185.40, 186.05),
+}
+
+
+def spots_for(contract: Contract, day: date) -> tuple[float, float]:
+    """`day`'s (fill, close) level of what `contract` is priced from: the SPX
+    level for SPX and XSP, a stock's own price."""
+    return ACME_SPOTS[day] if contract.underlying in EQUITIES else SPOTS[day]
 
 
 def ct(day: date, hh: int, mm: int, ss: int) -> datetime:
@@ -261,6 +293,17 @@ EVENTS: tuple[Event, ...] = (
         net_price=Decimal("114.20"),
         pos_effect="TO OPEN",
     ),
+    # A stock: 16 OCT 26 is a third Friday, so no `(Weeklys)`, and an equity
+    # option never carries `[AM]`.
+    Event(
+        at=ct(date(2026, 8, 25), 11, 26, 52),
+        trade_file="Open Trades/ACME Put Spread Aug 25 2026",
+        order_line="SELL -5 VERTICAL ACME 100 16 OCT 26 175/165 PUT @OWN_FILL LMT",
+        spread="VERTICAL",
+        legs=(Leg(Contract(OCT, 175, "PUT", "ACME"), -5), Leg(Contract(OCT, 165, "PUT", "ACME"), 5)),
+        net_price=Decimal(0),  # OWN_FILL: filled in below from the pricer
+        pos_effect="TO OPEN",
+    ),
     Event(
         at=ct(date(2026, 8, 26), 13, 41, 8),
         trade_file="Open Trades/Nov Condor Aug 26 2026",
@@ -285,29 +328,36 @@ EVENTS: tuple[Event, ...] = (
     Event(
         at=ct(date(2026, 8, 26), 14, 5, 17),
         trade_file="Open Trades/XSP Hedge Aug 26 2026",
-        order_line="BUY +10 XSP 100 18 DEC 26 650 PUT @XSP_FILL LMT",
+        order_line="BUY +10 XSP 100 18 DEC 26 650 PUT @OWN_FILL LMT",
         spread="SINGLE",
         legs=(Leg(Contract(DEC, 650, "PUT", "XSP"), 10),),
-        net_price=Decimal(0),  # XSP_FILL: filled in below from the pricer
+        net_price=Decimal(0),  # OWN_FILL: filled in below from the pricer
         pos_effect="TO OPEN",
     ),
 )
 
 
-def _priced_singles(events: tuple[Event, ...]) -> tuple[Event, ...]:
-    """A single-leg order fills at its own leg's fill price (`Contract.fill`):
-    the `@…` and the net
-    price of the XSP hedge come from the pricer rather than a literal, so the
-    order line, the statement and legs.csv cannot disagree."""
+def _priced(events: tuple[Event, ...]) -> tuple[Event, ...]:
+    """An order written with `@OWN_FILL` fills at the net of its own legs'
+    fill prices (`Contract.fill`): the `@…` and the net price of the ACME
+    spread and the XSP hedge come from the pricer rather than a literal, so
+    the order line, the statement and legs.csv cannot disagree."""
     out = []
     for event in events:
-        if event.spread == "SINGLE" and event.net_price == 0:
-            leg = event.legs[0]
-            fill = leg.contract.fill(event.at, SPOTS[event.at.date()][0])
+        if "OWN_FILL" in event.order_line:
+            lots = event.legs[0].qty
+            fill = sum(
+                (
+                    leg.contract.fill(event.at, spots_for(leg.contract, event.at.date())[0]) * leg.qty
+                    for leg in event.legs
+                ),
+                Decimal(0),
+            ) / lots
+            fill = fill.quantize(Decimal("0.01"))
             event = Event(
                 at=event.at,
                 trade_file=event.trade_file,
-                order_line=event.order_line.replace("XSP_FILL", f"{fill:.2f}"),
+                order_line=event.order_line.replace("OWN_FILL", f"{fill:.2f}"),
                 spread=event.spread,
                 legs=event.legs,
                 net_price=fill,
@@ -319,7 +369,7 @@ def _priced_singles(events: tuple[Event, ...]) -> tuple[Event, ...]:
     return tuple(out)
 
 
-EVENTS = _priced_singles(EVENTS)
+EVENTS = _priced(EVENTS)
 
 
 # --------------------------------------------------------------- formatting
@@ -406,7 +456,6 @@ class Position:
 
 def statement_for(day: date, events: list[Event], refs: dict[Event, int], book: dict[Contract, Position], cash: Decimal) -> tuple[str, Decimal]:
     """Render one daily statement; returns the CSV text and the closing cash."""
-    fill_spot, close_spot = SPOTS[day]
     header_day = day - timedelta(days=1)  # the real export's header lies by a day
     lines: list[str] = []
     out = lines.append
@@ -468,7 +517,7 @@ def statement_for(day: date, events: list[Event], refs: dict[Event, int], book: 
     for event in reversed(events):
         for i, leg in enumerate(event.legs):
             c = leg.contract
-            fill = c.fill(event.at, fill_spot)
+            fill = c.fill(event.at, spots_for(c, day)[0])
             when = f"{us(day)} {event.at:%H:%M:%S}" if i == 0 else ""
             spread = event.spread if i == 0 else ""
             out(
@@ -489,7 +538,7 @@ def statement_for(day: date, events: list[Event], refs: dict[Event, int], book: 
     options_total = Decimal(0)
     for c in sorted((c for c, p in book.items() if p.qty != 0), key=lambda c: (c.expiry, c.right == "CALL", c.strike)):
         p = book[c]
-        mark = c.mark(close, close_spot)
+        mark = c.mark(close, spots_for(c, day)[1])
         value = (mark * 100 * p.qty).quantize(Decimal("0.01"))
         options_total += value
         out(f"{c.underlying},{c.code},{c.exp_text},{c.strike},{c.right},{signed_qty(p.qty)},{p.blended()},{mark:.2f},{money(value, dollars=True)}")
@@ -574,7 +623,7 @@ def trade_fee_total(events: list[Event]) -> Decimal:
 
 def order_render(event: Event) -> str:
     """One order's `Structure` fragment: `-2x IC 8400/8500/7000/6900 NOV26`,
-    or `10x XSP 650P DEC26` for a single XSP order — a proxied product is
+    or `10x XSP 650P DEC26` for a single XSP order — anything but SPX is
     named before its strikes (`position::one_order_summary`)."""
     first_qty = event.legs[0].qty
     sign = "-" if first_qty < 0 else ""
@@ -621,8 +670,8 @@ def replay_trade(events: list[Event]) -> list[LegCsvRow]:
     replay `legs::from_book` does over the matched execution tape."""
     tape: list[tuple[datetime, Contract, int, Decimal]] = []
     for event in sorted(events, key=lambda e: e.at):
-        fill_spot, _ = SPOTS[event.at.date()]
         for leg in event.legs:
+            fill_spot, _ = spots_for(leg.contract, event.at.date())
             tape.append((event.at, leg.contract, leg.qty, leg.contract.fill(event.at, fill_spot)))
 
     open_lots: dict[Contract, deque[OpenLot]] = {}
@@ -647,8 +696,8 @@ def replay_trade(events: list[Event]) -> list[LegCsvRow]:
             queue.append(OpenLot(qty=remaining, opened_on=at.date(), open_price=price, instant=at.replace(tzinfo=None)))
 
     close_at = ct(date(2026, 8, 26), 15, 0, 0)
-    _, last_close_spot = SPOTS[date(2026, 8, 26)]
     for contract, queue in open_lots.items():
+        _, last_close_spot = spots_for(contract, close_at.date())
         for lot in queue:
             rows.append(LegCsvRow(
                 contract=contract, qty=lot.qty, opened_on=lot.opened_on, open_price=lot.open_price,
@@ -718,10 +767,13 @@ The dated snapshot is valued on 2026-08-31 (`docs/CONFIG.md`):
 
 - `Open Trades/Oct Strangle Aug 24 2026` — `SELL -1 STRANGLE … 16 OCT 26
   8200/7200 CALL/PUT @114.20`, a ~45-DTE short strangle.
+- `Open Trades/ACME Put Spread Aug 25 2026` — `SELL -5 VERTICAL ACME 100
+  16 OCT 26 175/165 PUT`, a put credit spread on ACME, a made-up stock around
+  187.50: the book's second underlying, shown when ACME is the active one.
 - `Open Trades/Nov Condor Aug 26 2026` — `SELL -2 IRON CONDOR … 20 NOV 26
   8400/8500/7000/6900 CALL/PUT @22.20`, a 100-wide iron condor one expiry out.
 - `Open Trades/XSP Hedge Aug 26 2026` — `BUY +10 XSP 100 18 DEC 26 650 PUT`,
-  a Mini-SPX tail hedge. XSP is one tenth of SPX: the app prices each put as
+  a Mini-SPX tail hedge. XSP is one tenth of SPX: each put is filled here as
   the SPXW 6500 put ÷ 10, so ten of them hedge like one SPX put.
 - `Closed Trades/Sep Put Spread Aug 10 2026 Closed` — a 2-lot 7400/7350 put
   credit spread sold on 8/10 and bought back on 8/21; the closing order carries

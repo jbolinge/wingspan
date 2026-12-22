@@ -16,6 +16,10 @@ use wingspan_app::state::{AppOptions, AppState};
 
 pub async fn run(config: &Config, args: &RiskArgs) -> anyhow::Result<ExitCode> {
     let state = AppState::build(config.clone(), options_for(config, args)?).await?;
+    state
+        .set_underlying(&args.underlying)
+        .await
+        .map_err(|e| anyhow::anyhow!("{}", e.detail))?;
     let book = state.book();
 
     let positions = match &args.trade {
@@ -78,6 +82,8 @@ pub async fn run(config: &Config, args: &RiskArgs) -> anyhow::Result<ExitCode> {
 fn options_for(config: &Config, args: &RiskArgs) -> anyhow::Result<AppOptions> {
     let mut options = AppOptions {
         demo: args.demo,
+        // One printed answer: the app's own symbol is not ours to read or move.
+        remember_underlying: false,
         ..AppOptions::default()
     };
     if crate::cli::has_a_trade_source(config, &options) {
@@ -94,13 +100,17 @@ fn resolve(book: &wingspan_app::state::BookState, needle: &str) -> anyhow::Resul
     if book.positions.contains_key(needle) {
         return Ok(needle.to_string());
     }
-    let matches: Vec<&str> = book
+    let (here, elsewhere): (Vec<_>, Vec<_>) = book
         .book
         .trades
         .iter()
-        .filter(|t| t.trade.name.eq_ignore_ascii_case(needle))
-        .map(|t| t.trade.id.as_str())
-        .collect();
+        .filter(|t| t.trade.id == needle || t.trade.name.eq_ignore_ascii_case(needle))
+        .partition(|t| book.is_active(t));
+    if let (true, Some(other)) = (here.is_empty(), elsewhere.first()) {
+        let group = book.group_of_trade(other);
+        anyhow::bail!("`{needle}` is on {group}; pass --underlying {group}");
+    }
+    let matches: Vec<&str> = here.iter().map(|t| t.trade.id.as_str()).collect();
     match matches.as_slice() {
         [one] => Ok((*one).to_string()),
         [] => anyhow::bail!(
@@ -195,6 +205,7 @@ mod tests {
     fn args(demo: bool) -> RiskArgs {
         RiskArgs {
             trade: None,
+            underlying: "SPX".to_string(),
             csv: false,
             points: None,
             dates: Vec::new(),

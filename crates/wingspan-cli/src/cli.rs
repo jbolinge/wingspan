@@ -93,8 +93,13 @@ pub struct ValidateArgs {
 
 #[derive(Debug, Args)]
 pub struct RiskArgs {
-    /// Trade id (`m1-2026-07-14`) or name (`M1`); omit for the whole open book.
+    /// Trade id (`m1-2026-07-14`) or name (`M1`); omit for every open trade
+    /// on the underlying.
     pub trade: Option<String>,
+    /// The underlying whose trades and market to use (`AAPL`). The app's own
+    /// active symbol is neither read nor changed.
+    #[arg(long, value_name = "SYM", default_value = "SPX")]
+    pub underlying: String,
     /// Machine-readable output.
     #[arg(long)]
     pub csv: bool,

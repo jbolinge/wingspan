@@ -22,10 +22,13 @@ The dated snapshot is valued on 2026-08-31 (`docs/CONFIG.md`):
 
 - `Open Trades/Oct Strangle Aug 24 2026` — `SELL -1 STRANGLE … 16 OCT 26
   8200/7200 CALL/PUT @114.20`, a ~45-DTE short strangle.
+- `Open Trades/ACME Put Spread Aug 25 2026` — `SELL -5 VERTICAL ACME 100
+  16 OCT 26 175/165 PUT`, a put credit spread on ACME, a made-up stock around
+  187.50: the book's second underlying, shown when ACME is the active one.
 - `Open Trades/Nov Condor Aug 26 2026` — `SELL -2 IRON CONDOR … 20 NOV 26
   8400/8500/7000/6900 CALL/PUT @22.20`, a 100-wide iron condor one expiry out.
 - `Open Trades/XSP Hedge Aug 26 2026` — `BUY +10 XSP 100 18 DEC 26 650 PUT`,
-  a Mini-SPX tail hedge. XSP is one tenth of SPX: the app prices each put as
+  a Mini-SPX tail hedge. XSP is one tenth of SPX: each put is filled here as
   the SPXW 6500 put ÷ 10, so ten of them hedge like one SPX put.
 - `Closed Trades/Sep Put Spread Aug 10 2026 Closed` — a 2-lot 7400/7350 put
   credit spread sold on 8/10 and bought back on 8/21; the closing order carries

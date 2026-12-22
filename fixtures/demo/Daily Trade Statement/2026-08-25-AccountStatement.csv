@@ -1,0 +1,57 @@
+﻿Account Statement for 00000000TESTSCHW (Individual) since 8/24/26 through 8/24/26
+
+Cash Balance
+DATE,TIME,TYPE,REF #,DESCRIPTION,Misc Fees,Commissions & Fees,AMOUNT,BALANCE
+8/25/26,00:00:00,BAL,,Cash balance at the start of business day 25.08 CST,,,,"136,159.95"
+8/25/26,11:26:52,TRD,="9500000000004",SOLD -5 VERTICAL ACME 100 16 OCT 26 175/165 PUT @2.57 CBOE,-6.10,-6.50,"1,285.00","137,432.35"
+,,,,TOTAL,($6.10),($6.50),"$1,285.00","$137,432.35"
+
+Futures Statements
+Trade Date,Exec Date,Exec Time,Type,Ref #,Description,Misc Fees,Commissions & Fees,Amount,Balance
+8/25/26,8/25/26,00:00:00,BAL,--,Futures cash balance at the start of business day 25.08 CST,--,--,--,0.00
+
+ 
+"Total Cash $137,432.35"
+
+
+Forex Statements
+,Date,Time,Type,Ref #,Description,Commissions & Fees,Amount,Amount(USD),Balance
+
+"Crypto # (Crypto offered by Charles Schwab Premier Bank, SSB) Statements"
+Trade Date,Exec Date,Exec Time,Type,Ref #,Description,Commissions & Fees,Amount,Balance
+
+Account Order History
+Notes,,Time Placed,Spread,Side,Qty,Pos Effect,Symbol,Exp,Strike,Type,PRICE,,TIF,Status
+,,8/25/26 11:25:41,VERTICAL,SELL,-5,TO OPEN,ACME,16 OCT 26,175,PUT,2.57,LMT,DAY,FILLED
+,,,,BUY,+5,TO OPEN,ACME,16 OCT 26,165,PUT,CREDIT,,,
+
+Account Trade History
+Exec Time,Spread,Side,Qty,Symbol,Exp,Strike,Type,Price,Net Price,Opra
+8/25/26 11:26:52,VERTICAL,SELL,-5,ACME,16 OCT 26,175,PUT,6.94,2.57,ACME261016P175
+,,BUY,+5,ACME,16 OCT 26,165,PUT,4.37,CREDIT,ACME261016P165
+
+Equities
+Symbol,Description,Qty,Trade Price,Mark,Mark Value
+DUMMY,Dummy ETF Holding,+100,50.0000,50.00,"$5,000.00"
+,OVERALL TOTALS,,,,"$5,000.00"
+Options
+Symbol,Option Code,Exp,Strike,Type,Qty,Trade Price,Mark,Mark Value
+ACME,ACME261016P165,16 OCT 26,165,PUT,+5,4.37,4.29,"$2,145.00"
+ACME,ACME261016P175,16 OCT 26,175,PUT,-5,6.94,6.80,"($3,400.00)"
+SPX,SPX261016P7200,16 OCT 26,7200,PUT,-1,57.75,57.80,"($5,780.00)"
+SPX,SPX261016C8200,16 OCT 26,8200,CALL,-1,56.45,52.40,"($5,240.00)"
+,OVERALL TOTALS,,,,,,,"($12,275.00)"
+
+Profits and Losses
+Symbol,Description,P/L Open,P/L %,P/L Day,P/L YTD,P/L Diff,Margin Req,Mark Value
+DUMMY,Dummy ETF Holding,$50.00,+1.00%,$5.00,$50.00,$0.00,$100.00,"$5,000.00"
+,OVERALL TOTALS,$50.00,+1.00%,$5.00,$50.00,$0.00,$100.00,"$5,000.00"
+Account Summary
+Net Liquidating Value,"$130,157.35"
+Stock Buying Power,"$90,157.35"
+Option Buying Power,"$90,157.35"
+Intraday Buying Power,"$90,157.35"
+Equity Commissions & Fees YTD,$25.20
+Futures Commissions & Fees YTD,$0.00
+Crypto Trading Fees YTD,N/A
+Total Commissions & Fees YTD,$25.20

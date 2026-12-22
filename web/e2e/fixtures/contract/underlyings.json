@@ -1,0 +1,21 @@
+{
+  "active": "SPX",
+  "note": null,
+  "products": [
+    "SPX",
+    "XSP"
+  ],
+  "recent": [],
+  "underlyings": [
+    {
+      "closed_trades": 1,
+      "open_trades": 3,
+      "symbol": "SPX"
+    },
+    {
+      "closed_trades": 0,
+      "open_trades": 1,
+      "symbol": "ACME"
+    }
+  ]
+}

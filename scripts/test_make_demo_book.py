@@ -89,34 +89,40 @@ class DemoBookTests(unittest.TestCase):
             ["#", "Trade", "Leg", "Side", "Qty", "Opened", "Open Price", "Closed",
              "Close Price", "Mark", "Status", "Fees", "Expiry", "OCC Symbol", "Structure", "Key"],
         )
-        self.assertEqual(len(data), 9)
+        self.assertEqual(len(data), 11)
 
         structures = {row[14] for row in data}
         self.assertEqual(
             structures,
             {
                 "-1x STRG 8200/7200 OCT26",
+                "-5x ACME VERT 175/165 OCT26",
                 "-2x IC 8400/8500/7000/6900 NOV26",
                 "10x XSP 650P DEC26",
                 "-2x VERT 7400/7350 SEP26 · 2x VERT 7400/7350 SEP26",
             },
         )
 
-        self.assertEqual([row[0] for row in data], ["1", "1", "2", "2", "2", "2", "3", "4", "4"])
+        self.assertEqual([row[0] for row in data], ["1", "1", "2", "2", "3", "3", "3", "3", "4", "5", "5"])
 
         marks = [row[9] for row in data]
-        self.assertEqual(sum(1 for m in marks if m != ""), 7)
+        self.assertEqual(sum(1 for m in marks if m != ""), 9)
 
         fees = [row[11] for row in data]
         self.assertTrue(all(f != "" for f in fees))
         non_zero_fees = sorted(f for f in fees if f != "0.00")
-        self.assertEqual(non_zero_fees, ["10.08", "10.08", "12.60", "2.52"])
+        self.assertEqual(non_zero_fees, ["10.08", "10.08", "12.60", "12.60", "2.52"])
 
         # The XSP hedge: its own code, PM, ten contracts long.
         hedge = [row for row in data if row[1] == "XSP Hedge"]
         self.assertEqual(len(hedge), 1)
         self.assertEqual(hedge[0][3:5], ["BUY", "10"])
         self.assertEqual(hedge[0][12:14], ["2026-12-18", "XSP261218P650"])
+
+        # ACME, the second underlying: root = symbol, PM, on a penny grid.
+        spread = [row for row in data if row[1] == "ACME Put Spread"]
+        self.assertEqual([row[13] for row in spread], ["ACME261016P165", "ACME261016P175"])
+        self.assertEqual([row[3:5] for row in spread], [["BUY", "5"], ["SELL", "5"]])
 
         key_re = re.compile(r"^[^|]+ \d{4}-\d{2}-\d{2}\|\|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
         for row in data:
@@ -170,6 +176,23 @@ class DemoBookTests(unittest.TestCase):
         self.assertIn("BOT +10 XSP 100 18 DEC 26 650 PUT", text)
         self.assertIn(",XSP261218P650", text)
         self.assertNotIn("SPX,18 DEC 26,650", text)
+
+    def test_the_acme_spread_is_priced_on_its_own_surface_and_ordered_as_a_stock(self):
+        (order,) = [e for e in demo.EVENTS if e.trade_file.startswith("Open Trades/ACME")]
+        short, long = (leg.contract for leg in order.legs)
+        self.assertEqual((short.code, short.ratio, short.pm), ("ACME261016P175", 1, True))
+        self.assertEqual(short.expiry_instant().hour, 16)
+        spot = demo.ACME_SPOTS[order.at.date()][0]
+        t = short.years_to_expiry(order.at)
+        self.assertEqual(
+            short.mark(order.at, spot),
+            demo.cent(demo.theoretical("PUT", spot, 175.0, t, demo.ACME_SURFACE)),
+        )
+        net = short.fill(order.at, spot) - long.fill(order.at, spot)
+        self.assertEqual(order.net_price, net)
+        self.assertEqual(
+            order.order_line, f"SELL -5 VERTICAL ACME 100 16 OCT 26 175/165 PUT @{net:.2f} LMT"
+        )
 
     def test_surface_matches_the_pricing_crate_ballpark(self):
         # A sanity anchor on the embedded surface replica: a 46-DTE ATM SPX
