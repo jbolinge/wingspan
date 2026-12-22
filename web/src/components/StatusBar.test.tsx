@@ -33,7 +33,7 @@ describe('StatusBar', () => {
       spot_source: 'schwab',
       option_source: 'statement',
     }
-    act(() => client.setQueryData(queryKeys.snapshot, mixed))
+    act(() => client.setQueryData(queryKeys.snapshot('SPX'), mixed))
 
     await user.hover(await screen.findByText(/^OFFLINE · statement marks/))
     const tip = await screen.findByRole('tooltip')
@@ -78,7 +78,7 @@ describe('StatusBar', () => {
   it('reads HISTORY with a fixed as-of and no ticking age while travelling', async () => {
     const { client } = renderWithClient(<StatusBar streamStatus="mock" />)
     await screen.findByText('DELAYED · yfinance')
-    act(() => client.setQueryData(queryKeys.snapshot, { ...mockSnapshot(), historical: true }))
+    act(() => client.setQueryData(queryKeys.snapshot('SPX'), { ...mockSnapshot(), historical: true }))
     expect(await screen.findByText('HISTORY · yfinance')).toBeInTheDocument()
     expect(screen.queryByText(/DELAYED|STALE|OFFLINE/)).toBeNull()
     expect(screen.getByText(/as of/)).not.toHaveTextContent(/\(\d+s|ago|—\)/)
@@ -89,7 +89,7 @@ describe('StatusBar', () => {
     const { client } = renderWithClient(<StatusBar streamStatus="mock" />)
     await screen.findByText('DELAYED · yfinance')
     const past = { ...mockSnapshot(), historical: true, as_of: '2026-08-25T14:00:00Z' }
-    act(() => client.setQueryData(queryKeys.snapshot, past))
+    act(() => client.setQueryData(queryKeys.snapshot('SPX'), past))
     await screen.findByText('HISTORY · yfinance')
     await user.hover(screen.getByText(/as of/))
     const tip = await screen.findByRole('tooltip')
@@ -109,7 +109,7 @@ describe('StatusBar with Theta Data', () => {
       option_source: 'thetadata',
       degraded: [],
     }
-    act(() => client.setQueryData(queryKeys.snapshot, live))
+    act(() => client.setQueryData(queryKeys.snapshot('SPX'), live))
     await user.hover(await screen.findByText('LIVE · Theta Data'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('spot: Theta Data · options: Theta Data')
   })
@@ -124,7 +124,7 @@ describe('StatusBar with Theta Data', () => {
       degraded: [],
       historical: true,
     }
-    act(() => client.setQueryData(queryKeys.snapshot, past))
+    act(() => client.setQueryData(queryKeys.snapshot('SPX'), past))
     expect(await screen.findByText('HISTORY · Theta Data')).toBeInTheDocument()
   })
 })

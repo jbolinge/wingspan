@@ -16,6 +16,7 @@ import type { ChainUnderlying, OptionContract } from '../api/types'
 import type { SortDir, SortKey } from '../lib/aggregate'
 import { liveDateSpecs, liveHiddenLines } from '../lib/lines'
 import { isLiveModelLeg } from '../lib/model'
+import { DEFAULT_GROUP, groupOf, productsOf } from '../lib/symbols'
 
 export type Theme = 'dark' | 'light'
 export type Tab = 'positions' | 'model' | 'closed' | 'health'
@@ -125,10 +126,10 @@ export interface ModelSettings {
    *  does — the same panel Positions mounts, so the trader need not leave
    *  the tab to look. */
   view: ModelView
-  /** The index the chain is built on: SPX, or XSP (Mini-SPX, one tenth of
-   *  SPX — same expirations, strikes and prices ÷ 10). It picks the chain
-   *  only; modeled legs keep their own underlying, so an XSP hedge and SPX
-   *  legs can sit in one model. New in 0.5.0. */
+  /** The product the chain is built on — one of the active group's
+   *  (`productsOf`): SPX or XSP (Mini-SPX) in group SPX, else the group's own
+   *  symbol. It picks the chain only; modeled legs keep their own underlying,
+   *  so an XSP hedge and SPX legs can sit in one model. New in 0.5.0. */
   underlying: ChainUnderlying
 }
 
@@ -153,6 +154,60 @@ export const MAX_MODEL_QTY = 999
 /** … and more legs than this. The store never builds a request it would refuse. */
 export const MAX_MODEL_LEGS = 64
 
+/** The graph settings that mean nothing on another symbol: prices, dates and
+ *  lines of one group. The rest (points, toggles, vol shift…) is shared. */
+export const GROUP_GRAPH_KEYS = [
+  'rangeMode',
+  'rangeMin',
+  'rangeMax',
+  'xZoom',
+  'xCenter',
+  'yLock',
+  'yMin',
+  'yMax',
+  'spotOverride',
+  'dates',
+  'hiddenLines',
+  'volShiftByExpiry',
+  'whatIf',
+] as const satisfies readonly (keyof GraphSettings)[]
+
+export type GroupGraph = Pick<GraphSettings, (typeof GROUP_GRAPH_KEYS)[number]>
+
+/** What is parked while another underlying group is on screen. */
+export interface GroupUi {
+  legs: ModelLeg[]
+  expiry: string | null
+  /** The product (`model.underlying`). */
+  underlying: ChainUnderlying
+  selected: string[]
+  expanded: string[]
+  graph: GroupGraph
+}
+
+function groupGraphOf(graph: GraphSettings): GroupGraph {
+  return Object.fromEntries(GROUP_GRAPH_KEYS.map((key) => [key, graph[key]])) as GroupGraph
+}
+
+/** A group not visited yet. */
+export function defaultGroupUi(group: string): GroupUi {
+  return {
+    legs: [],
+    expiry: AUTO_EXPIRY,
+    underlying: group,
+    selected: [],
+    expanded: [],
+    graph: groupGraphOf(DEFAULT_GRAPH),
+  }
+}
+
+/** The groups, other than the active one, that hold modeled legs. */
+export function parkedModelGroups(parked: Readonly<Record<string, GroupUi>>): string[] {
+  return Object.keys(parked)
+    .filter((group) => (parked[group]?.legs.length ?? 0) > 0)
+    .sort()
+}
+
 const STRIKE_COUNTS: readonly StrikeCount[] = [16, 32, 64, null]
 
 /** Round to an integer and clamp to ±`MAX_MODEL_QTY`; anything unreadable is 0. */
@@ -170,11 +225,23 @@ export function normalizeModelQty(qty: number): number {
  * put a zero, fractional or duplicated leg into a request the server would
  * refuse with a 422 on every graph redraw.
  */
-function sanitizeModel(saved: Partial<ModelSettings> | undefined): ModelSettings {
+function sanitizeModel(saved: Partial<ModelSettings> | undefined, group: string): ModelSettings {
   const merged = { ...DEFAULT_MODEL, ...(saved ?? {}) }
+  return {
+    legs: sanitizeLegs(merged.legs),
+    include: merged.include !== false,
+    comparePosition: merged.comparePosition !== false,
+    expiry: typeof merged.expiry === 'string' || merged.expiry === null ? merged.expiry : AUTO_EXPIRY,
+    strikeCount: STRIKE_COUNTS.includes(merged.strikeCount) ? merged.strikeCount : DEFAULT_MODEL.strikeCount,
+    view: merged.view === 'graph' ? 'graph' : 'chain',
+    underlying: productsOf(group).includes(merged.underlying) ? merged.underlying : group,
+  }
+}
+
+function sanitizeLegs(saved: unknown): ModelLeg[] {
   const seen = new Set<string>()
   const legs: ModelLeg[] = []
-  for (const leg of Array.isArray(merged.legs) ? merged.legs : []) {
+  for (const leg of Array.isArray(saved) ? (saved as ModelLeg[]) : []) {
     const code = leg?.contract?.tos_code
     if (typeof code !== 'string' || seen.has(code)) continue
     const qty = normalizeModelQty(Number(leg.qty))
@@ -183,15 +250,38 @@ function sanitizeModel(saved: Partial<ModelSettings> | undefined): ModelSettings
     legs.push(leg.expiredClose === true ? { contract: leg.contract, qty, expiredClose: true } : { contract: leg.contract, qty })
     if (legs.length === MAX_MODEL_LEGS) break
   }
-  return {
-    legs,
-    include: merged.include !== false,
-    comparePosition: merged.comparePosition !== false,
-    expiry: typeof merged.expiry === 'string' || merged.expiry === null ? merged.expiry : AUTO_EXPIRY,
-    strikeCount: STRIKE_COUNTS.includes(merged.strikeCount) ? merged.strikeCount : DEFAULT_MODEL.strikeCount,
-    view: merged.view === 'graph' ? 'graph' : 'chain',
-    underlying: merged.underlying === 'XSP' ? 'XSP' : 'SPX',
+  return legs
+}
+
+function sanitizeGroup(saved: unknown): string {
+  return typeof saved === 'string' && /^[A-Z]{1,6}$/.test(saved) ? groupOf(saved) : DEFAULT_GROUP
+}
+
+function sanitizeStrings(saved: unknown): string[] {
+  return Array.isArray(saved) ? saved.filter((x): x is string => typeof x === 'string') : []
+}
+
+/** Re-validates the parked groups of a persisted blob; the active group is
+ *  never also parked. */
+function sanitizeParked(saved: unknown, active: string): Record<string, GroupUi> {
+  if (typeof saved !== 'object' || saved === null) return {}
+  const out: Record<string, GroupUi> = {}
+  for (const [name, value] of Object.entries(saved as Record<string, Partial<GroupUi> | null>)) {
+    const group = sanitizeGroup(name)
+    if (group !== name || group === active || typeof value !== 'object' || value === null) continue
+    const base = defaultGroupUi(group)
+    const { underlying, expiry } = value
+    out[group] = {
+      legs: sanitizeLegs(value.legs),
+      expiry: typeof expiry === 'string' || expiry === null ? expiry : base.expiry,
+      underlying:
+        typeof underlying === 'string' && productsOf(group).includes(underlying) ? underlying : group,
+      selected: sanitizeStrings(value.selected),
+      expanded: sanitizeStrings(value.expanded),
+      graph: groupGraphOf({ ...DEFAULT_GRAPH, ...(value.graph ?? {}) }),
+    }
   }
+  return out
 }
 
 /** The open-positions table can never be dragged shorter than this (px):
@@ -221,6 +311,15 @@ export interface AppState {
   dismissedWarnings: string[]
   /** The Model tab: modeled legs and how the chain is laid out. */
   model: ModelSettings
+  /** The underlying group `selected`, `expanded`, `model` and the graph's
+   *  price settings belong to. It follows the server's (`useGroupHandover`). */
+  group: string
+  /** The same, for every other group visited. */
+  parked: Record<string, GroupUi>
+
+  /** Parks the current group's values and restores `next`'s (or the
+   *  defaults). A no-op for the group already adopted. */
+  adoptGroup: (next: string) => void
 
   setTheme: (theme: Theme) => void
   toggleTheme: () => void
@@ -341,6 +440,37 @@ export const useAppStore = create<AppState>()(
       warningsCollapsed: false,
       dismissedWarnings: [],
       model: DEFAULT_MODEL,
+      group: DEFAULT_GROUP,
+      parked: {},
+
+      adoptGroup: (next) =>
+        set((s) => {
+          if (next === s.group) return {}
+          const { [next]: restored = defaultGroupUi(next), ...others } = s.parked
+          return {
+            group: next,
+            parked: {
+              ...others,
+              [s.group]: {
+                legs: s.model.legs,
+                expiry: s.model.expiry,
+                underlying: s.model.underlying,
+                selected: s.selected,
+                expanded: s.expanded,
+                graph: groupGraphOf(s.graph),
+              },
+            },
+            selected: restored.selected,
+            expanded: restored.expanded,
+            graph: { ...s.graph, ...restored.graph },
+            model: {
+              ...s.model,
+              legs: restored.legs,
+              expiry: restored.expiry,
+              underlying: restored.underlying,
+            },
+          }
+        }),
 
       setTheme: (theme) => set({ theme }),
       toggleTheme: () => set((s) => ({ theme: s.theme === 'dark' ? 'light' : 'dark' })),
@@ -491,10 +621,22 @@ export const useAppStore = create<AppState>()(
         }),
       pruneExpiredModel: (valuationDate) =>
         set((s) => {
-          const legs = s.model.legs.filter(
-            (leg) => leg.expiredClose === true || isLiveModelLeg(leg, valuationDate),
+          const keep = (leg: ModelLeg): boolean =>
+            leg.expiredClose === true || isLiveModelLeg(leg, valuationDate)
+          const legs = s.model.legs.filter(keep)
+          let parkedChanged = false
+          const parked = Object.fromEntries(
+            Object.entries(s.parked).map(([group, ui]) => {
+              const live = ui.legs.filter(keep)
+              if (live.length === ui.legs.length) return [group, ui]
+              parkedChanged = true
+              return [group, { ...ui, legs: live }]
+            }),
           )
-          return legs.length === s.model.legs.length ? {} : { model: { ...s.model, legs } }
+          return {
+            ...(legs.length === s.model.legs.length ? {} : { model: { ...s.model, legs } }),
+            ...(parkedChanged ? { parked } : {}),
+          }
         }),
       dropExpiredCloses: () =>
         set((s) => {
@@ -507,8 +649,14 @@ export const useAppStore = create<AppState>()(
         set((s) => (s.model.expiry === expiry ? {} : { model: { ...s.model, expiry } })),
       setModelStrikeCount: (strikeCount) => set((s) => ({ model: { ...s.model, strikeCount } })),
       setModelView: (view) => set((s) => (s.model.view === view ? {} : { model: { ...s.model, view } })),
+      // Only a product of the group on screen: another is a switch of group,
+      // which is the server's to make (`useSetUnderlying`).
       setModelUnderlying: (underlying) =>
-        set((s) => (s.model.underlying === underlying ? {} : { model: { ...s.model, underlying } })),
+        set((s) =>
+          s.model.underlying === underlying || !productsOf(s.group).includes(underlying)
+            ? {}
+            : { model: { ...s.model, underlying } },
+        ),
       setModelInclude: (include) => set((s) => ({ model: { ...s.model, include } })),
       setModelComparePosition: (comparePosition) =>
         set((s) => ({ model: { ...s.model, comparePosition } })),
@@ -516,21 +664,29 @@ export const useAppStore = create<AppState>()(
     {
       name: STORE_KEY,
       // 3 added `model`; 4 turned its `expiries` list into the single
-      // `expiry`; 0.5.0's `model.underlying` needed no bump — `sanitizeModel`
-      // backfills it (anything but 'XSP' reads as 'SPX'). Every earlier blob
+      // `expiry`; 5 (0.9.0) added `group` and `parked` — an older blob is
+      // group SPX — and gave XSP its own sections (`…|XSP`, where 4 kept an
+      // XSP chain under `…|SPXW`). 0.5.0's `model.underlying` needed no bump
+      // — `sanitizeModel` backfills it. Every earlier blob
       // is a strict subset of this shape, so
       // `migrate` passes it through and `merge` backfills the defaults —
       // without a `migrate`, zustand would discard an old blob outright, and
       // with it the trader's selection, theme and graph settings.
-      version: 4,
-      migrate: (persisted) => {
-        const saved = persisted as { model?: { expiries?: unknown; expiry?: unknown } } | null
+      version: 5,
+      migrate: (persisted, version) => {
+        const saved = persisted as {
+          model?: { expiries?: unknown; expiry?: unknown; underlying?: unknown }
+        } | null
         const expiries = saved?.model?.expiries
         // A v3 stack of sections keeps its last-opened one.
         if (saved?.model && Array.isArray(expiries)) {
           const { expiries: _dropped, ...rest } = saved.model
           const last = expiries.filter((key): key is string => typeof key === 'string').at(-1)
           saved.model = { ...rest, expiry: last ?? AUTO_EXPIRY }
+        }
+        const model = saved?.model
+        if (version < 5 && model?.underlying === 'XSP' && typeof model.expiry === 'string') {
+          model.expiry = model.expiry.replace(/\|SPXW?$/, '|XSP')
         }
         return persisted as AppState
       },
@@ -547,16 +703,21 @@ export const useAppStore = create<AppState>()(
         warningsCollapsed: state.warningsCollapsed,
         dismissedWarnings: state.dismissedWarnings,
         model: state.model,
+        group: state.group,
+        parked: state.parked,
       }),
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<AppState>
+        const group = sanitizeGroup(saved.group)
         return {
           ...current,
           ...saved,
+          group,
+          parked: sanitizeParked(saved.parked, group),
           // A settings shape added after the user's last visit must not be
           // missing when an old blob is rehydrated.
           graph: { ...DEFAULT_GRAPH, ...(saved.graph ?? {}) },
-          model: sanitizeModel(saved.model),
+          model: sanitizeModel(saved.model, group),
         }
       },
     },

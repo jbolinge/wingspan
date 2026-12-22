@@ -35,6 +35,7 @@ import {
   CHAIN_KEYS,
   useActiveAccount,
   useChainExpirations,
+  useChainListings,
   useOptionChains,
   useSnapshot,
   type ChainRequestSection,
@@ -86,7 +87,7 @@ const UNDERLYINGS: readonly { underlying: ChainUnderlying; label: string; title:
     underlying: 'XSP',
     label: 'XSP',
     title:
-      'Build the model on XSP (Mini-SPX) options: SPX spot, strikes and prices divided by 10, PM-settled. An XSP contract is one tenth of an SPX contract.',
+      'Build the model on XSP (Mini-SPX) options, on their own quotes. An XSP contract is one tenth of an SPX contract.',
   },
 ]
 
@@ -184,7 +185,6 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   const graphMaximized = useAppStore((s) => s.graphMaximized)
   const setGraphMaximized = useAppStore((s) => s.setGraphMaximized)
   const snapshot = useSnapshot()
-  const listing = useChainExpirations()
   const { writable, known: accountKnown } = useActiveAccount()
   const dropExpiredCloses = useAppStore((s) => s.dropExpiredCloses)
   // An expired close is for Commit alone: once the active account is known
@@ -216,17 +216,23 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   )
   const modelQty = useMemo(() => modelQtyByContract(model.legs), [model.legs])
 
-  // The whole SPX listing, which every chain request is keyed by — and what
-  // the chain on screen offers: XSP is always PM-settled, so under XSP the
-  // AM monthlies (`SPX`/AM) are not offered; every PM expiration is.
-  const fullListing = useMemo(() => listing.data?.expirations ?? [], [listing.data])
+  // The listing of the product on screen — each product has its own — plus
+  // those of any other product the model has a leg on, which its mark needs.
   const underlying = model.underlying
-  const expirations = useMemo(
-    () => (underlying === 'XSP' ? fullListing.filter((e) => e.settlement === 'pm') : fullListing),
-    [fullListing, underlying],
+  const listing = useChainExpirations(underlying)
+  const expirations = useMemo(() => listing.data?.expirations ?? [], [listing.data])
+  const otherProducts = [...new Set(model.legs.map((leg) => underlyingOf(leg.contract)))].filter(
+    (product) => product !== underlying,
+  )
+  const otherListings = useChainListings(otherProducts)
+  const listedBy = new Map<ChainUnderlying, Set<string>>(
+    otherProducts.map((product, index) => [
+      product,
+      new Set((otherListings[index]?.data?.expirations ?? []).map(expiryKey)),
+    ]),
   )
   const listed = useMemo(() => new Set(expirations.map(expiryKey)), [expirations])
-  const fullListed = useMemo(() => new Set(fullListing.map(expiryKey)), [fullListing])
+  listedBy.set(underlying, listed)
   // The chips' dots and the automatic pick count only the product on
   // screen: an XSP hedge must not mark (or open) the SPXW section the SPX
   // chain would show with an empty Pos, nor an SPXW holding the XSP one.
@@ -242,21 +248,22 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   // `null` is the trader's own "no chain open"; the automatic pick opens
   // until they choose, and again once the chosen one has expired off the
   // listing.
-  // Under XSP a chosen AM monthly (`SPX`/AM) is not offered; the same date's
-  // PM section (`SPXW`, listed on every third Friday) stands in for it, so
-  // the switch keeps the trader on the expiry they were looking at.
-  const pmTwin = (key: string): string | null => {
-    const parsed = parseExpiryKey(key)
-    if (parsed === null || parsed.root !== 'SPX') return null
-    const twin = expiryKey({ expiry: parsed.expiry, root: 'SPXW' })
-    return listed.has(twin) ? twin : null
+  // A chosen section this product does not list (the trader switched SPX ⇄
+  // XSP) stands for its date: that date's section here — the PM one where
+  // there are two — so the switch keeps the expiry they were looking at.
+  const sameDate = (key: string): string | null => {
+    const date = parseExpiryKey(key)?.expiry
+    if (date === undefined) return null
+    const onDate = expirations.filter((e) => e.expiry === date)
+    const twin = onDate.find((e) => e.settlement === 'pm') ?? onDate[0]
+    return twin ? expiryKey(twin) : null
   }
   const openKey =
     model.expiry === null
       ? null
       : model.expiry !== AUTO_EXPIRY && listed.has(model.expiry)
         ? model.expiry
-        : (model.expiry !== AUTO_EXPIRY && underlying === 'XSP' ? pmTwin(model.expiry) : null) ?? auto
+        : (model.expiry !== AUTO_EXPIRY ? sameDate(model.expiry) : null) ?? auto
   const section = expirations.find((e) => expiryKey(e) === openKey) ?? null
   const showChain = model.view === 'chain'
 
@@ -280,7 +287,8 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   if (screenKey !== null) want(screenKey, underlying)
   for (const leg of model.legs) {
     const key = expiryKey(leg.contract)
-    if (fullListed.has(key)) want(key, underlyingOf(leg.contract))
+    const under = underlyingOf(leg.contract)
+    if (listedBy.get(under)?.has(key)) want(key, under)
   }
   // Only the chain on screen, and only under All, asks for every listed
   // strike: a per-symbol provider stops at the window around spot otherwise,
@@ -546,11 +554,7 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
       </div>
 
       {showChain ? (
-        listing.isLoading ? (
-          <div className="ws-card px-3 py-4">
-            <Spinner label="Loading expirations…" />
-          </div>
-        ) : listing.isError && !listing.data ? (
+        listing.isError && !listing.data ? (
           <div className="ws-card">
             <ErrorNote error={listing.error} onRetry={() => void listing.refetch()} />
             {errorSlug(listing.error) === 'chain-unavailable' ? (
@@ -565,15 +569,23 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
           </div>
         ) : (
           <>
+            {/* Loading is said here, not instead of the whole area: each
+                product has its own listing, and switching must not take the
+                ticket down with it. */}
             <div className="ws-card shrink-0">
-              <ExpiryStrip
-                expirations={expirations}
-                selected={openKey}
-                held={heldKeys}
-                modeled={modeled}
-                onToggle={onToggle}
-                displayRoot={underlying === 'XSP' ? 'XSP' : undefined}
-              />
+              {listing.isLoading ? (
+                <div className="px-3 py-2">
+                  <Spinner label="Loading expirations…" />
+                </div>
+              ) : (
+                <ExpiryStrip
+                  expirations={expirations}
+                  selected={openKey}
+                  held={heldKeys}
+                  modeled={modeled}
+                  onToggle={onToggle}
+                />
+              )}
             </div>
 
             <div className="flex min-h-0 flex-1 flex-col gap-2 min-[1400px]:grid min-[1400px]:grid-cols-[minmax(0,1fr)_18rem]">
@@ -583,7 +595,7 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
                 data-testid="chain-scroll"
                 className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto min-[1400px]:order-1"
               >
-                {section === null || !sectionQuery ? (
+                {listing.isLoading ? null : section === null || !sectionQuery ? (
                   <p className="m-0 px-2 py-4 text-center text-muted">
                     {expirations.length === 0
                       ? 'No expirations are listed.'

@@ -7,7 +7,7 @@ import { mockRequest } from '../api/mock'
 import type { Trade, TradesResponse } from '../api/types'
 import { fmtLegGreek, fmtQuote } from '../lib/format'
 import { TradeDetail } from './TradeDetail'
-import { XSP_EXPOSURE_NOTE } from './units'
+import { XSP_EXPOSURE_NOTE, XSP_OWN_EXPOSURE_NOTE } from './units'
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -58,6 +58,13 @@ describe('TradeDetail — the XSP Hedge', () => {
     expect(cells[8]!.textContent).toMatch(/^[−-]?\d\.\d{3}$/)
     expect(cells[9]).toHaveTextContent(fmtLegGreek('gamma', leg.greeks.gamma, true))
     expect(cells[9]!.textContent).toMatch(/^[−-]?\d\.\d{6}$/)
-    for (const cell of cells.slice(8, 12)) expect(cell).toHaveAttribute('title', XSP_EXPOSURE_NOTE)
+    for (const cell of cells.slice(8, 12)) expect(cell).toHaveAttribute('title', XSP_OWN_EXPOSURE_NOTE)
+  })
+
+  it('names the SPXW proxy only on a leg priced from it', () => {
+    const trade = hedge()
+    const leg = { ...trade.legs[0]!, priced_from: 'SPXW' as const }
+    render(<TradeDetail trade={{ ...trade, legs: [leg] }} />)
+    for (const cell of legCells().slice(8, 12)) expect(cell).toHaveAttribute('title', XSP_EXPOSURE_NOTE)
   })
 })

@@ -3,7 +3,7 @@
 import type { Leg, Trade, Warning } from '../api/types'
 import { formatExpiry } from '../lib/dates'
 import { fmtLegGreek, fmtPrice, fmtQty, fmtQuote, fmtRatioPct } from '../lib/format'
-import { COLUMN_UNITS, LEG_GREEK_UNITS, XSP_EXPOSURE_NOTE } from './units'
+import { COLUMN_UNITS, LEG_GREEK_UNITS, xspExposureNote } from './units'
 import { InfoTip, Pill, Tooltip } from './ui'
 
 function contractLabel(leg: Leg): string {
@@ -91,7 +91,7 @@ function LegsTable({ legs }: { legs: Leg[] }) {
                 <td
                   key={key}
                   className={`num px-2 py-0.5 text-right${xsp ? ' cursor-help' : ''}`}
-                  title={xsp ? XSP_EXPOSURE_NOTE : undefined}
+                  title={xsp ? xspExposureNote(leg.priced_from) : undefined}
                   data-xsp-exposure={xsp ? '' : undefined}
                 >
                   {fmtLegGreek(key, leg.greeks[key], xsp)}

@@ -431,12 +431,20 @@ describe('ChainTable on XSP', () => {
     const title = (text: string): string => headers.find((h) => h.textContent === text)?.getAttribute('title') ?? ''
     expect(title('Δ')).toMatch(/^Per XSP contract, in XSP points/)
     expect(title('Δ')).not.toMatch(/move in SPX/)
-    expect(title('Γ')).toMatch(/Γ × 10/)
-    expect(title('Bid')).toMatch(/SPXW quote at 10× the strike, ÷ 10/)
+    expect(title('Γ')).toMatch(/Γ × 0\.01/)
+    expect(title('Bid')).toMatch(/XSP’s own quote/)
     expect(screen.getByRole('columnheader', { name: /Strike/ })).toHaveAttribute(
       'title',
       expect.stringMatching(/in XSP points/),
     )
+  })
+
+  it('says the prices come from SPXW ÷ 10 only for a chain priced from the proxy', () => {
+    render(<Connected data={{ ...xspChain(), priced_from: 'SPXW' }} />)
+    const headers = within(screen.getAllByRole('row')[1]!).getAllByRole('columnheader')
+    const title = (text: string): string => headers.find((h) => h.textContent === text)?.getAttribute('title') ?? ''
+    expect(title('Γ')).toMatch(/Γ × 10/)
+    expect(title('Bid')).toMatch(/SPXW quote at 10× the strike, ÷ 10/)
   })
 
   it('counts a held XSP leg in Pos by its tos code', () => {

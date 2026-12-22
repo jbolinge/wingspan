@@ -26,13 +26,6 @@ export interface ExpiryStripProps {
   modeled: ReadonlySet<string>
   /** A chip was clicked: the parent opens it, or closes it if it is the open one. */
   onToggle: (key: string) => void
-  /**
-   * The root a chip names in its title and spoken label, when the chain on
-   * screen is not the listing's own product: under XSP the strip lists the
-   * SPXW (PM) expirations the XSP chain is built from, and says `XSP`. The
-   * keys stay the listing's.
-   */
-  displayRoot?: string
 }
 
 const KIND_TONE: Record<string, string> = {
@@ -51,7 +44,7 @@ const ROVING_KEYS: Record<string, (index: number, last: number) => number> = {
   End: (_, last) => last,
 }
 
-export function ExpiryStrip({ expirations, selected, held, modeled, onToggle, displayRoot }: ExpiryStripProps) {
+export function ExpiryStrip({ expirations, selected, held, modeled, onToggle }: ExpiryStripProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const keys = expirations.map(expiryKey)
 
@@ -112,7 +105,7 @@ export function ExpiryStrip({ expirations, selected, held, modeled, onToggle, di
           const previous = expirations[index - 1]
           const newMonth = previous !== undefined && previous.expiry.slice(0, 7) !== e.expiry.slice(0, 7)
           const settlement = e.settlement.toUpperCase()
-          const root = displayRoot ?? e.root
+          const root = e.root
           const label = [
             `${date} · ${e.dte}d · ${settlement}`,
             root,

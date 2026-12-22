@@ -25,6 +25,13 @@
  * does. Modeled legs (`model_legs`) join the risk graph, the what-if and the
  * portfolio stats as one synthetic position entered at today's mark, so their
  * T+0 contribution at spot is exactly zero, exactly as the server prices them.
+ *
+ * One underlying group is active at a time (`set_underlying`): `SPX` (SPX and
+ * XSP, each on its own listing) or `ACME`, an invented stock with one trade.
+ * Views answer for the active group; reconciliation, warnings, the source
+ * counts and Commit are whole-book. Test seams: `setMockXspOwnQuotes(false)`
+ * prices XSP from SPXW ÷ 10 and says so, `setMockDelayedStock(true)` marks the
+ * stock price delayed, `resetMockUnderlying()` goes back to SPX.
  */
 
 import { bsmGreeks, bsmPrice, intrinsic, normCdf, ZERO_GREEKS } from '../lib/bsm'
@@ -32,6 +39,7 @@ import { ALL_COMPUTED } from '../lib/greeksSource'
 import { addDays, daysBetween, formatExpiry, newYorkDateOf, yearFraction } from '../lib/dates'
 import { BUILTIN_FEES } from '../lib/accountFees'
 import { DROPPED_DATE_WARNING } from '../lib/lines'
+import { groupOf, isIndexSymbol, normalizeSymbol, productsOf } from '../lib/symbols'
 import type {
   GreeksMode,
   GreeksSource,
@@ -92,6 +100,8 @@ import type {
   WarningsResponse,
   WhatIfRequest,
   WhatIfResponse,
+  SpotQuote,
+  UnderlyingsResponse,
 } from './types'
 
 /* ------------------------------------------------------------------ *
@@ -189,27 +199,98 @@ export function surfaceIv(strike: number, underlying: number, t: number): number
  * Contract helpers
  * ------------------------------------------------------------------ */
 
-/** The two indices the book can hold. */
-type IndexName = 'SPX' | 'XSP'
+/* ------------------------------------------------------------------ *
+ * Symbols: the active group, spots and surfaces
+ * ------------------------------------------------------------------ */
 
-/** XSP (Mini-SPX) is one tenth of SPX: the mock, like the server, prices it
- *  off the SPX surface and spot. */
+/** XSP (Mini-SPX) is one tenth of SPX. It is priced on the SPX axis from its
+ *  own surface, a little above SPX's (`XSP_VOL_OFFSET`). */
 const XSP_DIVISOR = 10
+const XSP_VOL_OFFSET = 0.004
 
-function indexOf(underlying: string | undefined): IndexName {
-  return underlying === 'XSP' ? 'XSP' : 'SPX'
+/** The invented stock, as `FixtureConfig::acme()`. */
+const ACME_SPOT = 187.5
+const ACME_CHANGE = 1.85
+const ACME_DIV = 0.002
+/** XSP's own level at the session's open: not quite SPX ÷ 10, as a second
+ *  print never is. */
+const XSP_LEVEL = 775.03
+const XSP_CHANGE = -1.25
+
+/** The groups this mock has prices for. */
+const MOCK_GROUPS: readonly string[] = ['SPX', 'ACME']
+const MAX_RECENT_UNDERLYINGS = 10
+
+let mockGroup = 'SPX'
+const mockRecentUnderlyings: string[] = []
+let mockXspOwn = true
+let mockDelayedStock = false
+
+export function setMockXspOwnQuotes(own: boolean): void {
+  mockXspOwn = own
+}
+
+export function setMockDelayedStock(delayed: boolean): void {
+  mockDelayedStock = delayed
+}
+
+export function resetMockUnderlying(): void {
+  mockGroup = 'SPX'
+  mockRecentUnderlyings.length = 0
+  mockXspOwn = true
+  mockDelayedStock = false
+}
+
+/** The spot of a group's price axis. */
+function axisSpot(group: string): number {
+  return group === 'ACME' ? ACME_SPOT : spot
+}
+
+/** The level a product's chain and status show. */
+function productSpot(product: string): number {
+  if (product === 'XSP') {
+    return mockXspOwn ? round2(XSP_LEVEL + (spot - BASE_SPOT) / XSP_DIVISOR) : spot / XSP_DIVISOR
+  }
+  return round2(axisSpot(product))
+}
+
+function divYieldOf(c: { underlying?: string }): number {
+  return c.underlying === 'ACME' ? ACME_DIV : DIV
+}
+
+/** Whether a leg is priced on XSP's own quote (else SPXW ÷ 10). */
+function isOwnXsp(c: { underlying?: string }): boolean {
+  return c.underlying === 'XSP' && mockXspOwn
 }
 
 /**
- * The SPX contract an option is priced as, and the factor its *values* are
- * scaled by: an XSP strike 650 is the SPX strike 6500 with every price (and,
- * in SPX-point exposure, every greek) times 0.1. SPX is its own proxy. The
- * Rust twin is `OptionContract::pricing_proxy`.
+ * The contract an option is priced as on its group's price axis, and the
+ * factor its *values* are scaled by: an XSP strike 650 is the SPX strike 6500
+ * with every price (and, in SPX-point exposure, every greek) times 0.1.
+ * Everything else is itself. The Rust twin is `OptionContract::pricing_proxy`.
  */
 function proxyOf(c: { underlying?: string; strike: number }): { strike: number; scale: number } {
   return c.underlying === 'XSP'
     ? { strike: c.strike * XSP_DIVISOR, scale: 1 / XSP_DIVISOR }
     : { strike: c.strike, scale: 1 }
+}
+
+/** ACME's surface: higher and steeper than the index's (`acme()`). */
+function acmeIv(strike: number, t: number): number {
+  const tt = Math.max(t, 1 / 2920)
+  const v = 0.34 + 0.08 * Math.exp(-tt / TERM_TAU)
+  const forward = ACME_SPOT * Math.exp((RATE - ACME_DIV) * tt)
+  const c = -Math.log(strike / forward) / (v * Math.sqrt(tt))
+  const rho = -0.35
+  const factor =
+    1 + SVI_B * 0.5 * (-rho * c + Math.sqrt(c * c + SVI_SIGMA * SVI_SIGMA) - SVI_SIGMA)
+  return Math.min(2, Math.max(0.1, v * Math.sqrt(Math.max(factor, 0))))
+}
+
+/** The implied vol a leg is priced at. */
+function legIv(c: { underlying?: string; strike: number }, t: number): number {
+  if (c.underlying === 'ACME') return acmeIv(c.strike, t)
+  return surfaceIv(proxyOf(c).strike, BASE_SPOT, t) + (isOwnXsp(c) ? XSP_VOL_OFFSET : 0)
 }
 
 function osiSymbol(root: string, expiry: IsoDate, right: Right, strike: number): string {
@@ -229,7 +310,7 @@ function contract(
   right: Right,
   root = 'SPX',
   settlement: Settlement = 'am',
-  underlying: IndexName = 'SPX',
+  underlying = 'SPX',
 ): OptionContract {
   return {
     underlying,
@@ -255,8 +336,9 @@ interface LegSpec {
   qty: number
   root?: string
   settlement?: Settlement
-  /** `XSP` for a Mini-SPX leg (its `strike` is the XSP strike); absent = SPX. */
-  underlying?: IndexName
+  /** `XSP` for a Mini-SPX leg (its `strike` is the XSP strike), `ACME` for
+   *  the stock's; absent = SPX. */
+  underlying?: string
   /** Overrides the modelled entry price where the demo book pins a fill. */
   avgCost?: number
 }
@@ -417,6 +499,22 @@ const TRADE_SPECS: TradeSpec[] = [
     realized: 0,
     fees: 12.6,
   },
+  // The one stock trade, as the Rust demo book's "ACME Put Spread".
+  {
+    id: 'acme-put-spread-2026-08-25',
+    name: 'ACME Put Spread',
+    status: 'open',
+    opened_on: '2026-08-25',
+    structure: '-5x ACME VERT 175/165P OCT26',
+    spotAtOpen: 186,
+    staleness: 14,
+    legs: [
+      { expiry: OCT, strike: 175, right: 'put', qty: -5, root: 'ACME', settlement: 'pm', underlying: 'ACME', avgCost: 4.35 },
+      { expiry: OCT, strike: 165, right: 'put', qty: 5, root: 'ACME', settlement: 'pm', underlying: 'ACME', avgCost: 2.05 },
+    ],
+    realized: 0,
+    fees: 6.5,
+  },
   {
     id: 'aug-hedge-2026-07-30',
     name: 'Aug Hedge',
@@ -480,11 +578,12 @@ const TRADE_SPECS: TradeSpec[] = [
  * Derivation
  * ------------------------------------------------------------------ */
 
+/** `underlying` is the spot of the leg's group axis. */
 function legMark(spec: LegSpec, underlying: number, from: IsoDate, volShift = 0): number {
   const t = yearFraction(from, spec.expiry)
   const { strike, scale } = proxyOf(spec)
   if (t <= 0) return intrinsic(underlying, strike, spec.right) * scale
-  const vol = Math.max(0.01, surfaceIv(strike, BASE_SPOT, t) + volShift)
+  const vol = Math.max(0.01, legIv(spec, t) + volShift)
   return (
     bsmPrice({
       spot: underlying,
@@ -492,17 +591,22 @@ function legMark(spec: LegSpec, underlying: number, from: IsoDate, volShift = 0)
       t,
       vol,
       rate: RATE,
-      divYield: DIV,
+      divYield: divYieldOf(spec),
       right: spec.right,
     }) * scale
   )
+}
+
+/** A leg's mark at today's spot of its own group. */
+function legMarkNow(spec: LegSpec, from: IsoDate = MOCK_TODAY): number {
+  return legMark(spec, axisSpot(groupOf(spec.underlying ?? 'SPX')), from)
 }
 
 function legCostBasis(spec: LegSpec, spec_open: IsoDate, spotAtOpen: number): number {
   if (spec.avgCost !== undefined) return spec.avgCost
   const t = yearFraction(spec_open, spec.expiry)
   const { strike, scale } = proxyOf(spec)
-  const vol = surfaceIv(strike, spotAtOpen, t)
+  const vol = spec.underlying === 'ACME' ? acmeIv(strike, t) : surfaceIv(strike, spotAtOpen, t)
   const theo =
     bsmPrice({
       spot: spotAtOpen,
@@ -510,7 +614,7 @@ function legCostBasis(spec: LegSpec, spec_open: IsoDate, spotAtOpen: number): nu
       t,
       vol,
       rate: RATE,
-      divYield: DIV,
+      divYield: divYieldOf(spec),
       right: spec.right,
     }) * scale
   return Math.max(0.05, Number(theo.toFixed(2)))
@@ -521,34 +625,42 @@ function legCostBasis(spec: LegSpec, spec_open: IsoDate, spotAtOpen: number): nu
  * held contract quotes identically in the positions table and on the Model
  * tab.
  */
-function quoteSides(mark: number): { bid: number; ask: number } {
-  const spread = Math.max(0.4, mark * 0.03)
+function quoteSides(mark: number, c: { underlying?: string } = {}): { bid: number; ask: number } {
+  // Penny-priced listings (XSP's own, the stock) are far tighter than SPX's.
+  const tight = isOwnXsp(c) || c.underlying === 'ACME'
+  const spread = tight ? Math.max(0.02, mark * 0.02) : Math.max(0.4, mark * 0.03)
   return { bid: round2(Math.max(0.05, mark - spread / 2)), ask: round2(mark + spread / 2) }
+}
+
+/**
+ * A contract's quote: its own, or — for an XSP leg with no XSP quote — the
+ * SPXW contract at 10× the strike, quoted as the chain quotes it, ÷ 10.
+ */
+function quoteOf(spec: LegSpec, today: IsoDate): { mark: number; bid: number; ask: number } {
+  if (spec.underlying === 'XSP' && !mockXspOwn) {
+    const proxy = legMark({ ...spec, underlying: 'SPX', strike: proxyOf(spec).strike }, spot, today)
+    const sides = quoteSides(proxy)
+    return { mark: round2(proxy) / XSP_DIVISOR, bid: sides.bid / XSP_DIVISOR, ask: sides.ask / XSP_DIVISOR }
+  }
+  const mark = legMarkNow(spec, today)
+  return { mark: round2(mark), ...quoteSides(mark, spec) }
 }
 
 function buildLeg(spec: LegSpec, trade: TradeSpec, today: IsoDate, asOf: string): Leg {
   const t = yearFraction(today, spec.expiry)
   const { strike, scale } = proxyOf(spec)
-  const iv = surfaceIv(strike, BASE_SPOT, t)
-  // The quote is the *proxy's* — the SPXW contract at the proxy strike, quoted
-  // exactly as the chain quotes it — scaled down for a proxied (XSP) leg, the
-  // way the server's `quote_for` answers the leg row and the chain alike.
-  // Spreading a fresh 0.40-minimum bid/ask around the already-scaled mark
-  // gave the XSP Hedge a quote ten times too wide and a mark rounded to cents
-  // that the XSP chain, which is the proxy's ÷ 10, never showed.
-  const proxyMark = legMark({ expiry: spec.expiry, strike, right: spec.right, qty: spec.qty }, spot, today)
-  const proxySides = quoteSides(proxyMark)
-  const toLeg = (value: number): number => (scale === 1 ? value : value / XSP_DIVISOR)
+  const iv = legIv(spec, t)
+  const quote = quoteOf(spec, today)
   const greeks =
     t > 0
       ? scaleGreeks(
           bsmGreeks({
-            spot,
+            spot: axisSpot(groupOf(spec.underlying ?? 'SPX')),
             strike,
             t,
             vol: iv,
             rate: RATE,
-            divYield: DIV,
+            divYield: divYieldOf(spec),
             right: spec.right,
           }),
           scale,
@@ -558,15 +670,14 @@ function buildLeg(spec: LegSpec, trade: TradeSpec, today: IsoDate, asOf: string)
     contract: contract(spec.expiry, spec.strike, spec.right, spec.root, spec.settlement, spec.underlying),
     qty: spec.qty,
     avg_cost: legCostBasis(spec, trade.opened_on, trade.spotAtOpen),
-    mark: toLeg(round2(proxyMark)),
-    bid: toLeg(proxySides.bid),
-    ask: toLeg(proxySides.ask),
+    ...quote,
     iv,
     greeks,
     dte: daysBetween(today, spec.expiry),
     quote_as_of: asOf,
     quote_source: quoteSourceName(),
     greeks_source: greeksSourceNow(),
+    ...(spec.underlying === 'XSP' && !mockXspOwn ? { priced_from: 'SPXW' as const } : {}),
   }
 }
 
@@ -617,7 +728,7 @@ function buildTrade(spec: TradeSpec, today: IsoDate, asOf: string): Trade {
   const legs = spec.legs.map((leg) => buildLeg(leg, spec, today, asOf))
   // Valued from the unrounded model price, not the two-decimal display mark,
   // so the dashboard total and the T+0 curve agree to the cent.
-  const value = spec.legs.reduce((a, l) => a + legMark(l, spot, today) * l.qty * MULT, 0)
+  const value = spec.legs.reduce((a, l) => a + legMarkNow(l, today) * l.qty * MULT, 0)
   const basis = legs.reduce((a, l) => a + (l.avg_cost ?? 0) * l.qty * l.contract.multiplier, 0)
   const pnlOpen = value - basis
   const pnlTotal = pnlOpen + spec.realized - spec.fees
@@ -671,16 +782,42 @@ function nowIso(): string {
   return MOCK_NOW
 }
 
-function openTrades(): Trade[] {
-  const today = MOCK_TODAY
-  const asOf = nowIso()
-  return TRADE_SPECS.filter((s) => s.status === 'open').map((s) => buildTrade(s, today, asOf))
+/** The group a trade is on: its legs', or SPX for a closed one with none. */
+function groupOfSpec(spec: TradeSpec): string {
+  return groupOf(spec.legs[0]?.underlying ?? 'SPX')
 }
 
-function closedTrades(): Trade[] {
-  const today = MOCK_TODAY
+function tradesOf(status: TradeSpec['status'], group: string | null): Trade[] {
   const asOf = nowIso()
-  return TRADE_SPECS.filter((s) => s.status === 'closed').map((s) => buildTrade(s, today, asOf))
+  return TRADE_SPECS.filter((s) => s.status === status && (group === null || groupOfSpec(s) === group)).map(
+    (s) => buildTrade(s, MOCK_TODAY, asOf),
+  )
+}
+
+/** The active group's; `null` asks for the whole book. */
+function openTrades(group: string | null = mockGroup): Trade[] {
+  return tradesOf('open', group)
+}
+
+function closedTrades(group: string | null = mockGroup): Trade[] {
+  return tradesOf('closed', group)
+}
+
+/** As the server's 404 for an id on another group. */
+function checkGroupIds(ids: readonly string[]): void {
+  for (const id of ids) {
+    const spec = TRADE_SPECS.find((s) => s.id === id)
+    if (!spec) continue
+    const group = groupOfSpec(spec)
+    if (group !== mockGroup) {
+      throw new MockProblem(
+        404,
+        'Not Found',
+        `trade "${id}" is on ${group}; switch to ${group} to see it`,
+        'not-found',
+      )
+    }
+  }
 }
 
 function portfolioOf(trades: Trade[]): PortfolioStats {
@@ -705,6 +842,30 @@ const DEGRADED = [
   'yfinance quotes are ~15 min delayed',
 ]
 
+function xspSpotQuote(): SpotQuote {
+  return {
+    symbol: 'XSP',
+    last: productSpot('XSP'),
+    change: round2(XSP_CHANGE + (spot - BASE_SPOT) / XSP_DIVISOR),
+    as_of: nowIso(),
+  }
+}
+
+/** Why the active group's numbers are less than they could be. */
+function degradedNow(): string[] {
+  const out = mockGreeksMode === 'thetadata' ? [] : [...DEGRADED]
+  if (mockGroup === 'SPX' && !mockXspOwn) {
+    out.push(
+      `XSP priced from SPX (no XSP quotes from ${quoteSourceName()})`,
+      `XSP level taken as SPX ÷ 10 (no XSP level from ${quoteSourceName()})`,
+    )
+  }
+  if (mockGroup !== 'SPX' && mockDelayedStock) {
+    out.push(`${mockGroup} price is 15 minutes delayed (your Theta Data stock plan)`)
+  }
+  return out
+}
+
 export function mockSnapshot(): MarketSnapshot {
   return {
     as_of: nowIso(),
@@ -712,11 +873,17 @@ export function mockSnapshot(): MarketSnapshot {
     data_as_of: nowIso(),
     spot_source: quoteSourceName(),
     option_source: quoteSourceName(),
-    degraded: mockGreeksMode === 'thetadata' ? [] : [...DEGRADED],
-    spot: { symbol: 'SPX', last: round2(spot), change: round2(spotChange), as_of: nowIso() },
-    quote_count: TRADE_SPECS.reduce((a, s) => a + s.legs.length, 0),
+    degraded: degradedNow(),
+    spot: {
+      symbol: mockGroup,
+      last: round2(axisSpot(mockGroup)),
+      change: mockGroup === 'ACME' ? ACME_CHANGE : round2(spotChange),
+      as_of: nowIso(),
+    },
+    quote_count: TRADE_SPECS.filter((s) => groupOfSpec(s) === mockGroup).reduce((a, s) => a + s.legs.length, 0),
     market_open: true,
     greeks_mode: mockGreeksMode,
+    product_spots: mockGroup === 'SPX' && mockXspOwn ? [xspSpotQuote()] : [],
   }
 }
 
@@ -889,9 +1056,9 @@ function curveFor(
               spot: price,
               strike,
               t,
-              vol: Math.max(0.01, surfaceIv(strike, BASE_SPOT, t) + shift),
+              vol: Math.max(0.01, legIv(leg, t) + shift),
               rate: RATE,
-              divYield: DIV,
+              divYield: divYieldOf(leg),
               right: leg.right,
             })
       value += v * scale * leg.qty * MULT
@@ -923,7 +1090,7 @@ function t0GreeksFor(
     if (!(t > 0)) continue
     const shift = (req.vol_shift ?? 0) + (req.vol_shift_by_expiry?.[leg.expiry] ?? 0)
     const proxy = proxyOf(leg)
-    const vol = Math.max(0.01, surfaceIv(proxy.strike, BASE_SPOT, t) + shift)
+    const vol = Math.max(0.01, legIv(leg, t) + shift)
     const legDte = Math.max(1, daysBetween(today, leg.expiry))
     const weight = Math.pow(WV_REFERENCE_DAYS / legDte, WV_EXPONENT)
     const scale = leg.qty * MULT * proxy.scale
@@ -934,7 +1101,7 @@ function t0GreeksFor(
         t,
         vol,
         rate: RATE,
-        divYield: DIV,
+        divYield: divYieldOf(leg),
         right: leg.right,
       })
       delta[i] += g.delta * scale
@@ -1033,6 +1200,11 @@ function graphSpecs(tradeIds: readonly string[], modelLegs: ModelLegDto[] | unde
 }
 
 export function mockRiskGraph(req: RiskGraphRequest): RiskGraphResponse {
+  checkGroupIds(req.trade_ids)
+  const spot = axisSpot(mockGroup)
+  // ATM vol of the group on screen.
+  const atmIv = (price: number, t: number): number =>
+    mockGroup === 'ACME' ? acmeIv(price, t) : surfaceIv(price, BASE_SPOT, t)
   const specs = graphSpecs(req.trade_ids, req.model_legs)
   const legs = flatten(specs).filter((l) => l.qty !== 0)
   const today = MOCK_TODAY
@@ -1112,8 +1284,8 @@ export function mockRiskGraph(req: RiskGraphRequest): RiskGraphResponse {
   const front = frontExpiry ?? today
   const tFront = yearFraction(today, front)
   // No legs, no front, no vol: null, as the engine answers (`Option`), never 0.
-  const frontAtmIv = frontExpiry === null ? null : surfaceIv(refSpot, BASE_SPOT, Math.max(tFront, 0.02))
-  const bandIv = frontAtmIv ?? surfaceIv(refSpot, BASE_SPOT, 0.02)
+  const frontAtmIv = frontExpiry === null ? null : atmIv(refSpot, Math.max(tFront, 0.02))
+  const bandIv = frontAtmIv ?? atmIv(refSpot, 0.02)
   const sd = bandIv * Math.sqrt(Math.max(tFront, 1 / 365))
   const drift = -0.5 * bandIv * bandIv * Math.max(tFront, 1 / 365)
   const tTerminal = terminal ? yearFraction(today, terminal.date) : 0
@@ -1161,6 +1333,7 @@ export function mockWhatIf(req: WhatIfRequest): WhatIfResponse {
   if (typeof req?.date === 'string' && req.date < MOCK_TODAY) {
     throw outOfRange(`a what-if date (${req.date}) before the valuation date ${MOCK_TODAY}`)
   }
+  checkGroupIds(req.trade_ids)
   const specs = graphSpecs(req.trade_ids, req.model_legs)
   const legs = flatten(specs).filter((l) => l.qty !== 0)
   let value = 0
@@ -1175,14 +1348,14 @@ export function mockWhatIf(req: WhatIfRequest): WhatIfResponse {
     // The per-expiry shift on top of the global one, exactly as `curveFor`
     // applies the risk-graph request's.
     const shift = (req.vol_shift ?? 0) + (req.vol_shift_by_expiry?.[leg.expiry] ?? 0)
-    const vol = Math.max(0.01, surfaceIv(strike, BASE_SPOT, t) + shift)
+    const vol = Math.max(0.01, legIv(leg, t) + shift)
     const input = {
       spot: req.price,
       strike,
       t,
       vol,
       rate: RATE,
-      divYield: DIV,
+      divYield: divYieldOf(leg),
       right: leg.right,
     }
     value += (t <= 0 ? intrinsic(req.price, strike, leg.right) : bsmPrice(input)) * scale * leg.qty * MULT
@@ -1425,6 +1598,7 @@ const MOCK_RECENT_SOURCES: RecentSource[] = []
 
 /** Test seam: forget any chosen trade source and its recent list, as a fresh boot would. */
 export function resetMockTradeSource(): void {
+  resetMockUnderlying()
   mockSource = null
   MOCK_RECENT_SOURCES.length = 0
   resetMockAccounts()
@@ -1441,8 +1615,8 @@ function tradeSourceResponse(): TradeSourceResponse {
       label: 'fixtures/demo/legs.csv',
       tab: null,
       path: 'fixtures/demo/legs.csv',
-      open_trades: openTrades().length,
-      closed_trades: closedTrades().length,
+      open_trades: openTrades(null).length,
+      closed_trades: closedTrades(null).length,
       legs: totalLegs(),
       rows_skipped: 0,
       chosen_at: null,
@@ -1461,8 +1635,8 @@ function tradeSourceResponse(): TradeSourceResponse {
     label: mockSource.label,
     tab: mockSource.tab,
     path: mockSource.path,
-    open_trades: counts ? counts.open : openTrades().length,
-    closed_trades: counts ? counts.closed : closedTrades().length,
+    open_trades: counts ? counts.open : openTrades(null).length,
+    closed_trades: counts ? counts.closed : closedTrades(null).length,
     legs: counts ? counts.legs : totalLegs(),
     rows_skipped: 0,
     chosen_at: mockSource.chosen_at,
@@ -1547,7 +1721,7 @@ function probeTradeSource(source: TradeSourceRequest): TradeSourceProbe {
     rows: legs,
     legs,
     rows_skipped: 0,
-    trades: { open: openTrades().length, closed: closedTrades().length },
+    trades: { open: openTrades(null).length, closed: closedTrades(null).length },
     warnings: [],
     // No `note` key at all, matching the real wire: the DTO carries
     // `skip_serializing_if = "Option::is_none"`, so a probe with nothing to
@@ -1647,7 +1821,9 @@ function lastWeekday(year: number, month: number): IsoDate {
 }
 
 /** Every listed expiration as of `today`, sorted by expiry then root. */
-export function mockExpirations(today: IsoDate = MOCK_TODAY): ChainExpiry[] {
+export function mockExpirations(today: IsoDate = MOCK_TODAY, product = 'SPX'): ChainExpiry[] {
+  if (product === 'XSP') return xspExpirations(today)
+  if (product === 'ACME') return acmeExpirations(today)
   const listed = new Map<string, ChainExpiry>()
   const add = (expiry: IsoDate, root: string, kind: ChainExpiry['kind']): void => {
     const key = `${expiry}|${root}`
@@ -1689,6 +1865,24 @@ export function mockExpirations(today: IsoDate = MOCK_TODAY): ChainExpiry[] {
   )
 }
 
+/** XSP's listing: every SPX date once, PM-settled under its own root, the
+ *  third Friday a monthly. */
+function xspExpirations(today: IsoDate): ChainExpiry[] {
+  const byDate = new Map<IsoDate, ChainExpiry>()
+  for (const e of mockExpirations(today)) {
+    const kind = e.expiry === thirdFridayOf(e.expiry) ? 'monthly' : e.kind
+    byDate.set(e.expiry, { ...e, root: 'XSP', settlement: 'pm', kind })
+  }
+  return [...byDate.values()].sort((a, b) => a.expiry.localeCompare(b.expiry))
+}
+
+/** A stock's listing: every Friday to 56 days, third Fridays to two years. */
+function acmeExpirations(today: IsoDate): ChainExpiry[] {
+  return xspExpirations(today)
+    .filter((e) => weekday(e.expiry) === 5 && (e.kind === 'monthly' || e.dte <= 56))
+    .map((e) => ({ ...e, root: 'ACME', kind: e.kind === 'monthly' ? 'monthly' : 'weekly' }))
+}
+
 function grid(step: number, lo: number, hi: number): number[] {
   const out: number[] = []
   for (let k = Math.ceil(lo / step) * step; k <= hi; k += step) out.push(k)
@@ -1710,6 +1904,24 @@ export function mockStrikes(dte: number): number[] {
   return [...strikes].sort((a, b) => a - b)
 }
 
+/** The strikes of XSP's own chain: 5 points over [0.75·S, 1.15·S], 1 point
+ *  within ±5 % out to 60 days. */
+function xspStrikes(dte: number): number[] {
+  const s = XSP_LEVEL
+  const strikes = new Set(grid(5, 0.75 * s, 1.15 * s))
+  if (dte <= 60) for (const k of grid(1, 0.95 * s, 1.05 * s)) strikes.add(k)
+  return [...strikes].sort((a, b) => a - b)
+}
+
+/** The stock's: 2.5 apart over [0.65·S, 1.35·S], 1 apart within ±10 % out to
+ *  60 days. */
+function acmeStrikes(dte: number): number[] {
+  const s = ACME_SPOT
+  const strikes = new Set(grid(2.5, 0.65 * s, 1.35 * s))
+  if (dte <= 60) for (const k of grid(1, 0.9 * s, 1.1 * s)) strikes.add(k)
+  return [...strikes].sort((a, b) => a - b)
+}
+
 /** Below a twentieth of a cent of model value there is nothing to quote. */
 const UNPRICEABLE = 0.005
 
@@ -1719,15 +1931,21 @@ function chainQuote(
   right: Right,
   today: IsoDate,
   asOf: string,
+  product = 'SPX',
 ): ChainQuote {
-  const spec: LegSpec = { expiry: listing.expiry, strike, right, qty: 1 }
-  const theo = legMark(spec, spot, today)
+  const spec: LegSpec = { expiry: listing.expiry, strike, right, qty: 1, underlying: product }
+  const theo = legMarkNow(spec, today)
   const t = yearFraction(today, listing.expiry)
-  const iv = t > 0 ? surfaceIv(strike, BASE_SPOT, t) : null
-  const priced = theo >= UNPRICEABLE
-  const sides = priced ? quoteSides(theo) : null
+  const iv = t > 0 ? legIv(spec, t) : null
+  // XSP's model value is a tenth of an SPX one, so its floor is too.
+  const priced = theo >= (product === 'XSP' ? UNPRICEABLE / XSP_DIVISOR : UNPRICEABLE)
+  const sides = priced ? quoteSides(theo, spec) : null
+  // Greeks in the option's own points: at its own strike, on its own spot.
+  const own = product === 'XSP' ? spot / XSP_DIVISOR : axisSpot(product)
+  // Only XSP's own chain carries a tape here, as the fixture's.
+  const tape = product === 'XSP' ? Math.round(strike * 7 + listing.dte * 13) : null
   return {
-    contract: contract(listing.expiry, strike, right, listing.root, listing.settlement),
+    contract: contract(listing.expiry, strike, right, listing.root, listing.settlement, product),
     bid: sides?.bid ?? null,
     ask: sides?.ask ?? null,
     // A contract worth nothing has no mark — the Model tab shows "—" and will
@@ -1738,24 +1956,34 @@ function chainQuote(
     iv_hint: null,
     greeks:
       priced && iv !== null
-        ? bsmGreeks({ spot, strike, t, vol: iv, rate: RATE, divYield: DIV, right })
+        ? bsmGreeks({ spot: own, strike, t, vol: iv, rate: RATE, divYield: divYieldOf(spec), right })
         : null,
-    // The server's fixture has no tape either.
-    volume: null,
-    open_interest: null,
+    volume: tape === null ? null : tape % 997,
+    open_interest: tape === null ? null : (tape % 89) * 100,
     quote_as_of: asOf,
     greeks_source: priced && iv !== null ? greeksSourceNow() : null,
   }
 }
 
-function mockChainExpirations(): ChainExpirationsResponse {
+function mockChainExpirations(product: string): ChainExpirationsResponse {
+  checkChainProduct(product)
+  const fallback = product === 'XSP' && !mockXspOwn
+  const degraded = mockGreeksMode === 'thetadata' ? [] : [DEGRADED[0] ?? '']
+  if (fallback) degraded.push(`XSP chain built from SPXW ÷ 10 (${quoteSourceName()}: no XSP listing)`)
   return {
     as_of: nowIso(),
     source: quoteSourceName(),
-    underlying: 'SPX',
+    underlying: product,
     stale: false,
-    degraded: mockGreeksMode === 'thetadata' ? [] : [DEGRADED[0] ?? ''],
-    expirations: mockExpirations(),
+    degraded,
+    expirations: mockExpirations(MOCK_TODAY, product),
+  }
+}
+
+function checkChainProduct(product: string): void {
+  const products = productsOf(mockGroup)
+  if (!products.includes(product)) {
+    throw badRequest(`a chain must be on ${products.join(' or ')}, not ${product}`)
   }
 }
 
@@ -1811,33 +2039,45 @@ export function xspView(
 }
 
 export function mockOptionChain(req: OptionChainRequest): OptionChainResponse {
-  const underlying = req?.underlying ?? 'SPX'
-  if (underlying !== 'SPX' && underlying !== 'XSP') {
-    throw badRequest(`a chain must be on SPX or XSP, not ${String(underlying)}`)
+  // Absent means the active group's base.
+  const product = req?.underlying ?? mockGroup
+  checkChainProduct(product)
+  if (typeof req?.expiry !== 'string' || typeof req?.root !== 'string') {
+    throw new MockProblem(400, 'Bad Request', 'an option chain request needs an expiry and a root', 'bad-request')
   }
-  if (underlying === 'SPX') return mockSpxOptionChain(req)
-  // As service.rs: `XSP` is an alias of the PM root, and an AM root is refused.
-  const root = req.root === 'XSP' ? 'SPXW' : req.root
-  if (root === 'SPX') {
-    throw badRequest(
-      `XSP options settle pm, and SPX ${String(req.expiry)} is an AM-settled SPX expiration; ask for SPXW`,
-    )
+  let root = req.root
+  if (product === 'XSP') {
+    if (root === 'SPX') {
+      throw badRequest(
+        `XSP options settle pm, and SPX ${String(req.expiry)} is an AM-settled SPX expiration; ask for SPXW`,
+      )
+    }
+    // `SPXW` stays accepted as an alias of XSP's root.
+    if (root === 'SPXW') root = 'XSP'
+    if (!mockXspOwn) return fallbackXspChain({ ...req, root: 'SPXW' })
   }
+  return chainOn(product, { ...req, root })
+}
+
+/** The SPXW chain of the date, as XSP: what is served with no XSP quotes. */
+function fallbackXspChain(req: OptionChainRequest): OptionChainResponse {
   const held = new Set(
     TRADE_SPECS.filter((s) => s.status === 'open')
       .flatMap((s) => s.legs)
       .filter((l) => l.underlying === 'XSP' && l.expiry === req.expiry)
       .map((l) => l.strike),
   )
-  return xspView(mockSpxOptionChain({ ...req, root }), (strike) => held.has(strike))
+  const chain = xspView(chainOn('SPX', req), (strike) => held.has(strike))
+  return {
+    ...chain,
+    priced_from: 'SPXW',
+    degraded: [...chain.degraded, `XSP chain built from SPXW ÷ 10 (${quoteSourceName()}: no XSP quotes)`],
+  }
 }
 
-function mockSpxOptionChain(req: OptionChainRequest): OptionChainResponse {
-  if (typeof req?.expiry !== 'string' || typeof req?.root !== 'string') {
-    throw new MockProblem(400, 'Bad Request', 'an option chain request needs an expiry and a root', 'bad-request')
-  }
+function chainOn(product: string, req: OptionChainRequest): OptionChainResponse {
   const today = MOCK_TODAY
-  const listing = mockExpirations(today).find((e) => e.expiry === req.expiry && e.root === req.root)
+  const listing = mockExpirations(today, product).find((e) => e.expiry === req.expiry && e.root === req.root)
   if (!listing) {
     throw new MockProblem(
       404,
@@ -1848,22 +2088,28 @@ function mockSpxOptionChain(req: OptionChainRequest): OptionChainResponse {
   }
   const asOf = nowIso()
   const t = yearFraction(today, listing.expiry)
+  const level = productSpot(product)
+  const strikes =
+    product === 'XSP' ? xspStrikes(listing.dte) : product === 'ACME' ? acmeStrikes(listing.dte) : mockStrikes(listing.dte)
   return {
     as_of: asOf,
     source: quoteSourceName(),
     stale: false,
     degraded: mockGreeksMode === 'thetadata' ? [] : [DEGRADED[0] ?? ''],
-    underlying: 'SPX',
-    spot: round2(spot),
+    underlying: product,
+    spot: level,
     expiry: listing.expiry,
     root: listing.root,
     settlement: listing.settlement,
     dte: listing.dte,
-    forward: round2(spot * Math.exp((RATE - DIV) * t)),
-    rows: mockStrikes(listing.dte).map((strike) => ({
+    forward: round2(
+      (product === 'XSP' ? spot / XSP_DIVISOR : level) *
+        Math.exp((RATE - divYieldOf({ underlying: product })) * t),
+    ),
+    rows: strikes.map((strike) => ({
       strike,
-      call: chainQuote(listing, strike, 'call', today, asOf),
-      put: chainQuote(listing, strike, 'put', today, asOf),
+      call: chainQuote(listing, strike, 'call', today, asOf, product),
+      put: chainQuote(listing, strike, 'put', today, asOf, product),
     })),
     warnings: [],
     greeks_source: greeksSourceNow(),
@@ -1876,6 +2122,13 @@ function outOfRange(detail: string): MockProblem {
 
 function badRequest(detail: string): MockProblem {
   return new MockProblem(400, 'Bad Request', detail, 'bad-request')
+}
+
+function checkModelProduct(underlying: string): void {
+  const products = productsOf(mockGroup)
+  if (!products.includes(underlying)) {
+    throw badRequest(`a modeled contract must be on ${products.join(' or ')}, not ${String(underlying)}`)
+  }
 }
 
 function modelKey(c: ModelContract): string {
@@ -1893,10 +2146,7 @@ function modelSpecFrom(legs: ModelLegDto[] | undefined): TradeSpec | null {
   if (legs.length > MAX_MODEL_LEGS) throw outOfRange(`at most ${MAX_MODEL_LEGS} model legs`)
   const merged = new Map<string, { contract: ModelContract; qty: number }>()
   for (const leg of legs) {
-    const index = leg.contract.underlying
-    if (index !== 'SPX' && index !== 'XSP') {
-      throw badRequest(`a modeled contract must be on SPX or XSP, not ${String(index)}`)
-    }
+    checkModelProduct(leg.contract.underlying)
     if (!Number.isInteger(leg.qty) || leg.qty === 0 || Math.abs(leg.qty) > MAX_MODEL_QTY) {
       throw outOfRange(`a model leg's qty must be a non-zero integer of at most ${MAX_MODEL_QTY}`)
     }
@@ -1915,9 +2165,9 @@ function modelSpecFrom(legs: ModelLegDto[] | undefined): TradeSpec | null {
       qty,
       root: c.root,
       settlement: c.settlement,
-      underlying: indexOf(c.underlying),
+      underlying: c.underlying,
     }
-    specs.push({ ...base, avgCost: legMark(base, spot, today) })
+    specs.push({ ...base, avgCost: legMarkNow(base, today) })
   }
   if (specs.length === 0) return null
   return {
@@ -1926,7 +2176,7 @@ function modelSpecFrom(legs: ModelLegDto[] | undefined): TradeSpec | null {
     status: 'open',
     opened_on: today,
     structure: 'model',
-    spotAtOpen: spot,
+    spotAtOpen: axisSpot(mockGroup),
     staleness: 0,
     legs: specs,
     realized: 0,
@@ -1937,6 +2187,7 @@ function modelSpecFrom(legs: ModelLegDto[] | undefined): TradeSpec | null {
 function setModelContracts(req: SetModelContractsRequest): SetModelContractsResponse {
   const contracts = Array.isArray(req?.contracts) ? req.contracts : []
   if (contracts.length > MAX_MODEL_LEGS) throw outOfRange(`at most ${MAX_MODEL_LEGS} model contracts`)
+  for (const c of contracts) checkModelProduct(c.underlying)
   const distinct = new Set(contracts.map(modelKey)).size
   // The mock prices every contract it is asked about, so nothing is missing.
   return { contracts: distinct, quoted: distinct, missing: [], refreshed: true, detail: null }
@@ -1945,6 +2196,7 @@ function setModelContracts(req: SetModelContractsRequest): SetModelContractsResp
 /** `POST /portfolio`: the trades' stats plus the model position's, whose P&L
  *  is zero by construction and whose greeks are the model's own. */
 function mockPortfolio(req: PortfolioRequest): PortfolioStats {
+  checkGroupIds(req?.ids ?? [])
   const wanted = new Set(req?.ids ?? [])
   const trades = [...openTrades(), ...closedTrades()].filter((t) => wanted.has(t.id))
   const model = modelSpecFrom(req?.model_legs)
@@ -1964,15 +2216,17 @@ function tosContractText(c: LegSpec): string {
   // Friday; XSP is always PM, so it never carries `[AM]`. A display
   // convention of the order string only — settlement never comes from the
   // calendar.
+  // XSP and every stock list one PM root: `Weeklys` off the third Friday.
+  const singleRoot = underlying === 'XSP' || !isIndexSymbol(underlying)
   const weeklys =
-    underlying === 'XSP'
+    singleRoot
       ? c.expiry === thirdFridayOf(c.expiry)
         ? ''
         : ' (Weeklys)'
       : root === `${underlying}W`
         ? ' (Weeklys)'
         : ''
-  const am = underlying === 'XSP' ? '' : (c.settlement ?? 'am') === 'am' ? ' [AM]' : ''
+  const am = singleRoot ? '' : (c.settlement ?? 'am') === 'am' ? ' [AM]' : ''
   const strike = String(Number(c.strike.toFixed(2)))
   return `${underlying} ${MULT}${weeklys} ${formatExpiry(c.expiry)}${am} ${strike} ${c.right.toUpperCase()}`
 }
@@ -2225,6 +2479,7 @@ function createAccount(req: Record<string, unknown>): CreateAccountResponse {
   const fees: AccountFees = {
     fee_per_contract: checkFee(req.fee_per_contract, MOCK_DEFAULT_FEES.fee_per_contract),
     fee_per_contract_xsp: checkFee(req.fee_per_contract_xsp, MOCK_DEFAULT_FEES.fee_per_contract_xsp),
+    fee_per_contract_other: checkFee(req.fee_per_contract_other, BUILTIN_FEES.fee_per_contract_other),
   }
   const account: MockModelAccount = { id: slug, name, created_at: nowIso(), fees, book: [] }
   mockModels.push(account)
@@ -2250,6 +2505,10 @@ function updateAccount(req: Record<string, unknown>): Account {
   found.fees = {
     fee_per_contract: checkFee(req.fee_per_contract, found.fees.fee_per_contract),
     fee_per_contract_xsp: checkFee(req.fee_per_contract_xsp, found.fees.fee_per_contract_xsp),
+    fee_per_contract_other: checkFee(
+      req.fee_per_contract_other,
+      found.fees.fee_per_contract_other ?? BUILTIN_FEES.fee_per_contract_other,
+    ),
   }
   return accountRow(found)
 }
@@ -2317,6 +2576,25 @@ function contractOf(c: ModelContract): OptionContract {
   }
 }
 
+/** SPX and XSP have their own fees; everything else the third. */
+function commitFee(fees: AccountFees, underlying: string): number {
+  if (underlying === 'XSP') return fees.fee_per_contract_xsp
+  if (underlying === 'SPX') return fees.fee_per_contract
+  return fees.fee_per_contract_other ?? BUILTIN_FEES.fee_per_contract_other
+}
+
+/** No leg opens into a trade of another group. */
+function checkTradeGroup(trade: MockBookTrade): void {
+  const spec = TRADE_SPECS.find((s) => s.id === trade.id)
+  const first = trade.rows[0]?.contract.underlying
+  const group = first !== undefined ? groupOf(first) : spec ? groupOfSpec(spec) : mockGroup
+  if (group !== mockGroup) {
+    throw invalidCommit(
+      `"${trade.name}" is an ${group} trade; give the ${mockGroup} legs a new trade name`,
+    )
+  }
+}
+
 /** `POST /model/commit` — plans (and unless `dry_run`, applies) a commit. */
 function commitModel(req: CommitModelRequest): CommitModelResponse {
   const account = activeModel()
@@ -2333,10 +2611,7 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
   // Net like `model_legs`: the same contract summed, zero totals dropped.
   const merged = new Map<string, { contract: ModelContract; qty: number; price: number | null }>()
   for (const leg of legs) {
-    const index = leg.contract.underlying
-    if (index !== 'SPX' && index !== 'XSP') {
-      throw badRequest(`a modeled contract must be on SPX or XSP, not ${String(index)}`)
-    }
+    checkModelProduct(leg.contract.underlying)
     if (!Number.isInteger(leg.qty) || leg.qty === 0 || Math.abs(leg.qty) > MAX_MODEL_QTY) {
       throw outOfRange(`a leg's qty must be a non-zero integer of at most ${MAX_MODEL_QTY}`)
     }
@@ -2365,7 +2640,7 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
   const existing = ids.map((id) => {
     const inBook = account.book.find((t) => t.id === id)
     if (inBook) return inBook
-    const demo = openTrades().find((t) => t.id === id)
+    const demo = openTrades(null).find((t) => t.id === id)
     if (!demo) throw new MockProblem(404, 'Not Found', `no such trade ${id}`, 'not-found')
     // A demo trade the account's own book has not met yet: nothing to close.
     return { id: demo.id, name: demo.name, rows: [] } as MockBookTrade
@@ -2388,14 +2663,14 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
       qty: v.qty,
       root: v.contract.root,
       settlement: v.contract.settlement,
-      underlying: indexOf(v.contract.underlying),
+      underlying: v.contract.underlying,
     }
     // An expired contract (expiry before today; one settling today is
     // live) settles: its default price is the value the book gives it —
     // intrinsic at the mock's spot, which is also what `legMark` answers
     // once there is no time left.
     const expired = v.contract.expiry < MOCK_TODAY
-    const price = v.price ?? Math.round(legMark(spec, spot, MOCK_TODAY) * 100) / 100
+    const price = v.price ?? Math.round(legMarkNow(spec) * 100) / 100
     const source: CommitPriceSource = v.price !== null ? 'given' : expired ? 'settlement' : 'mark'
     return { key, v, price, source, expired }
   })
@@ -2409,11 +2684,7 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
   for (const { key, v, price, expired } of priced) {
     const c = contractOf(v.contract)
     // An expiration is not a trade: no fee.
-    const fee = expired
-      ? 0
-      : v.contract.underlying === 'XSP'
-        ? account.fees.fee_per_contract_xsp
-        : account.fees.fee_per_contract
+    const fee = expired ? 0 : commitFee(account.fees, v.contract.underlying)
     let left = v.qty
     for (const t of existing) {
       for (const row of t.rows) {
@@ -2455,12 +2726,13 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
       targetTrade = { id, name: rawName, rows: [] }
     } else if (existing.length === 1 && existing[0]) {
       targetTrade = existing[0]
+      checkTradeGroup(targetTrade)
       target = { id: targetTrade.id, name: targetTrade.name, new: false }
     } else {
       throw invalidCommit('name the new trade the remaining quantity opens in')
     }
     for (const o of opens) {
-      const fee = o.contract.underlying === 'XSP' ? account.fees.fee_per_contract_xsp : account.fees.fee_per_contract
+      const fee = commitFee(account.fees, o.contract.underlying)
       rowsAdded++
       lines.push({
         action: 'open',
@@ -2519,6 +2791,8 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
 
 type MockEventHandler = (event: string, payload: unknown) => void
 
+const mockListeners = new Set<MockEventHandler>()
+
 /** Walks spot a little every few seconds so SSE wiring is visible in demo mode. */
 export function startMockEvents(handler: MockEventHandler): () => void {
   const timer = setInterval(() => {
@@ -2527,8 +2801,65 @@ export function startMockEvents(handler: MockEventHandler): () => void {
     spotChange = round2(spotChange + drift)
     handler('snapshot', mockSnapshot())
   }, 5000)
+  mockListeners.add(handler)
   handler('snapshot', mockSnapshot())
-  return () => clearInterval(timer)
+  return () => {
+    clearInterval(timer)
+    mockListeners.delete(handler)
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * The active underlying
+ * ------------------------------------------------------------------ */
+
+const EQUITY_NOTE = (symbol: string): string =>
+  `${symbol} options are American-style. Wingspan prices them as European, so early exercise and dividends are only approximated; an expired leg is settled in cash at its intrinsic value, and assignment into stock is not modeled.`
+
+function underlyingsResponse(): UnderlyingsResponse {
+  const groups = [...new Set(['SPX', mockGroup, ...TRADE_SPECS.map(groupOfSpec)])].sort((a, b) =>
+    a === 'SPX' ? -1 : b === 'SPX' ? 1 : a.localeCompare(b),
+  )
+  const count = (group: string, status: TradeSpec['status']): number =>
+    TRADE_SPECS.filter((s) => s.status === status && groupOfSpec(s) === group).length
+  return {
+    active: mockGroup,
+    products: productsOf(mockGroup),
+    note: isIndexSymbol(mockGroup) ? null : EQUITY_NOTE(mockGroup),
+    underlyings: groups.map((symbol) => ({
+      symbol,
+      open_trades: count(symbol, 'open'),
+      closed_trades: count(symbol, 'closed'),
+    })),
+    recent: [...mockRecentUnderlyings],
+  }
+}
+
+/** `PUT /underlyings/active`: all or nothing, then the two events. */
+function setUnderlying(symbol: unknown): UnderlyingsResponse {
+  const normalized = normalizeSymbol(typeof symbol === 'string' ? symbol : '')
+  if (!normalized.ok) throw badRequest(normalized.error)
+  const { group } = normalized
+  if (group === mockGroup) return underlyingsResponse()
+  if (!MOCK_GROUPS.includes(group)) {
+    throw new MockProblem(
+      422,
+      'Unprocessable Entity',
+      `No price for ${group}: the demo has prices for SPX, XSP and ACME only`,
+      'underlying-unavailable',
+    )
+  }
+  mockGroup = group
+  if (group !== 'SPX') {
+    const others = mockRecentUnderlyings.filter((s) => s !== group)
+    mockRecentUnderlyings.length = 0
+    mockRecentUnderlyings.push(group, ...others.slice(0, MAX_RECENT_UNDERLYINGS - 1))
+  }
+  for (const listener of mockListeners) {
+    listener('trades_changed', { reason: 'underlying' })
+    listener('snapshot', mockSnapshot())
+  }
+  return underlyingsResponse()
 }
 
 /* ------------------------------------------------------------------ *
@@ -2601,6 +2932,7 @@ function tradesResponse(): TradesResponse {
     trades,
     portfolio_all: portfolioOf(trades),
     warning_count: allWarnings().length,
+    underlying: mockGroup,
   }
 }
 
@@ -2608,6 +2940,7 @@ function closedResponse(): ClosedTradesResponse {
   const trades = closedTrades()
   const wins = trades.filter((t) => t.pnl_total > 0).length
   return {
+    underlying: mockGroup,
     trades,
     totals: {
       // Pre-fee, matching the server: `realized - fees === pnl_total`.
@@ -2641,6 +2974,7 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
   if (method === 'PUT') {
     if (route === '/trades/source') return putTradeSource(body.source as TradeSourceRequest)
     if (route === '/accounts/active') return selectAccount(body.id)
+    if (route === '/underlyings/active') return setUnderlying(body.symbol)
     if (route === '/time') return putTime()
     if (route === '/model/contracts') {
       return setModelContracts(body as unknown as SetModelContractsRequest)
@@ -2664,7 +2998,7 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
       case '/what-if':
         return mockWhatIf(body as unknown as WhatIfRequest)
       case '/reload': {
-        const reloaded: ReloadResponse = { reloaded: true, trades: openTrades().length }
+        const reloaded: ReloadResponse = { reloaded: true, trades: openTrades(null).length }
         return reloaded
       }
       case '/trades/source/probe':
@@ -2698,9 +3032,12 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
       return accountsResponse()
     case '/time':
       return mockTimeTravel()
+    case '/underlyings':
+      return underlyingsResponse()
     case '/portfolio': {
       const ids = new URLSearchParams(search).get('ids')
       const wanted = ids ? ids.split(',').filter(Boolean) : []
+      checkGroupIds(wanted)
       const set = new Set(wanted)
       return portfolioOf([...openTrades(), ...closedTrades()].filter((t) => set.has(t.id)))
     }
@@ -2713,7 +3050,7 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
     case '/config':
       return MOCK_CONFIG
     case '/chain/expirations':
-      return mockChainExpirations()
+      return mockChainExpirations(new URLSearchParams(search).get('underlying') ?? mockGroup)
     default:
       throw new MockNotFound(`mock: no route for ${route}`)
   }

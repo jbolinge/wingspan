@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef } from 'react'
 import { newYorkDateOf } from '../lib/dates'
 import { expiryKey, isLiveModelLeg, modelContracts, modelContractsKey, valuationDateOf } from '../lib/model'
 import { usePickedFile } from '../lib/pickedFile'
+import { productsOf } from '../lib/symbols'
 import { isTauri } from '../lib/tauri'
 import { timeRefetchInterval } from '../lib/timeTravel'
 import { useNow } from '../lib/useNow'
@@ -62,22 +63,31 @@ import type {
   SelectAccountRequest,
   TradeSourceAccount,
   UpdateAccountRequest,
+  UnderlyingsResponse,
+  SetUnderlyingRequest,
   TimeTravel,
   TimeTravelRequest,
 } from './types'
 
+/**
+ * Every query that answers for one underlying group carries that group as the
+ * **last** element of its key (0.9.0), so prefix invalidation keeps working
+ * and one group's answer is never read as another's.
+ */
 export const queryKeys = {
-  snapshot: ['market', 'snapshot'] as const,
-  trades: ['trades'] as const,
-  closed: ['trades', 'closed'] as const,
+  underlyings: ['underlyings'] as const,
+  snapshot: (group: string) => ['market', 'snapshot', group] as const,
+  trades: (group: string) => ['trades', group] as const,
+  closed: (group: string) => ['trades', 'closed', group] as const,
   /** The model legs are part of the key — `toModelLegs` already sorts them, so
    *  the same model typed in another order is the same entry. */
-  portfolio: (ids: readonly string[], modelLegs: readonly ModelLeg[] = []) =>
-    ['portfolio', [...ids].sort().join(','), modelLegs] as const,
+  portfolio: (ids: readonly string[], modelLegs: readonly ModelLeg[], group: string) =>
+    ['portfolio', [...ids].sort().join(','), modelLegs, group] as const,
   /** Keyed like `portfolio`: on the sorted `toModelLegs` output. */
-  modelOrders: (modelLegs: readonly ModelLeg[]) => ['model-orders', modelLegs] as const,
-  riskGraph: (request: RiskGraphRequest) => ['risk-graph', request] as const,
-  whatIf: (request: WhatIfRequest) => ['what-if', request] as const,
+  modelOrders: (modelLegs: readonly ModelLeg[], group: string) =>
+    ['model-orders', modelLegs, group] as const,
+  riskGraph: (request: RiskGraphRequest, group: string) => ['risk-graph', request, group] as const,
+  whatIf: (request: WhatIfRequest, group: string) => ['what-if', request, group] as const,
   reconciliation: ['reconciliation'] as const,
   tradeSource: ['trades', 'source'] as const,
   warnings: ['warnings'] as const,
@@ -85,11 +95,32 @@ export const queryKeys = {
   accounts: ['accounts'] as const,
   time: ['time'] as const,
   settings: ['settings'] as const,
-  chainExpirations: ['chain-expirations'] as const,
-  /** The underlying is part of the key: the same `(expiry, root)` is a different
-   *  chain — other strikes, other prices — on SPX and on XSP. */
-  optionChain: (expiry: string, root: string, scope: ChainScope, underlying: ChainUnderlying = 'SPX') =>
-    ['option-chain', expiry, root, scope, underlying] as const,
+  /** One listing per product. */
+  chainExpirations: (product: string, group: string) => ['chain-expirations', product, group] as const,
+  /** The product is part of the key: the same `(expiry, root)` is a different
+   *  chain — other strikes, other prices — on another underlying. */
+  optionChain: (
+    expiry: string,
+    root: string,
+    scope: ChainScope,
+    underlying: ChainUnderlying,
+    group: string,
+  ) => ['option-chain', expiry, root, scope, underlying, group] as const,
+}
+
+/** Whether a key's answer is one underlying group's (its last element). */
+export function isGroupScopedKey(key: readonly unknown[]): boolean {
+  const [head, second] = key
+  if (head === 'trades') return second !== 'source'
+  return (
+    head === 'market' ||
+    head === 'portfolio' ||
+    head === 'model-orders' ||
+    head === 'risk-graph' ||
+    head === 'what-if' ||
+    head === 'chain-expirations' ||
+    head === 'option-chain'
+  )
 }
 
 /** The chain's two key prefixes: what a `snapshot` event and the Model tab's
@@ -105,10 +136,11 @@ export const MODEL_DEPENDENT_KEYS = [['risk-graph'], ['what-if'], ['portfolio'],
  *  (see `CHAIN_KEYS`) and the order lines' limits, which are today's marks. */
 export const SNAPSHOT_DEPENDENT_KEYS = [...CHAIN_KEYS, ['model-orders']] as const
 
-/** Everything invalidated when the trade files change on disk. */
+/** Everything invalidated when the trade files change on disk (`['trades']`
+ *  covers the open and closed lists of every group, and the trade source). */
 export const TRADE_DEPENDENT_KEYS = [
-  queryKeys.trades,
-  queryKeys.closed,
+  ['trades'],
+  queryKeys.underlyings,
   queryKeys.reconciliation,
   queryKeys.warnings,
   ['risk-graph'],
@@ -116,6 +148,107 @@ export const TRADE_DEPENDENT_KEYS = [
   ['portfolio'],
   ['model-orders'],
 ] as const
+
+/** The group on screen — the store's, which follows the server's. */
+function useGroup(): string {
+  return useAppStore((s) => s.group)
+}
+
+/** `underlyings` — the active group, its products and every group in the
+ *  book. Never needs a price, so it answers when `trades` cannot. */
+export function useUnderlyings(): UseQueryResult<UnderlyingsResponse> {
+  return useQuery({
+    queryKey: queryKeys.underlyings,
+    queryFn: () => call<UnderlyingsResponse>('underlyings'),
+    refetchInterval: 30_000,
+  })
+}
+
+/**
+ * Do the store and the server agree on the active group? False until
+ * `underlyings` has answered, and between a switch and the hand-over: nothing
+ * keyed or modeled for one symbol may be sent while the server is on another.
+ * A server with no `underlyings` at all is SPX's.
+ */
+export function useGroupReady(): boolean {
+  const { data, isError } = useUnderlyings()
+  const group = useGroup()
+  if (data !== undefined) return data.active === group
+  return isError && group === 'SPX'
+}
+
+/**
+ * The softer gate of the listing and chain reads: false only once the server
+ * is *known* to be on another group. Before `underlyings` answers they run —
+ * a wrong guess is refused by the server and dropped at the hand-over.
+ */
+function useGroupNotDisputed(): boolean {
+  const { data } = useUnderlyings()
+  const group = useGroup()
+  return data === undefined || data.active === group
+}
+
+/**
+ * The one owner of the hand-over, mounted by `App` (after its own queries):
+ * the server is the truth, so a different active group is adopted by the
+ * store; once it has changed, every other group's cached answers are dropped
+ * — a refetch that ran between the server's switch and ours holds the new
+ * group's data under the old group's key.
+ */
+export function useGroupHandover(): void {
+  const client = useQueryClient()
+  const active = useUnderlyings().data?.active
+  const group = useGroup()
+  const adoptGroup = useAppStore((s) => s.adoptGroup)
+  useEffect(() => {
+    if (active !== undefined && active !== useAppStore.getState().group) adoptGroup(active)
+  }, [active, group, adoptGroup])
+  const previous = useRef(group)
+  useEffect(() => {
+    if (previous.current === group) return
+    previous.current = group
+    client.removeQueries({
+      predicate: (query) =>
+        isGroupScopedKey(query.queryKey) && query.queryKey[query.queryKey.length - 1] !== group,
+    })
+  }, [client, group])
+}
+
+export const SET_UNDERLYING = ['set-underlying'] as const
+
+/**
+ * `set_underlying` — switch the active group (a symbol, or a product such as
+ * XSP, which is group SPX). A refusal rejects with the server's sentence and
+ * changes nothing. On success the new group's trades are fetched first (so the
+ * screen does not blank), then the answer goes into the cache and the store
+ * adopts it — before the caller's own `onSuccess`, which may therefore pick a
+ * product with `setModelUnderlying`.
+ */
+export function useSetUnderlying(): UseMutationResult<UnderlyingsResponse, Error, string> {
+  const client = useQueryClient()
+  return useMutation({
+    mutationKey: SET_UNDERLYING,
+    mutationFn: (symbol: string) =>
+      call<UnderlyingsResponse>('set_underlying', { request: { symbol } satisfies SetUnderlyingRequest }),
+    onSuccess: async (data) => {
+      await client.cancelQueries({ queryKey: queryKeys.underlyings })
+      if (data.active !== useAppStore.getState().group) {
+        const queryKey = queryKeys.trades(data.active)
+        client.removeQueries({ queryKey })
+        await client.prefetchQuery({ queryKey, queryFn: fetchTrades })
+      }
+      client.setQueryData(queryKeys.underlyings, data)
+      useAppStore.getState().adoptGroup(data.active)
+      // Whole-book answers only: every group's own keys are fetched fresh.
+      void client.invalidateQueries({
+        predicate: (query) =>
+          !isGroupScopedKey(query.queryKey) &&
+          query.queryKey[0] !== queryKeys.underlyings[0] &&
+          query.queryKey[0] !== queryKeys.time[0],
+      })
+    },
+  })
+}
 
 /**
  * `time_travel` — the app's clock: live or at a past instant, what each step
@@ -178,8 +311,9 @@ export function useAppNow(intervalMs = 1000): Date {
 }
 
 export function useSnapshot(): UseQueryResult<MarketSnapshot> {
+  const group = useGroup()
   return useQuery({
-    queryKey: queryKeys.snapshot,
+    queryKey: queryKeys.snapshot(group),
     queryFn: () => call<MarketSnapshot>('market_snapshot'),
     // SSE is the primary channel; this is the belt to its braces.
     refetchInterval: 30_000,
@@ -189,16 +323,18 @@ export function useSnapshot(): UseQueryResult<MarketSnapshot> {
 const fetchTrades = (): Promise<TradesResponse> => call<TradesResponse>('trades')
 
 export function useTrades(): UseQueryResult<TradesResponse> {
+  const group = useGroup()
   return useQuery({
-    queryKey: queryKeys.trades,
+    queryKey: queryKeys.trades(group),
     queryFn: fetchTrades,
     refetchInterval: 30_000,
   })
 }
 
 export function useClosedTrades(enabled = true): UseQueryResult<ClosedTradesResponse> {
+  const group = useGroup()
   return useQuery({
-    queryKey: queryKeys.closed,
+    queryKey: queryKeys.closed(group),
     queryFn: () => call<ClosedTradesResponse>('trades_closed'),
     enabled,
   })
@@ -214,11 +350,13 @@ export function usePortfolio(
   ids: readonly string[],
   modelLegs: readonly ModelLeg[] = [],
 ): UseQueryResult<PortfolioStats> {
+  const group = useGroup()
+  const ready = useGroupReady()
   return useQuery({
-    queryKey: queryKeys.portfolio(ids, modelLegs),
+    queryKey: queryKeys.portfolio(ids, modelLegs, group),
     queryFn: () =>
       call<PortfolioStats>('portfolio', { request: { ids: [...ids], model_legs: [...modelLegs] } }),
-    enabled: ids.length > 0 || modelLegs.length > 0,
+    enabled: ready && (ids.length > 0 || modelLegs.length > 0),
   })
 }
 
@@ -230,10 +368,12 @@ export function usePortfolio(
  * (`SNAPSHOT_DEPENDENT_KEYS`) behind the ones on screen.
  */
 export function useModelOrders(modelLegs: readonly ModelLeg[]): UseQueryResult<ModelOrdersResponse> {
+  const group = useGroup()
+  const ready = useGroupReady()
   return useQuery({
-    queryKey: queryKeys.modelOrders(modelLegs),
+    queryKey: queryKeys.modelOrders(modelLegs, group),
     queryFn: () => call<ModelOrdersResponse>('model_orders', { request: { model_legs: [...modelLegs] } }),
-    enabled: modelLegs.length > 0,
+    enabled: ready && modelLegs.length > 0,
   })
 }
 
@@ -260,8 +400,10 @@ export function useRiskGraph(
   enabled: boolean,
   windowOnlyPlaceholder = false,
 ): UseQueryResult<RiskGraphResponse> {
+  const group = useGroup()
+  const ready = useGroupReady()
   return useQuery({
-    queryKey: queryKeys.riskGraph(request ?? ({} as RiskGraphRequest)),
+    queryKey: queryKeys.riskGraph(request ?? ({} as RiskGraphRequest), group),
     // Forwarding TanStack's own AbortSignal means a request superseded by
     // the next slider tick (a new query key) is actually cancelled, not just
     // ignored once it resolves.
@@ -269,16 +411,21 @@ export function useRiskGraph(
     // A model alone is something to draw: `trade_ids: []` plus model legs is
     // the model by itself on the server.
     enabled:
-      enabled && request !== null && (request.trade_ids.length > 0 || request.model_legs.length > 0),
+      ready &&
+      enabled &&
+      request !== null &&
+      (request.trade_ids.length > 0 || request.model_legs.length > 0),
+    // Another group's curves never stand in: its price axis is another symbol's.
     placeholderData: windowOnlyPlaceholder
       ? (previous, previousQuery) => {
           if (previous === undefined || request === null) return undefined
-          const key = previousQuery?.queryKey as [string, RiskGraphRequest] | undefined
+          const key = previousQuery?.queryKey as [string, RiskGraphRequest, string] | undefined
+          if (key?.[2] !== group) return undefined
           const previousRequest = key?.[1]
           if (!previousRequest?.trade_ids) return undefined
           return graphIdentity(previousRequest) === graphIdentity(request) ? previous : undefined
         }
-      : (previous) => previous,
+      : (previous, previousQuery) => (previousQuery?.queryKey[2] === group ? previous : undefined),
   })
 }
 
@@ -286,12 +433,18 @@ export function useWhatIf(
   request: WhatIfRequest | null,
   enabled: boolean,
 ): UseQueryResult<WhatIfResponse> {
+  const group = useGroup()
+  const ready = useGroupReady()
   return useQuery({
-    queryKey: queryKeys.whatIf(request ?? ({} as WhatIfRequest)),
+    queryKey: queryKeys.whatIf(request ?? ({} as WhatIfRequest), group),
     queryFn: () => call<WhatIfResponse>('what_if', { request }),
     enabled:
-      enabled && request !== null && (request.trade_ids.length > 0 || request.model_legs.length > 0),
-    placeholderData: (previous) => previous,
+      ready &&
+      enabled &&
+      request !== null &&
+      (request.trade_ids.length > 0 || request.model_legs.length > 0),
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[2] === group ? previous : undefined,
   })
 }
 
@@ -322,15 +475,41 @@ export function useConfig(enabled = true): UseQueryResult<ConfigResponse> {
 
 /* ---------- the option chain and the model ---------- */
 
-/** `chain_expirations` — every listed `(expiry, root)`. */
-export function useChainExpirations(enabled = true): UseQueryResult<ChainExpirationsResponse> {
-  return useQuery({
-    queryKey: queryKeys.chainExpirations,
-    queryFn: () => call<ChainExpirationsResponse>('chain_expirations'),
-    enabled,
+/** One product's listing. `SPX` sends no argument, as it always has. */
+export function chainExpirationsQuery(product: string, group: string) {
+  return {
+    queryKey: queryKeys.chainExpirations(product, group),
+    queryFn: () =>
+      call<ChainExpirationsResponse>(
+        'chain_expirations',
+        product === 'SPX' ? undefined : { request: { underlying: product } },
+      ),
     // The server caches the listing for 15 minutes; a `snapshot` event
     // invalidates it anyway, so there is no point polling on top.
     staleTime: 60_000,
+  }
+}
+
+/** `chain_expirations` — every listed `(expiry, root)` of `product`; absent =
+ *  the group's base. */
+export function useChainExpirations(
+  product?: string,
+  enabled = true,
+): UseQueryResult<ChainExpirationsResponse> {
+  const group = useGroup()
+  const ready = useGroupNotDisputed()
+  return useQuery({ ...chainExpirationsQuery(product ?? group, group), enabled: ready && enabled })
+}
+
+/** Several products' listings at once — the one on screen, plus those the
+ *  modeled legs of another product need. */
+export function useChainListings(
+  products: readonly string[],
+): UseQueryResult<ChainExpirationsResponse>[] {
+  const group = useGroup()
+  const ready = useGroupNotDisputed()
+  return useQueries({
+    queries: products.map((product) => ({ ...chainExpirationsQuery(product, group), enabled: ready })),
   })
 }
 
@@ -340,23 +519,27 @@ export function useChainExpirations(enabled = true): UseQueryResult<ChainExpirat
  *  is in flight the rows already on screen stay (the same expiration's
  *  previous answer stands in as placeholder data); another expiration's
  *  chain never does, so a section is never shown under the wrong title. */
-export function optionChainQuery(expiry: string, root: string, scope: ChainScope, underlying: ChainUnderlying = 'SPX') {
+export function optionChainQuery(
+  expiry: string,
+  root: string,
+  scope: ChainScope,
+  underlying: ChainUnderlying,
+  group: string,
+) {
   return {
-    queryKey: queryKeys.optionChain(expiry, root, scope, underlying),
-    // `underlying` goes on the wire only for XSP: absent means the configured
-    // underlying, so an SPX request is byte-for-byte what it always was.
+    queryKey: queryKeys.optionChain(expiry, root, scope, underlying, group),
+    // `underlying` goes on the wire except for SPX: absent means the active
+    // group's base, so an SPX request is byte-for-byte what it always was.
     queryFn: () =>
       call<OptionChainResponse>('option_chain', {
-        request: underlying === 'XSP' ? { expiry, root, scope, underlying } : { expiry, root, scope },
+        request: underlying === 'SPX' ? { expiry, root, scope } : { expiry, root, scope, underlying },
       }),
-    // Only the same expiration of the same underlying stands in while the
-    // fetch is in flight: never SPX rows under an XSP header (an XSP answer
-    // carries root `XSP` for the `SPXW` section it was asked for, which
-    // `expiryKey` reads as the same section).
+    // Only the same expiration of the same product stands in while the fetch
+    // is in flight: never SPX rows under an XSP header.
     placeholderData: (previous: OptionChainResponse | undefined) =>
       previous?.expiry === expiry &&
       expiryKey(previous) === expiryKey({ expiry, root }) &&
-      (previous.underlying === 'XSP' ? 'XSP' : 'SPX') === underlying
+      previous.underlying === underlying
         ? previous
         : undefined,
   }
@@ -368,9 +551,14 @@ export function useOptionChain(
   root: string,
   enabled = true,
   scope: ChainScope = 'near',
-  underlying: ChainUnderlying = 'SPX',
+  underlying?: ChainUnderlying,
 ): UseQueryResult<OptionChainResponse> {
-  return useQuery({ ...optionChainQuery(expiry, root, scope, underlying), enabled })
+  const group = useGroup()
+  const ready = useGroupNotDisputed()
+  return useQuery({
+    ...optionChainQuery(expiry, root, scope, underlying ?? group, group),
+    enabled: ready && enabled,
+  })
 }
 
 /** One chain the Model tab wants, and how much of it. */
@@ -381,7 +569,7 @@ export interface ChainRequestSection {
    *  chain fetched for the ticket's marks keeps to the window (which the
    *  server stretches to hold every modeled strike anyway). */
   scope?: ChainScope
-  /** Which index the chain is for; absent = SPX. */
+  /** Which product the chain is for; absent = the group's base. */
   underlying?: ChainUnderlying
 }
 
@@ -391,10 +579,13 @@ export interface ChainRequestSection {
  * one fetch, so the chain on screen and the ticket never ask twice.
  */
 export function useOptionChains(sections: readonly ChainRequestSection[]): UseQueryResult<OptionChainResponse>[] {
+  const group = useGroup()
+  const ready = useGroupNotDisputed()
   return useQueries({
-    queries: sections.map(({ expiry, root, scope, underlying }) =>
-      optionChainQuery(expiry, root, scope ?? 'near', underlying ?? 'SPX'),
-    ),
+    queries: sections.map(({ expiry, root, scope, underlying }) => ({
+      ...optionChainQuery(expiry, root, scope ?? 'near', underlying ?? group, group),
+      enabled: ready,
+    })),
   })
 }
 
@@ -446,17 +637,23 @@ export interface ModelSyncStatus {
 const SYNC_OK: ModelSyncStatus = { state: 'ok', message: null, detail: null }
 const NEIGHBOURS = 'priced from neighbouring strikes'
 
-/** The latest `set_model_contracts` outcome, for the ticket's note. */
+/** The latest `set_model_contracts` outcome for the group on screen, for the
+ *  ticket's note. */
 export function useModelSyncStatus(): ModelSyncStatus {
+  const group = useGroup()
   const latest = useMutationState({
     filters: { mutationKey: SET_MODEL_CONTRACTS },
     select: (mutation) => ({
       status: mutation.state.status,
       data: mutation.state.data as SetModelContractsResponse | undefined,
       error: mutation.state.error,
+      contracts: mutation.state.variables as ModelContract[] | undefined,
     }),
   }).at(-1)
   if (!latest) return SYNC_OK
+  // What was said about another group's legs says nothing about these.
+  const products = productsOf(group)
+  if (latest.contracts?.some((contract) => !products.includes(contract.underlying))) return SYNC_OK
   if (latest.status === 'error') {
     const detail = errorDetail(latest.error)
     const status = latest.error instanceof ApiError ? latest.error.status : null
@@ -560,6 +757,8 @@ export function useModelUniverseSync(): void {
   const pruneExpiredModel = useAppStore((s) => s.pruneExpiredModel)
   const travelling = useTravelling()
   const epoch = useBookEpoch((s) => s.epoch)
+  const group = useGroup()
+  const ready = useGroupReady()
   const { mutate } = useSetModelContracts()
   const valuationDate = useValuationDate()
 
@@ -582,7 +781,7 @@ export function useModelUniverseSync(): void {
   const key = modelContractsKey(legs)
   // What the server holds as far as this session knows: '' (nothing) to
   // start, so an empty model at launch sends nothing at all.
-  const sent = useRef<{ key: string; epoch: number }>({ key: '', epoch })
+  const sent = useRef<{ key: string; epoch: number; group: string }>({ key: '', epoch, group })
   const latestLegs = useRef(legs)
   useEffect(() => {
     latestLegs.current = legs
@@ -593,21 +792,22 @@ export function useModelUniverseSync(): void {
     // Nothing is sent before the first snapshot: without the server's date
     // an expired leg cannot be told from a live one — and with no snapshot
     // there is no graph for the quotes to improve yet anyway.
-    if (live === null) return undefined
+    if (live === null || !ready) return undefined
     const previous = sent.current
-    const rebuilt = previous.epoch !== epoch
+    // A switch of group clears the server's extras, like a rebuild.
+    const rebuilt = previous.epoch !== epoch || previous.group !== group
     // A rebuilt runtime has no extras: an empty model needs nothing sent.
     if (key === previous.key && !rebuilt) return undefined
     if (key === '' && rebuilt) {
-      sent.current = { key, epoch }
+      sent.current = { key, epoch, group }
       return undefined
     }
     const timer = setTimeout(() => {
-      sent.current = { key, epoch }
+      sent.current = { key, epoch, group }
       mutate(modelContracts(latestLegs.current))
     }, MODEL_SYNC_DEBOUNCE_MS)
     return () => clearTimeout(timer)
-  }, [key, epoch, mutate, live])
+  }, [key, epoch, group, ready, mutate, live])
 }
 
 /* ---------- the trade source (sheet / CSV) ---------- */
@@ -634,15 +834,18 @@ export async function adoptBook(client: QueryClient): Promise<void> {
   // market-data failure for a source it had already loaded. The new trade
   // list is only needed to prune stale selections and expansions, so without
   // it nothing is pruned and everything else stands.
+  const group = useAppStore.getState().group
   const open = await client
-    .fetchQuery({ queryKey: queryKeys.trades, queryFn: fetchTrades })
+    .fetchQuery({ queryKey: queryKeys.trades(group), queryFn: fetchTrades })
     .catch(() => null)
-  if (open === null) return
+  // Another group's list (a switch in between) says nothing about this one's
+  // selection.
+  if (open === null || (open.underlying ?? group) !== useAppStore.getState().group) return
   const openIds = open.trades.map((trade) => trade.id)
   useAppStore.getState().pruneSelection(openIds)
   // Closed trades are only cached once that tab has been opened; without them
   // an expanded closed row cannot be told from a stale one, so leave it be.
-  const closed = client.getQueryData<ClosedTradesResponse>(queryKeys.closed)
+  const closed = client.getQueryData<ClosedTradesResponse>(queryKeys.closed(group))
   if (closed) {
     useAppStore.getState().pruneExpanded([...openIds, ...closed.trades.map((t) => t.id)])
   }

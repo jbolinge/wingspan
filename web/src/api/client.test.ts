@@ -151,6 +151,9 @@ describe('the browser transport', () => {
    *  move to a POST body (always, so there is one code path). */
   it.each([
     ['chain_expirations', undefined, '/api/v1/chain/expirations', 'GET', undefined],
+    ['chain_expirations', { underlying: 'XSP' }, '/api/v1/chain/expirations?underlying=XSP', 'GET', undefined],
+    ['underlyings', undefined, '/api/v1/underlyings', 'GET', undefined],
+    ['set_underlying', { symbol: 'ACME' }, '/api/v1/underlyings/active', 'PUT', { symbol: 'ACME' }],
     [
       'option_chain',
       { expiry: '2026-10-16', root: 'SPX' },
@@ -297,7 +300,7 @@ describe('the Tauri transport', () => {
       include_realized: false,
       model_legs: [],
     }
-    const keyBefore = queryKeys.riskGraph(request)
+    const keyBefore = queryKeys.riskGraph(request, 'SPX')
 
     await call('risk_graph', { request })
     await call('risk_graph', { request })
@@ -307,7 +310,7 @@ describe('the Tauri transport', () => {
     // The counter is a second top-level argument, never part of the request —
     // a per-call field would make every slider tick a fresh cache key.
     expect('seq' in request).toBe(false)
-    expect(queryKeys.riskGraph(request)).toEqual(keyBefore)
+    expect(queryKeys.riskGraph(request, 'SPX')).toEqual(keyBefore)
   })
 
   it('an object rejection becomes an ApiError carrying status and problem', async () => {

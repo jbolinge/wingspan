@@ -256,7 +256,7 @@ export const ChainTable = memo(function ChainTable({
   onShowAll,
 }: ChainTableProps) {
   const spot = chain.spot
-  const units = chainUnits(chain.underlying)
+  const units = chainUnits(chain.underlying, chain.priced_from)
   const pinned = heldStrikes(chain.rows, positions, modelQty)
   const rows = visibleStrikes(chain.rows, spot, strikeCount, pinned)
   const indexOf = new Map(chain.rows.map((row, index) => [row.strike, index]))

@@ -153,7 +153,7 @@ describe('persistence', () => {
     const parsed = JSON.parse(raw ?? '{}')
     expect(parsed.state.selected).toEqual(['oct-strangle-2026-08-24'])
     expect(parsed.state.graph.points).toBe(481)
-    expect(parsed.version).toBe(4)
+    expect(parsed.version).toBe(5)
   })
 
   it('backfills graph settings added after an old blob was written', () => {
@@ -442,7 +442,7 @@ describe('persistence, version 4', () => {
       state: { model: { legs: { qty: number }[] } }
       version: number
     }
-    expect(saved.version).toBe(4)
+    expect(saved.version).toBe(5)
     expect(saved.state.model.legs[0]?.qty).toBe(-2)
   })
 

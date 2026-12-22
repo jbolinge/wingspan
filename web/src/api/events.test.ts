@@ -122,7 +122,7 @@ describe('useEventStream inside Tauri', () => {
       handlers.get('snapshot')?.({ payload: { spot: { last: 7750 } } })
     })
 
-    expect(client.getQueryData(queryKeys.snapshot)).toEqual({ spot: { last: 7750 } })
+    expect(client.getQueryData(queryKeys.snapshot('SPX'))).toEqual({ spot: { last: 7750 } })
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
       ['chain-expirations'],
       ['option-chain'],

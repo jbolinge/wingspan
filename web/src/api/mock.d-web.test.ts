@@ -7,7 +7,14 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mockOptionChain, mockRequest, mockRiskGraph, mockWhatIf } from './mock'
+import {
+  mockOptionChain,
+  mockRequest,
+  mockRiskGraph,
+  mockWhatIf,
+  resetMockUnderlying,
+  setMockXspOwnQuotes,
+} from './mock'
 import type { ModelLeg, RiskGraphRequest, TradesResponse, WhatIfRequest } from './types'
 
 beforeEach(() => {
@@ -42,11 +49,26 @@ const spxLeg = (strike: number, expiry: string, qty = 1): ModelLeg => ({
 const trades = () => (mockRequest('/trades') as TradesResponse).trades
 
 describe('the XSP Hedge leg quote', () => {
-  it('is exactly the XSP chain quote: the proxy SPXW quote ÷ 10', () => {
+  afterEach(() => resetMockUnderlying())
+
+  it('is exactly the chain quote of XSP’s own listing', () => {
+    const leg = trades().find((t) => t.name === 'XSP Hedge')!.legs[0]!
+    const quote = mockOptionChain({ expiry: DEC, root: 'XSP', underlying: 'XSP' }).rows.find(
+      (row) => row.strike === 650,
+    )!.put!
+    expect([leg.mark, leg.bid, leg.ask]).toEqual([quote.mark, quote.bid, quote.ask])
+    expect(leg.priced_from).toBeUndefined()
+    const spx = mockOptionChain({ expiry: DEC, root: 'SPXW' }).rows.find((row) => row.strike === 6500)!.put!
+    expect(leg.mark).not.toBe(spx.mark! / 10)
+  })
+
+  it('with no XSP quotes is exactly the XSP chain quote: the proxy SPXW quote ÷ 10', () => {
+    setMockXspOwnQuotes(false)
     const leg = trades().find((t) => t.name === 'XSP Hedge')!.legs[0]!
     const quote = mockOptionChain({ expiry: DEC, root: 'SPXW', underlying: 'XSP' }).rows.find(
       (row) => row.strike === 650,
     )!.put!
+    expect(leg.priced_from).toBe('SPXW')
     expect(leg.mark).toBe(quote.mark)
     expect(leg.bid).toBe(quote.bid)
     expect(leg.ask).toBe(quote.ask)

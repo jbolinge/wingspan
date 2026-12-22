@@ -110,7 +110,7 @@ describe('App', () => {
     await screen.findByText('Oct Strangle')
 
     vi.mocked(call).mockRejectedValueOnce(new Error('boom'))
-    await client.refetchQueries({ queryKey: queryKeys.trades })
+    await client.refetchQueries({ queryKey: queryKeys.trades('SPX') })
 
     expect(await screen.findByText('Request failed.')).toBeInTheDocument()
     // The stale-but-valid book is still rendered, not blanked by the error.

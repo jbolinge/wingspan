@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, type RenderOptions, type RenderResult } from '@testing-library/react'
 import type { ReactElement, ReactNode } from 'react'
 import { setMockMode } from '../api/client'
+import { resetMockUnderlying } from '../api/mock'
 import { DEFAULT_GRAPH, DEFAULT_MODEL, useAppStore } from '../store/appStore'
 
 export function createTestQueryClient(): QueryClient {
@@ -29,7 +30,10 @@ export function renderWithClient(
 /** Puts the persisted UI store back to its defaults between tests. */
 export function resetAppStore(): void {
   localStorage.clear()
+  resetMockUnderlying()
   useAppStore.setState({
+    group: 'SPX',
+    parked: {},
     theme: 'dark',
     tab: 'positions',
     selected: [],

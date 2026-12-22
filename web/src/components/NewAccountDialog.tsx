@@ -22,22 +22,24 @@ export function NewAccountDialog({ onClose }: { onClose: () => void }) {
   const draft: FeeDraft = edited ?? {
     spx: feeText(defaults.fee_per_contract),
     xsp: feeText(defaults.fee_per_contract_xsp),
+    other: feeText(defaults.fee_per_contract_other ?? BUILTIN_FEES.fee_per_contract_other),
   }
   const titleId = useId()
   const descId = useId()
 
   const fees = parseFees(draft)
   const trimmed = name.trim()
-  const valid = trimmed.length > 0 && trimmed.length <= 64 && fees.spx.ok && fees.xsp.ok
+  const valid = trimmed.length > 0 && trimmed.length <= 64 && fees.spx.ok && fees.xsp.ok && fees.other.ok
   const busy = create.isPending
 
   const submit = (): void => {
-    if (!valid || busy || !fees.spx.ok || !fees.xsp.ok) return
+    if (!valid || busy || !fees.spx.ok || !fees.xsp.ok || !fees.other.ok) return
     create.mutate(
       {
         name: trimmed,
         fee_per_contract: fees.spx.value,
         fee_per_contract_xsp: fees.xsp.value,
+        fee_per_contract_other: fees.other.value,
         select: true,
       },
       { onSuccess: onClose },

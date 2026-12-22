@@ -16,18 +16,20 @@ export function EditFeesDialog({ account, onClose }: { account: Account; onClose
   const [draft, setDraft] = useState<FeeDraft>({
     spx: feeText(account.fees?.fee_per_contract ?? BUILTIN_FEES.fee_per_contract),
     xsp: feeText(account.fees?.fee_per_contract_xsp ?? BUILTIN_FEES.fee_per_contract_xsp),
+    other: feeText(account.fees?.fee_per_contract_other ?? BUILTIN_FEES.fee_per_contract_other),
   })
   const titleId = useId()
   const fees = parseFees(draft)
   const busy = update.isPending
 
   const submit = (): void => {
-    if (busy || !fees.spx.ok || !fees.xsp.ok) return
+    if (busy || !fees.spx.ok || !fees.xsp.ok || !fees.other.ok) return
     update.mutate(
       {
         id: account.id,
         fee_per_contract: fees.spx.value,
         fee_per_contract_xsp: fees.xsp.value,
+        fee_per_contract_other: fees.other.value,
       },
       { onSuccess: onClose },
     )
@@ -58,7 +60,7 @@ export function EditFeesDialog({ account, onClose }: { account: Account; onClose
             type="button"
             className="ws-btn"
             data-autofocus
-            disabled={busy || !fees.spx.ok || !fees.xsp.ok}
+            disabled={busy || !fees.spx.ok || !fees.xsp.ok || !fees.other.ok}
             onClick={submit}
           >
             {busy ? 'Saving…' : 'Save'}

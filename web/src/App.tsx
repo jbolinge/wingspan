@@ -1,6 +1,15 @@
 import { useEffect, useRef } from 'react'
 import { useEventStream } from './api/events'
-import { useGraphDatePrune, useModelUniverseSync, useTimeTravel, useTrades, useTravelling, useWarnings } from './api/queries'
+import {
+  useGraphDatePrune,
+  useGroupHandover,
+  useGroupReady,
+  useModelUniverseSync,
+  useTimeTravel,
+  useTrades,
+  useTravelling,
+  useWarnings,
+} from './api/queries'
 import { ClosedTrades } from './components/ClosedTrades'
 import { DataHealth } from './components/DataHealth'
 import { PortfolioCards } from './components/PortfolioCards'
@@ -36,6 +45,12 @@ export default function App() {
   // …and a persisted graph date that has expired since, the same way.
   useGraphDatePrune()
   const trades = useTrades()
+  // The server's active underlying group becomes the store's — after the
+  // queries above, so they have moved to the new keys before the old group's
+  // are dropped.
+  useGroupHandover()
+  const groupReady = useGroupReady()
+  const group = useAppStore((s) => s.group)
   const theme = useAppStore((s) => s.theme)
   const tab = useAppStore((s) => s.tab)
   const setTab = useAppStore((s) => s.setTab)
@@ -82,15 +97,18 @@ export default function App() {
   // Until the clock has answered (or failed to), "travelling" is not known
   // yet: a reload in the past must not read the as-of list as a Live one.
   const clockKnown = !useTimeTravel().isPending
-  const parked = useRef<string[]>([])
+  const parked = useRef<Record<string, string[]>>({})
+  // Skipped while the list on screen may be another group's: its ids would
+  // empty this group's persisted selection.
+  const listGroup = trades.data?.underlying
   useEffect(() => {
-    if (!list || !clockKnown) return
-    const next = reconcileSelection(list, selected, parked.current, travelling)
-    parked.current = next.parked
+    if (!list || !clockKnown || !groupReady || (listGroup !== undefined && listGroup !== group)) return
+    const next = reconcileSelection(list, selected, parked.current[group] ?? [], travelling)
+    parked.current[group] = next.parked
     if (next.selected.length !== selected.length || next.selected.some((id, i) => id !== selected[i])) {
       setSelected(next.selected)
     }
-  }, [list, selected, setSelected, travelling, clockKnown])
+  }, [list, listGroup, group, groupReady, selected, setSelected, travelling, clockKnown])
 
   const openTrades = list ?? []
   // The badge counts what the Data health tab will actually list: the

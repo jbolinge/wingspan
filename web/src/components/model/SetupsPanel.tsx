@@ -40,6 +40,7 @@ import {
   fitSetup,
   fmtNetDelta,
   pickSetupExpiries,
+  setupDisabledReason,
   type SetupFit,
   type TradeSetup,
 } from '../../lib/setups'
@@ -55,7 +56,7 @@ type Status =
   | { state: 'closed'; position: string; legs: readonly ModelLeg[] }
 
 export interface SetupsPanelProps {
-  /** The expirations the chain on screen offers (under XSP, the PM ones). */
+  /** The expirations the chain on screen offers: its product's listing. */
   expirations: readonly ChainExpiry[]
   underlying: ChainUnderlying
   /** The strike scope the chain on screen is fetched under (`all` while
@@ -77,6 +78,8 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
   const client = useQueryClient()
   const setModelLegs = useAppStore((s) => s.setModelLegs)
   const setModelExpiry = useAppStore((s) => s.setModelExpiry)
+  const group = useAppStore((s) => s.group)
+  const elsewhere = setupDisabledReason(group)
   const [status, setStatus] = useState<Status>({ state: 'idle' })
   // A fit that lands after the panel is gone must not touch its state.
   const mounted = useRef(true)
@@ -102,7 +105,7 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
           const expiry = slots[slot]
           if (expiry === undefined) return
           chains[slot] = await client.fetchQuery({
-            ...optionChainQuery(expiry.expiry, expiry.root, at, underlying),
+            ...optionChainQuery(expiry.expiry, expiry.root, at, underlying, group),
             // A chain fetched a moment ago (the one on screen, say) is the
             // one to fit on; a snapshot event invalidates it anyway, so it
             // is at most one poll old.
@@ -138,8 +141,8 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
 
   // No chain to fit: the legs are the position's own contracts, so they are
   // modeled at once. The first leg's expiration opens, as after a fit —
-  // under XSP an SPX monthly is not offered, and the tab's own fallback
-  // then stands the PM twin in for it.
+  // where the product on screen does not list that section (an SPX monthly
+  // under XSP), the tab opens the same date's.
   const close = (): void => {
     if (closing.length === 0) return
     setModelLegs(closing)
@@ -160,8 +163,8 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
             key={setup.id}
             type="button"
             className="ws-btn"
-            title={`${setup.name}: ${setup.summary}`}
-            disabled={!ready || busy}
+            title={elsewhere ?? `${setup.name}: ${setup.summary}`}
+            disabled={!ready || busy || elsewhere !== null}
             onClick={() => void apply(setup)}
           >
             {setup.label}
