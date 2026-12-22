@@ -4,20 +4,52 @@
  *  account data the rest of the suite runs against on :8787. */
 
 import { expect, test } from '@playwright/test'
-import type { ClosedTradesResponse, TradesResponse, WarningsResponse } from '../src/api/types'
+import type {
+  ClosedTradesResponse,
+  TradesResponse,
+  UnderlyingsResponse,
+  WarningsResponse,
+} from '../src/api/types'
 import { DEMO_BASE_URL } from '../playwright.config'
 import {
   cell,
   COL,
   collectConsoleErrors,
+  DEMO_ACME_TRADE_ID,
   DEMO_BOOK_TRADE_IDS,
   DEMO_TRADE_IDS,
+  positionsTable,
   gotoApp,
   tradeRow,
   tradeRows,
 } from './helpers'
 
 test.use({ baseURL: DEMO_BASE_URL })
+
+// The active underlying is server state shared by every spec.
+test.afterEach(async ({ request }) => {
+  const response = await request.put('/api/v1/underlyings/active', { data: { symbol: 'SPX' } })
+  expect(response.ok()).toBe(true)
+})
+
+test('the demo book holds an ACME put spread beside the SPX group', async ({ page, request }) => {
+  const underlyings = (await (await request.get('/api/v1/underlyings')).json()) as UnderlyingsResponse
+  expect(underlyings.active).toBe('SPX')
+  expect(underlyings.underlyings).toEqual([
+    { symbol: 'SPX', open_trades: 3, closed_trades: 1 },
+    { symbol: 'ACME', open_trades: 1, closed_trades: 0 },
+  ])
+
+  await gotoApp(page)
+  const select = page.getByRole('combobox', { name: 'Underlying' })
+  await expect(select.getByRole('option')).toHaveText(['SPX (3)', 'ACME (1)'])
+  await select.selectOption('ACME')
+  await expect(tradeRows(page)).toHaveCount(1)
+  await expect(tradeRow(page, 'ACME Put Spread')).toBeVisible()
+  await expect(positionsTable(page)).toContainText('175')
+  const trades = (await (await request.get('/api/v1/trades')).json()) as TradesResponse
+  expect(trades.trades.map((trade) => trade.id)).toEqual([DEMO_ACME_TRADE_ID])
+})
 
 test('the demo serves the synthetic strangle, condor and XSP hedge, not the account fixtures', async ({
   page,

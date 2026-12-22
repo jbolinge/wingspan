@@ -489,12 +489,13 @@ test('the XSP switch models Mini-SPX: a chain at a tenth of SPX, the held hedge 
   await underlying.getByRole('button', { name: 'XSP' }).click()
   await expect(underlying.getByRole('button', { name: 'XSP' })).toHaveAttribute('aria-pressed', 'true')
 
-  // The held XSP hedge opens its own expiration, as an XSP chain: spot is
-  // SPX's 7750 ÷ 10, strikes are SPX's ÷ 10 (a 775 row, and 650 held).
+  // The held XSP hedge opens its own expiration, as an XSP chain on XSP's
+  // own quotes: its own level beside SPX's 7750, and its own strikes (a 775
+  // row, and 650 held).
   const section = xspDecemberSection(page)
   await expect(section).toBeVisible()
   await expect(octoberSection(page)).toHaveCount(0)
-  await expect(section.getByTestId('spot-row')).toContainText('XSP 775.00')
+  await expect(section.getByTestId('spot-row')).toContainText('XSP 775.03')
   await expect(section.locator('tr[data-strike="775"]')).toBeVisible()
   await expect(section.locator('tr[data-strike="7750"]')).toHaveCount(0)
   await expect(posCell(section, 650, 'put')).toHaveText('+10')

@@ -39,7 +39,11 @@ export const DEMO_TRADE_IDS = [
 /** The two SPX trades in the synthetic demo book (`fixtures/demo`). */
 export const DEMO_SPX_TRADE_IDS = ['oct-strangle-2026-08-24', 'nov-condor-2026-08-26'] as const
 
-/** Every open trade in the synthetic demo book: the two SPX trades and the
+/** The synthetic demo book's one stock trade, listed while ACME is the active
+ *  underlying. */
+export const DEMO_ACME_TRADE_ID = 'acme-put-spread-2026-08-25'
+
+/** Every open trade of the demo book's SPX group: the two SPX trades and the
  *  XSP (Mini-SPX) hedge. */
 export const DEMO_BOOK_TRADE_IDS = [...DEMO_SPX_TRADE_IDS, 'xsp-hedge-2026-08-26'] as const
 
