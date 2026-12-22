@@ -37,8 +37,8 @@
 //! The option roots it serves are those of SPX, XSP and two stocks, ACME and
 //! AAPL (one surface under two names: the self-check asks for AAPL by name).
 //! On a stock snapshot `venue=nqb` is real time and refused on Stocks Value
-//! (403), or — with [`FakeTerminalConfig::delayed_nqb`], since it is not known
-//! which a real terminal does — answered 15 minutes late; `venue=utp_cta` is
+//! with HTTP 400 and a real terminal's sentence (seen 2026-12-22), or — with
+//! [`FakeTerminalConfig::delayed_nqb`] — answered 15 minutes late; `venue=utp_cta` is
 //! always 15 minutes late. Outside the session a stock's quote is absurdly
 //! wide, as the vendor's own sample is.
 //!
@@ -864,7 +864,7 @@ impl FakeState {
             (inner.stocks_tier, inner.delayed_nqb)
         };
         if real_time && tier == StocksTier::Value && !delayed_nqb {
-            return Err(self.refusal(endpoint));
+            return Err(real_time_venue_refusal());
         }
         if !self.has_symbol(&symbol, false) {
             return Err(no_data());
@@ -1226,6 +1226,19 @@ pub(crate) fn no_data() -> ResponseTemplate {
 /// a content type that says JSON.
 fn tier_refusal(sentence: &str) -> ResponseTemplate {
     ResponseTemplate::new(403).set_body_raw(sentence.as_bytes().to_vec(), "application/json")
+}
+
+/// What a real Stocks Value terminal answers `venue=nqb` with (captured
+/// 2026-12-22): 400, not the 403 of the other tier refusals.
+fn real_time_venue_refusal() -> ResponseTemplate {
+    ResponseTemplate::new(400).set_body_raw(
+        "Real time data unavailable with current stock subscription.\nPlease upgrade stock \
+         subscription by contacting support@thetadata.net or specify \"venue=utp_cta\" for 15 \
+         minute delayed data"
+            .as_bytes()
+            .to_vec(),
+        "application/json",
+    )
 }
 
 /// What an option history request for a date before the tier's first one
