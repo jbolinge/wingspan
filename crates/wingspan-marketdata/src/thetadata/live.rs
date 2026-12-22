@@ -13,12 +13,11 @@ use async_trait::async_trait;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, Utc, Weekday};
 use futures::future::join_all;
 use rust_decimal::Decimal;
-use wingspan_core::calendar::{is_holiday, is_trading_day, market_date, previous_trading_day};
+use wingspan_core::calendar::{is_trading_day, market_date, previous_trading_day};
 use wingspan_core::contract::{
     has_single_pm_root, index_proxy, is_index, settlement_for_root, weekly_root, OptionContract,
     Right, Settlement,
 };
-use wingspan_core::dates::is_monthly_expiry;
 use wingspan_core::market::{GreeksHint, Health, OptionQuote, UnderlyingQuote};
 
 use super::stock::stock_symbol;
@@ -133,10 +132,10 @@ impl ThetaData {
     /// Monday to Thursday; anything else `unknown` rather than a guess. An
     /// underlying with one root (XSP, a stock) has no root to tell its
     /// monthlies by, so there the date does
-    /// ([`ThetaData::single_root_kind`]).
+    /// ([`ExpiryKind::of_single_root`]).
     pub(crate) fn expiry_kind(underlying: &str, root: &str, expiry: NaiveDate) -> ExpiryKind {
         if root == underlying && has_single_pm_root(underlying) {
-            return Self::single_root_kind(expiry);
+            return ExpiryKind::of_single_root(expiry);
         }
         match settlement_for_root(underlying, root) {
             Some(Settlement::Am) if root == underlying => ExpiryKind::Monthly,
@@ -148,22 +147,6 @@ impl ThetaData {
                 }
             }
             _ => ExpiryKind::Unknown,
-        }
-    }
-
-    /// The third Friday (or the Thursday before it, when the exchange is
-    /// shut that Friday) is the `monthly`; any other Friday, or the Thursday
-    /// before a holiday Friday, a `weekly`; the rest of the week a `daily`. A
-    /// label for the listing only: settlement comes from the root.
-    fn single_root_kind(expiry: NaiveDate) -> ExpiryKind {
-        if is_monthly_expiry(expiry) {
-            return ExpiryKind::Monthly;
-        }
-        match expiry.weekday() {
-            Weekday::Fri => ExpiryKind::Weekly,
-            Weekday::Thu if expiry.succ_opt().is_some_and(is_holiday) => ExpiryKind::Weekly,
-            Weekday::Sat | Weekday::Sun => ExpiryKind::Unknown,
-            _ => ExpiryKind::Daily,
         }
     }
 

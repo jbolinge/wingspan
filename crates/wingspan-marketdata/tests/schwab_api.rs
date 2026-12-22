@@ -295,6 +295,46 @@ async fn the_spot_uses_the_dollar_index_symbol() {
     assert_eq!(raw, "symbols=%24SPX", "the index symbol is $SPX");
 }
 
+/// A stock is asked for by its own name — and nothing but it: an answer about
+/// another symbol would price the wrong graph.
+#[tokio::test]
+async fn an_equity_request_never_puts_an_index_on_the_wire() {
+    let server = MockServer::start().await;
+    mount_quotes(&server, QuoteEcho).await;
+    let dir = tempfile::tempdir().unwrap();
+    let schwab = client(&server, &write_token(dir.path()));
+    let leg = OptionContract {
+        underlying: "AAPL".into(),
+        ..contract(175, Right::Put, "AAPL")
+    };
+    assert_eq!(schwab.quotes(&[leg]).await.unwrap().len(), 1);
+    for symbol in ["AAPL", "BRKB", "XSP"] {
+        // The echo's entry for a stock carries an option's quote, which has a
+        // last price like any other.
+        assert_eq!(schwab.spot(symbol).await.unwrap().symbol, symbol);
+        let _ = schwab.expirations(symbol).await;
+    }
+    let asked: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.url.query().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            "symbols=AAPL%20%20270219P00175000",
+            "symbols=AAPL",
+            "symbol=AAPL",
+            "symbols=BRK%2FB",
+            "symbol=BRK%2FB",
+            "symbols=%24XSP",
+            "symbol=%24XSP",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_401_refreshes_once_in_memory_and_retries_without_touching_the_file() {
     let server = MockServer::start().await;

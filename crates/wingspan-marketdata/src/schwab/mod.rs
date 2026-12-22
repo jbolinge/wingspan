@@ -49,7 +49,7 @@ use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::Value;
-use wingspan_core::contract::OptionContract;
+use wingspan_core::contract::{is_index, share_class, OptionContract};
 use wingspan_core::market::{GreeksHint, Health, OptionQuote, UnderlyingQuote};
 
 use crate::clock::{system_clock, Clock};
@@ -93,7 +93,8 @@ pub struct SchwabConfig {
     /// Requests allowed per `budget_window`, across every capability.
     pub budget_limit: u32,
     pub budget_window: Duration,
-    /// Underlying -> Schwab index symbol (`SPX` -> `$SPX`).
+    /// Underlying -> Schwab symbol, for one that is not spelled the way
+    /// [`SchwabConfig::index_symbol`] would (`SPX` -> `$SPX`).
     pub index_symbols: BTreeMap<String, String>,
 }
 
@@ -159,12 +160,19 @@ impl SchwabConfig {
         self
     }
 
+    /// Schwab's symbol for an underlying, index or not: the override if there
+    /// is one, `$XSP` for an index, `AAPL` for a stock, `BRK/B` for a share
+    /// class.
     #[must_use]
     pub fn index_symbol(&self, underlying: &str) -> String {
         self.index_symbols
             .get(underlying)
             .cloned()
-            .unwrap_or_else(|| format!("${underlying}"))
+            .unwrap_or_else(|| match share_class(underlying) {
+                Some((base, class)) => format!("{base}/{class}"),
+                None if is_index(underlying) => format!("${underlying}"),
+                None => underlying.to_string(),
+            })
     }
 }
 

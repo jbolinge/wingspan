@@ -243,6 +243,99 @@ async fn chatter_on_stdout_before_the_json_is_tolerated() {
     assert_eq!(yf.spot("SPX").await.unwrap().last, dec!(7752.34));
 }
 
+/// A fake bridge that logs every request it gets, one file per Yahoo symbol,
+/// and answers each with `answer(underlying)`; `XSP` fails when `xsp_fails`.
+fn by_symbol(dir: &Path, xsp_fails: bool) -> YFinanceConfig {
+    let quote = |key: &str| {
+        format!(
+            r#"{{"ok":true,"as_of":"2026-08-31T17:00:00+00:00","spot":null,
+               "quotes":[{{"key":"{key}","bid":1.0,"ask":1.2}}],"missing":[],"warnings":[]}}"#
+        )
+    };
+    let xsp = if xsp_fails {
+        r#"{"ok":false,"error":{"kind":"yahoo_error","message":"no ^XSP"}}"#.to_string()
+    } else {
+        quote("XSP270219P733")
+    };
+    let body = format!(
+        "request=$(cat)\ncase \"$request\" in\n\
+         *'\"^XSP\"'*) echo \"$request\" > {dir}/xsp.json; cat <<'JSON'\n{xsp}\nJSON\n;;\n\
+         *'\"^SPX\"'*) echo \"$request\" > {dir}/spx.json; cat <<'JSON'\n{spx}\nJSON\n;;\n\
+         *) echo \"$request\" > {dir}/other.json; cat <<'JSON'\n{other}\nJSON\n;;\nesac\n",
+        dir = dir.display(),
+        spx = quote("SPX270219P7325"),
+        other = quote("AAPL270219P175"),
+    );
+    fake(dir, &body)
+}
+
+fn on(symbol: &str, strike: i64) -> OptionContract {
+    OptionContract {
+        underlying: symbol.into(),
+        root: symbol.into(),
+        settlement: if symbol == "SPX" {
+            Settlement::Am
+        } else {
+            Settlement::Pm
+        },
+        ..contract(strike, Right::Put, (2027, 2, 19))
+    }
+}
+
+#[tokio::test]
+async fn each_underlying_is_its_own_call_and_a_failed_xsp_costs_only_xsp() {
+    let batch = [on("SPX", 7325), on("XSP", 733)];
+    let dir = tempfile::tempdir().unwrap();
+    let yf = YFinance::new(by_symbol(dir.path(), false));
+    let quotes = yf.quotes(&batch).await.unwrap();
+    let got: Vec<_> = quotes.iter().map(|q| q.contract.clone()).collect();
+    assert_eq!(got, batch);
+    for (file, symbol) in [("spx.json", "SPX"), ("xsp.json", "XSP")] {
+        let sent: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join(file)).unwrap()).unwrap();
+        assert_eq!(sent["underlying"], symbol);
+        assert_eq!(sent["contracts"].as_array().unwrap().len(), 1);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let yf = YFinance::new(by_symbol(dir.path(), true));
+    let quotes = yf.quotes(&batch).await.unwrap();
+    assert_eq!(quotes.len(), 1);
+    assert_eq!(quotes[0].contract, batch[0]);
+    assert!(matches!(
+        OptionQuoteSource::health(&yf),
+        Health::Degraded(_)
+    ));
+    // Alone, it is an error.
+    let err = yf.quotes(&batch[1..]).await.unwrap_err();
+    assert!(err.to_string().contains("no ^XSP"), "{err}");
+    assert!(matches!(
+        OptionQuoteSource::health(&yf),
+        Health::Unavailable(_)
+    ));
+}
+
+/// A stock is asked for by its own name, with no index anywhere in the
+/// request (the script's own default is `^SPX`, so the name must be there).
+#[tokio::test]
+async fn an_equity_request_never_puts_an_index_on_the_wire() {
+    let dir = tempfile::tempdir().unwrap();
+    let yf = YFinance::new(by_symbol(dir.path(), false));
+    let quotes = yf.quotes(&[on("AAPL", 175)]).await.unwrap();
+    assert_eq!(quotes[0].contract, on("AAPL", 175));
+    let _ = yf.expirations("AAPL").await;
+    let _ = yf.spot("AAPL").await;
+    let raw = std::fs::read_to_string(dir.path().join("other.json")).unwrap();
+    let sent: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        (&sent["underlying"], &sent["yahoo_symbol"]),
+        (&"AAPL".into(), &"AAPL".into())
+    );
+    assert!(!raw.contains("SPX"), "{raw}");
+    assert!(!dir.path().join("spx.json").exists());
+    assert!(!dir.path().join("xsp.json").exists());
+}
+
 // ------------------------------------------------------- the option chain
 
 /// A fake bridge that records its request and answers with `response`.

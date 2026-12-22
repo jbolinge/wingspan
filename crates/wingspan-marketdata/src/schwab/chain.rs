@@ -35,7 +35,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde_json::Value;
-use wingspan_core::contract::{settlement_for_root, OptionContract, Right, Settlement};
+use wingspan_core::contract::{
+    has_single_pm_root, is_index, settlement_for_root, OptionContract, Right, Settlement,
+};
 use wingspan_core::market::{GreeksHint, OptionQuote};
 
 use super::{decimal, number, quote_time};
@@ -148,6 +150,12 @@ pub(super) fn parse_expirations(
             // own rule decides and the entry only covers a root the rule
             // does not know.
             let by_root = settlement_for_root(underlying, root);
+            if by_root.is_none() && !is_index(underlying) {
+                // An adjusted stock root (`AAPL1`, after a split or a
+                // spin-off) does not deliver 100 shares: not modeled.
+                skipped += 1;
+                continue;
+            }
             let settlement = if roots.len() == 1 {
                 entry_settlement.or(by_root)
             } else {
@@ -161,7 +169,16 @@ pub(super) fn parse_expirations(
                 expiry: date,
                 root: (*root).to_string(),
                 settlement,
-                kind,
+                // `S` ("standard") says nothing we can show; where the one
+                // root leaves only the date to go by, use it.
+                kind: if kind == ExpiryKind::Unknown
+                    && *root == underlying
+                    && has_single_pm_root(underlying)
+                {
+                    ExpiryKind::of_single_root(date)
+                } else {
+                    kind
+                },
             });
         }
     }

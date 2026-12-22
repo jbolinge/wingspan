@@ -58,7 +58,7 @@ use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::Value;
-use wingspan_core::contract::OptionContract;
+use wingspan_core::contract::{is_index, share_class, OptionContract};
 use wingspan_core::market::{Health, OptionQuote, UnderlyingQuote};
 
 use crate::clock::{system_clock, Clock};
@@ -140,7 +140,7 @@ pub struct TastytradeConfig {
     /// token exchange alike.
     pub budget_limit: u32,
     pub budget_window: Duration,
-    /// Underlying -> `index=` symbol. Empty by default: SPX is `SPX`.
+    /// Underlying -> the API's symbol for it. Empty by default: SPX is `SPX`.
     pub index_symbols: BTreeMap<String, String>,
 }
 
@@ -235,14 +235,20 @@ impl TastytradeConfig {
         self
     }
 
-    /// The `index=` symbol for an underlying. Bare unless overridden: this
-    /// REST API takes `SPX`, not `$SPX` and not `.SPX`.
+    /// The API's symbol for an underlying. Bare unless overridden: this REST
+    /// API takes `SPX`, not `$SPX` and not `.SPX`, and `AAPL`; a share class is
+    /// `BRK/B`.
     #[must_use]
     pub fn index_symbol(&self, underlying: &str) -> String {
         self.index_symbols
             .get(underlying)
             .cloned()
-            .unwrap_or_else(|| underlying.to_string())
+            .unwrap_or_else(|| {
+                share_class(underlying).map_or_else(
+                    || underlying.to_string(),
+                    |(base, class)| format!("{base}/{class}"),
+                )
+            })
     }
 }
 
@@ -653,9 +659,10 @@ impl Tastytrade {
         request.header("Accept-Version", self.config.api_version.as_str())
     }
 
-    /// One GET against `by-type`. Returns the `data.items` array.
-    async fn get_by_type(&self, index: &[String], options: &[String]) -> Result<Vec<Value>> {
-        let url = self.by_type_url(index, options);
+    /// One GET against `by-type`: the values of each type parameter. Returns
+    /// the `data.items` array.
+    async fn get_by_type(&self, asked: &[(&'static str, &[String])]) -> Result<Vec<Value>> {
+        let url = self.by_type_url(asked);
         let body = self.get_json(&url).await?;
         let items = body
             .pointer("/data/items")
@@ -812,10 +819,10 @@ impl Tastytrade {
     /// interacts badly with comma splitting is untested — repeated keys are
     /// SDK-proven and cannot mis-split. Switching it is this one function plus
     /// one test.
-    fn by_type_url(&self, index: &[String], options: &[String]) -> String {
+    fn by_type_url(&self, asked: &[(&'static str, &[String])]) -> String {
         let mut query = String::new();
-        for (key, values) in [("index", index), ("equity-option", options)] {
-            for value in values {
+        for (key, values) in asked {
+            for value in *values {
                 if !query.is_empty() {
                     query.push('&');
                 }
@@ -834,7 +841,7 @@ impl Tastytrade {
         format!(
             "{}/option-chains/{}/nested",
             self.config.base_url,
-            percent_encode(underlying)
+            percent_encode(&self.config.index_symbol(underlying))
         )
     }
 
@@ -873,7 +880,16 @@ impl SpotSource for Tastytrade {
 
     async fn spot(&self, underlying: &str) -> Result<UnderlyingQuote> {
         let symbol = self.config.index_symbol(underlying);
-        let items = self.get_by_type(std::slice::from_ref(&symbol), &[]).await?;
+        // `equity=` for a stock is the documented sibling of `index=`; it has
+        // not been tried against a live account.
+        let kind = if is_index(underlying) {
+            "index"
+        } else {
+            "equity"
+        };
+        let items = self
+            .get_by_type(&[(kind, std::slice::from_ref(&symbol))])
+            .await?;
         let item = items
             .iter()
             .find(|item| item.get("symbol").and_then(Value::as_str) == Some(symbol.as_str()))
@@ -946,7 +962,7 @@ impl OptionQuoteSource for Tastytrade {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut failure: Option<MarketDataError> = None;
         for chunk in symbols.chunks(chunk_size) {
-            let items = match self.get_by_type(&[], chunk).await {
+            let items = match self.get_by_type(&[("equity-option", chunk)]).await {
                 Ok(items) => items,
                 Err(err) => {
                     // Whatever stopped this chunk — a 429 that outlasted the
@@ -1313,13 +1329,16 @@ mod tests {
 
     #[test]
     fn the_by_type_url_repeats_the_key_and_percent_encodes_the_padding() {
-        let url = client().by_type_url(
-            &["SPX".to_string()],
-            &[
-                "SPXW  260918P05900000".to_string(),
-                "SPX   261218C07000000".to_string(),
-            ],
-        );
+        let url = client().by_type_url(&[
+            ("index", &["SPX".to_string()]),
+            (
+                "equity-option",
+                &[
+                    "SPXW  260918P05900000".to_string(),
+                    "SPX   261218C07000000".to_string(),
+                ],
+            ),
+        ]);
         assert_eq!(
             url,
             "https://example.test/market-data/by-type\

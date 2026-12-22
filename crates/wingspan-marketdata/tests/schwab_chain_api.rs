@@ -211,6 +211,50 @@ async fn expirations_ask_for_the_index_symbol_with_the_bearer_token() {
     );
 }
 
+/// One root: the standard monthly is told by its date (`S` says nothing), and
+/// an adjusted root is not listed.
+#[tokio::test]
+async fn a_stocks_expirations_are_its_own_root_only() {
+    let server = MockServer::start().await;
+    mount_json(
+        &server,
+        "/marketdata/v1/expirationchain",
+        json!({"expirationList": [
+            {"expirationDate": "2026-10-16", "expirationType": "S", "settlementType": "P",
+             "optionRoots": "AAPL,AAPL1"},
+            {"expirationDate": "2026-10-23", "expirationType": "W", "settlementType": "P",
+             "optionRoots": "AAPL"}
+        ]}),
+    )
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let schwab = client(&server, &write_token(dir.path()));
+    let listed = schwab.expirations("AAPL").await.unwrap();
+    let shown: Vec<_> = listed
+        .iter()
+        .map(|e| (e.expiry.to_string(), e.root.as_str(), e.settlement, e.kind))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                "2026-10-16".to_string(),
+                "AAPL",
+                Settlement::Pm,
+                ExpiryKind::Monthly
+            ),
+            (
+                "2026-10-23".to_string(),
+                "AAPL",
+                Settlement::Pm,
+                ExpiryKind::Weekly
+            ),
+        ]
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].url.query(), Some("symbol=AAPL"));
+}
+
 #[tokio::test]
 async fn a_chain_is_one_request_for_one_date_and_keeps_only_the_requested_root() {
     let server = MockServer::start().await;

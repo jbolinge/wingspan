@@ -1100,21 +1100,27 @@ mod tests {
     /// Every contract in the demo book (`fixtures/demo/legs.csv`, written by
     /// `scripts/make_demo_book.py`), open and closed — read from the file
     /// itself so a regenerated book cannot drift off the chain unnoticed.
-    /// Each as the contract a provider is asked for: its pricing proxy, so
-    /// the XSP hedge is the SPXW put at ten times its strike.
-    fn demo_contracts() -> Vec<OptionContract> {
+    fn demo_book() -> Vec<OptionContract> {
         let csv = include_str!("../../../fixtures/demo/legs.csv");
         let mut lines = csv.lines();
         let header: Vec<&str> = lines.next().unwrap().split(',').collect();
         let column = header.iter().position(|h| *h == "OCC Symbol").unwrap();
-        let contracts: Vec<OptionContract> = lines
+        lines
             .filter(|l| !l.trim().is_empty())
             .map(|l| {
                 let code = l.split(',').nth(column).unwrap();
-                OptionContract::from_tos_code_any(code, 100)
-                    .unwrap()
-                    .proxy_contract()
+                OptionContract::from_tos_code_any(code, 100).unwrap()
             })
+            .collect()
+    }
+
+    /// The demo book's SPX group, each contract as its pricing proxy: the XSP
+    /// hedge is the SPXW put at ten times its strike.
+    fn demo_contracts() -> Vec<OptionContract> {
+        let contracts: Vec<OptionContract> = demo_book()
+            .iter()
+            .map(OptionContract::proxy_contract)
+            .filter(|c| c.underlying == "SPX")
             .collect();
         assert!(contracts.len() >= 7, "the demo book shrank: {contracts:?}");
         assert!(
@@ -1244,6 +1250,24 @@ mod tests {
             assert_eq!(on_chain, quote);
             assert_eq!(on_chain.volume, None);
             assert_eq!(on_chain.open_interest, None);
+        }
+    }
+
+    /// The same on every contract's own symbol: the XSP hedge on XSP's chain,
+    /// a stock's legs on the stock's.
+    #[tokio::test]
+    async fn every_demo_leg_is_on_the_chain_of_its_own_symbol() {
+        let src = FixtureSource::demo().with_clock(demo_source().clock);
+        for contract in demo_book() {
+            let symbol = contract.underlying.as_str();
+            let listed = src.expirations(symbol).await.unwrap();
+            let expiry = listed
+                .iter()
+                .find(|e| e.contains(&contract))
+                .unwrap_or_else(|| panic!("{} has no listed expiry", contract.to_tos_code()));
+            let chain = src.chain(symbol, expiry, None).await.unwrap();
+            let quotes = src.quotes(std::slice::from_ref(&contract)).await.unwrap();
+            assert!(chain.contains(&quotes[0]), "{}", contract.to_tos_code());
         }
     }
 
