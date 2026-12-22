@@ -143,7 +143,9 @@ How the answers map onto Wingspan:
   root is `BRKB`.
 - **Real time or delayed.** `venue=nqb` is asked first. If the subscription
   refuses it, `venue=utp_cta` is asked, and once that has answered it is
-  asked first until restart. The price is then marked `AAPL price is 15
+  asked first until restart. A real Stocks Value terminal refuses `nqb` with
+  HTTP 400 and `Real time data unavailable with current stock subscription`
+  (seen 2026-12-22), not the 403 of other tier refusals; both count. The price is then marked `AAPL price is 15
   minutes delayed (your Theta Data stock plan)`. The same sentence appears
   when the newest row is 14 or more minutes old while the market is open,
   whichever venue it came from.
@@ -632,14 +634,12 @@ releases that follow them.
 
 **Still unknown:**
 
-Nothing about stocks or XSP has been tried against a real terminal yet; those
-parts are written from the vendor's documentation, and checks 30 to 38 are
-there to settle them:
+Checks 30 to 38 were run against a real terminal on 2026-12-22 (Options
+Standard, Indices Pro, Stocks Value) and all answered: the index endpoints
+know `symbol=XSP`, XSP has its own expirations and quotes, and a Stocks Value
+terminal refuses `venue=nqb` with HTTP 400 and serves `venue=utp_cta` 15
+minutes late. One thing is left:
 
-- Whether the index endpoints know `symbol=XSP`. If not, XSP's level is
-  SPX ÷ 10, and its options are unaffected.
-- Whether a Stocks Value terminal refuses `venue=nqb` or answers it with late
-  rows. Wingspan handles both.
 - Whether the stock endpoints spell a share class `BRK.B`.
 
 And from before:

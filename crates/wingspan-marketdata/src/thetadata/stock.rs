@@ -5,13 +5,17 @@
 //!
 //! * **Which venue.** The vendor serves stock snapshots from `nqb` (real-time,
 //!   Stocks Standard and up) or `utp_cta` (15 minutes late, Stocks Value).
-//!   `nqb` is asked first; a tier refusal moves to `utp_cta` and is
-//!   remembered for the life of the client, so a Value plan spends one
-//!   refused pair, not one per refresh.
+//!   `nqb` is asked first; a refusal moves to `utp_cta` and is remembered
+//!   for the life of the client, so a Value plan spends one refused pair, not
+//!   one per refresh. A real Stocks Value terminal (seen 2026-12-22) refuses
+//!   `nqb` with HTTP **400** and "Real time data unavailable with current
+//!   stock subscription. … specify "venue=utp_cta" for 15 minute delayed
+//!   data" — not the 403 of every other tier refusal — so a 400 counts as a
+//!   refusal of the venue here ([`venue_refused`]).
 //! * **Whether the price is delayed.** It is when it came from `utp_cta` — and
 //!   also when the newest row is [`DELAYED_AFTER_MINUTES`] old while the
-//!   session is open, because it is not known whether a Value terminal refuses
-//!   `nqb` or quietly answers it late. The sentence is
+//!   session is open, in case some terminal answers `nqb` late instead of
+//!   refusing it. The sentence is
 //!   [`ThetaDataStatus::delayed_spot`](super::ThetaDataStatus::delayed_spot).
 //! * **Which number is the price** ([`stock_price`]). The mid of a quote is
 //!   the best one while the market is open and tight. Outside the session the
@@ -103,6 +107,14 @@ pub(super) fn stock_symbol(underlying: &str) -> String {
     )
 }
 
+/// Whether the real-time venue was refused: a tier refusal, or the HTTP 400 a
+/// real Stocks Value terminal answers `venue=nqb` with. A 400 about anything
+/// else is answered the same way by the delayed venue, whose error then
+/// stands, and nothing is remembered.
+fn venue_refused(err: &MarketDataError) -> bool {
+    refused(err) || matches!(err, MarketDataError::Http { status: 400, .. })
+}
+
 /// The rows of one venue: each endpoint's own outcome.
 struct VenueRows {
     quote: Result<Option<QuoteRow>>,
@@ -111,7 +123,8 @@ struct VenueRows {
 
 impl VenueRows {
     fn is_refused(&self) -> bool {
-        self.quote.as_ref().is_err_and(refused) || self.ohlc.as_ref().is_err_and(refused)
+        self.quote.as_ref().is_err_and(venue_refused)
+            || self.ohlc.as_ref().is_err_and(venue_refused)
     }
 }
 

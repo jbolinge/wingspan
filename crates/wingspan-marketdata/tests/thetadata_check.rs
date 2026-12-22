@@ -132,14 +132,14 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
                 "{check:#?}"
             );
         } else if check.name.starts_with("AAPL quote, venue nqb") {
-            // Stocks Value: the real-time venue is refused, in its own words.
+            // Stocks Value: the real-time venue is refused, in its own words
+            // — HTTP 400 on a real terminal (seen 2026-12-22), not 403.
             assert_eq!(check.outcome, CheckOutcome::Pass, "{check:#?}");
-            assert_eq!(check.status, Some(403));
+            assert_eq!(check.status, Some(400));
             assert_eq!(check.query, "symbol=AAPL&venue=nqb&format=json");
-            assert!(check
-                .answer
-                .as_deref()
-                .is_some_and(|a| a.contains("only have a VALUE subscription")));
+            assert!(check.answer.as_deref().is_some_and(
+                |a| a.contains("Real time data unavailable with current stock subscription")
+            ));
         } else if check.name.starts_with("AAPL quote, venue utp_cta") {
             assert_eq!(check.status, Some(200));
             let detail = check.detail.as_deref().unwrap();
