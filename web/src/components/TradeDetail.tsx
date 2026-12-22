@@ -3,7 +3,8 @@
 import type { Leg, Trade, Warning } from '../api/types'
 import { formatExpiry } from '../lib/dates'
 import { fmtLegGreek, fmtPrice, fmtQty, fmtQuote, fmtRatioPct } from '../lib/format'
-import { COLUMN_UNITS, LEG_GREEK_UNITS, xspExposureNote } from './units'
+import { useAppStore } from '../store/appStore'
+import { COLUMN_UNITS, legGreekUnits, xspExposureNote } from './units'
 import { InfoTip, Pill, Tooltip } from './ui'
 
 function contractLabel(leg: Leg): string {
@@ -29,6 +30,7 @@ export function WarningRow({ warning }: { warning: Warning }) {
 }
 
 function LegsTable({ legs }: { legs: Leg[] }) {
+  const units = legGreekUnits(useAppStore((s) => s.group))
   if (legs.length === 0) {
     return <p className="px-2 py-1 text-muted">No open legs — every contract in this trade is closed or expired.</p>
   }
@@ -52,16 +54,16 @@ function LegsTable({ legs }: { legs: Leg[] }) {
             <InfoTip content={COLUMN_UNITS.iv} />
           </th>
           <th className="px-2 py-1 text-right font-medium">
-            Δ<InfoTip content={LEG_GREEK_UNITS.delta} />
+            Δ<InfoTip content={units.delta} />
           </th>
           <th className="px-2 py-1 text-right font-medium">
-            Γ<InfoTip content={LEG_GREEK_UNITS.gamma} />
+            Γ<InfoTip content={units.gamma} />
           </th>
           <th className="px-2 py-1 text-right font-medium">
-            Θ<InfoTip content={LEG_GREEK_UNITS.theta} />
+            Θ<InfoTip content={units.theta} />
           </th>
           <th className="px-2 py-1 text-right font-medium">
-            V<InfoTip content={LEG_GREEK_UNITS.vega} />
+            V<InfoTip content={units.vega} />
           </th>
           <th className="px-2 py-1 font-medium">Quote</th>
         </tr>

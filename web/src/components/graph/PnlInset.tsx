@@ -6,6 +6,7 @@
  * strip's Δ/Θ/vega rows.
  */
 
+import { priceDp } from '../../lib/steps'
 import type { RiskGraphResponse, RiskLine } from '../../api/types'
 import { fmtNumber, fmtPnl, pnlColorClass } from '../../lib/format'
 import { chartPalette, expiryRanks, expiryStyle, tplusColor } from '../../lib/palette'
@@ -55,7 +56,7 @@ export function PnlInset({
             : 'Outside the fetched range'}
         {effective !== null ? (
           <span className="num ml-2 text-[11px] text-fg-strong">
-            {fmtNumber(data.prices[effective], 0)}
+            {fmtNumber(data.prices[effective], priceDp(data.prices[effective] ?? 0))}
           </span>
         ) : null}
       </div>

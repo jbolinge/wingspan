@@ -8,7 +8,9 @@ import { formatDate, todayIso } from '../../lib/dates'
 import { fmtGreek, fmtNumber, fmtPnl, pnlColorClass } from '../../lib/format'
 import { buildWhatIfRequest } from '../../lib/graphRequest'
 import { useAppStore } from '../../store/appStore'
-import { GREEK_UNITS, SPX_POINTS } from '../units'
+import { priceDp, priceSteps } from '../../lib/steps'
+import { isIndexSymbol } from '../../lib/symbols'
+import { greekUnits, priceUnit } from '../units'
 import { InfoTip, Spinner, ToggleButton } from '../ui'
 
 function GreekCell({ label, value, tip }: { label: string; value: number; tip: string }) {
@@ -31,6 +33,12 @@ export const WHAT_IF_BASELINE_NOTE =
 /** The what-if price is a price of the x-axis: SPX points, even for XSP legs. */
 export const WHAT_IF_PRICE_NOTE =
   'What-if price in SPX points — the risk graph’s x-axis — even for XSP legs (XSP 650 is SPX 6500).'
+
+/** The same for the group on screen. */
+function whatIfPriceNote(group: string): string {
+  if (group === 'SPX') return WHAT_IF_PRICE_NOTE
+  return `What-if price in ${isIndexSymbol(group) ? `${group} points` : 'dollars'} — the risk graph’s x-axis.`
+}
 
 /** What a what-if dated on an expiry means: the expiration itself, as the
  *  expiration line prices it — not that day's open with time value left.
@@ -64,6 +72,13 @@ export function WhatIfPanel({
   const graph = useAppStore((s) => s.graph)
   const patchWhatIf = useAppStore((s) => s.patchWhatIf)
   const whatIf = graph.whatIf
+  const group = useAppStore((s) => s.group)
+  const units = greekUnits(group)
+  const step = priceSteps(spot).whatIf
+  // Below index size the slider's ends are whole, so its steps land on them.
+  const small = spot !== null && priceDp(spot) > 0
+  const sliderMin = spot ? (small ? Math.floor(spot * 0.8) : spot * 0.8) : 0
+  const sliderMax = spot ? (small ? Math.ceil(spot * 1.2) : spot * 1.2) : 100
   const today = serverToday ?? todayIso()
 
   const request = buildWhatIfRequest(selected, graph, spot, modelLegs, today)
@@ -109,14 +124,14 @@ export function WhatIfPanel({
 
       {whatIf.enabled ? (
         <>
-          <label className="flex items-center gap-1.5" title={WHAT_IF_PRICE_NOTE}>
+          <label className="flex items-center gap-1.5" title={whatIfPriceNote(group)}>
             <span className="ws-label w-10 shrink-0 text-right">price</span>
             <input
               className="ws-range flex-1"
               type="range"
-              min={spot ? spot * 0.8 : 0}
-              max={spot ? spot * 1.2 : 100}
-              step={1}
+              min={sliderMin}
+              max={sliderMax}
+              step={step}
               value={price ?? 0}
               aria-label="What-if price"
               onChange={(event) => patchWhatIf({ price: Number(event.target.value) })}
@@ -124,7 +139,7 @@ export function WhatIfPanel({
             <input
               className="ws-input w-20"
               type="number"
-              step={1}
+              step={step}
               value={priceShown}
               aria-label="What-if price value"
               onChange={(event) => setPriceDraft(event.target.value)}
@@ -134,7 +149,7 @@ export function WhatIfPanel({
                 if (event.key === 'Escape') setPriceDraft(null)
               }}
             />
-            <span className="shrink-0 text-[10px] text-muted">{SPX_POINTS}</span>
+            <span className="shrink-0 text-[10px] text-muted">{priceUnit(group)}</span>
           </label>
 
           <label className="flex items-center gap-1.5">
@@ -202,10 +217,10 @@ export function WhatIfPanel({
                   ) : null}
                 </div>
                 <div className="mt-1 grid grid-cols-4 gap-2">
-                  <GreekCell label="Δ" value={result.greeks.delta} tip={GREEK_UNITS.delta} />
-                  <GreekCell label="Γ" value={result.greeks.gamma} tip={GREEK_UNITS.gamma} />
-                  <GreekCell label="Θ" value={result.greeks.theta} tip={GREEK_UNITS.theta} />
-                  <GreekCell label="V" value={result.greeks.vega} tip={GREEK_UNITS.vega} />
+                  <GreekCell label="Δ" value={result.greeks.delta} tip={units.delta} />
+                  <GreekCell label="Γ" value={result.greeks.gamma} tip={units.gamma} />
+                  <GreekCell label="Θ" value={result.greeks.theta} tip={units.theta} />
+                  <GreekCell label="V" value={result.greeks.vega} tip={units.vega} />
                 </div>
               </>
             ) : (

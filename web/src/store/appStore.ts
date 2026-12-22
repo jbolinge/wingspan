@@ -309,6 +309,8 @@ export interface AppState {
   /** Fingerprints (`warningKey`) of warnings the trader cleared. Kept until
    *  restored, so a reload of the same files does not bring them back. */
   dismissedWarnings: string[]
+  /** Groups whose note (American-style options) the trader dismissed. */
+  dismissedNotes: string[]
   /** The Model tab: modeled legs and how the chain is laid out. */
   model: ModelSettings
   /** The underlying group `selected`, `expanded`, `model` and the graph's
@@ -361,6 +363,7 @@ export interface AppState {
   setWarningsCollapsed: (collapsed: boolean) => void
   dismissWarnings: (keys: readonly string[]) => void
   restoreWarnings: () => void
+  dismissNote: (symbol: string) => void
 
   /** 0 removes the leg; non-integers are rounded and |qty| clamped to 999. A
    *  new contract past the 64-leg limit is ignored. */
@@ -439,6 +442,7 @@ export const useAppStore = create<AppState>()(
       graphMaximized: false,
       warningsCollapsed: false,
       dismissedWarnings: [],
+      dismissedNotes: [],
       model: DEFAULT_MODEL,
       group: DEFAULT_GROUP,
       parked: {},
@@ -561,6 +565,7 @@ export const useAppStore = create<AppState>()(
       dismissWarnings: (keys) =>
         set((s) => ({ dismissedWarnings: [...new Set([...s.dismissedWarnings, ...keys])] })),
       restoreWarnings: () => set({ dismissedWarnings: [] }),
+      dismissNote: (symbol) => set((s) => ({ dismissedNotes: [...new Set([...s.dismissedNotes, symbol])] })),
 
       setModelQty: (contract, qty) =>
         set((s) => {
@@ -702,6 +707,7 @@ export const useAppStore = create<AppState>()(
         positionsHeight: state.positionsHeight,
         warningsCollapsed: state.warningsCollapsed,
         dismissedWarnings: state.dismissedWarnings,
+        dismissedNotes: state.dismissedNotes,
         model: state.model,
         group: state.group,
         parked: state.parked,
@@ -714,6 +720,7 @@ export const useAppStore = create<AppState>()(
           ...saved,
           group,
           parked: sanitizeParked(saved.parked, group),
+          dismissedNotes: sanitizeStrings(saved.dismissedNotes),
           // A settings shape added after the user's last visit must not be
           // missing when an old blob is rehydrated.
           graph: { ...DEFAULT_GRAPH, ...(saved.graph ?? {}) },

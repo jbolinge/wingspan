@@ -12,6 +12,8 @@ import {
 } from './api/queries'
 import { ClosedTrades } from './components/ClosedTrades'
 import { DataHealth } from './components/DataHealth'
+import { GroupNote } from './components/GroupNote'
+import { GroupSelect } from './components/GroupSelect'
 import { PortfolioCards } from './components/PortfolioCards'
 import { PositionsTable } from './components/PositionsTable'
 import { RiskGraphPanel } from './components/graph/RiskGraphPanel'
@@ -180,6 +182,7 @@ export default function App() {
               <>
                 {graphMaximized ? null : (
                   <>
+                    <GroupNote />
                     <PortfolioCards
                       trades={openTrades}
                       portfolioAll={trades.data?.portfolio_all}
@@ -196,11 +199,14 @@ export default function App() {
                       collapsed={positionsCollapsed}
                       onToggleCollapse={() => setPositionsCollapsed(!positionsCollapsed)}
                       actions={
-                        positionsCollapsed ? (
-                          <span className="num text-[11px] text-muted">
-                            {openTrades.length} open · {selected.length} selected
-                          </span>
-                        ) : undefined
+                        <>
+                          {positionsCollapsed ? (
+                            <span className="num text-[11px] text-muted">
+                              {openTrades.length} open · {selected.length} selected
+                            </span>
+                          ) : null}
+                          <GroupSelect />
+                        </>
                       }
                     >
                       <PositionsTable

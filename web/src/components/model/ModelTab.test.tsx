@@ -368,15 +368,15 @@ describe('ModelTab', () => {
     const XSP_TITLE = 'XSP · 18 Dec 2026 · PM · 109 DTE'
     const group = (): HTMLElement => screen.getByRole('group', { name: 'Chain underlying' })
 
-    it('is a labelled SPX | XSP group beside the view switch, SPX by default, in chain view only', async () => {
+    it('is a labelled SPX | XSP group beside the view switch, SPX by default, in both views', async () => {
       const user = userEvent.setup()
       renderWithClient(<ModelTab trades={trades} />)
       expect(within(group()).getByText('Chain on')).toBeInTheDocument()
       expect(within(group()).getByRole('button', { name: 'SPX' })).toHaveAttribute('aria-pressed', 'true')
       expect(within(group()).getByRole('button', { name: 'XSP' })).toHaveAttribute('aria-pressed', 'false')
-      // It switches the chain, so the graph view (no chain) does not offer it.
+      // It chooses the whole app's underlying, the graph's axis included.
       await user.click(screen.getByRole('button', { name: 'Risk graph' }))
-      expect(screen.queryByRole('group', { name: 'Chain underlying' })).not.toBeInTheDocument()
+      expect(group()).toBeInTheDocument()
       await user.click(screen.getByRole('button', { name: 'Chain' }))
       expect(group()).toBeInTheDocument()
     })

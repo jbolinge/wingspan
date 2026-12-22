@@ -46,6 +46,7 @@ export function resetAppStore(): void {
     graphMaximized: false,
     warningsCollapsed: false,
     dismissedWarnings: [],
+    dismissedNotes: [],
     model: DEFAULT_MODEL,
   })
 }

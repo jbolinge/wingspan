@@ -3,8 +3,8 @@
  * where a quantity typed into a Model cell becomes a modeled leg drawn on the
  * risk graph — the Positions tab's, and this tab's own.
  *
- * Top to bottom: a toolbar (the Chain / Risk graph switch, in chain view the
- * chain's SPX | XSP underlying, whose trades the Pos column counts, the
+ * Top to bottom: a toolbar (the Chain / Risk graph switch, the SPX | XSP
+ * pills and the symbol box, whose trades the Pos column counts, the
  * strike window, refresh, and the model's summary and actions), then one of two views, with the model ticket beside it on a wide
  * window or above it on a narrow one:
  *
@@ -31,18 +31,22 @@ import { errorSlug } from '../../api/client'
 import type { GreeksSource } from '../../api/types'
 import { hasProviderGreeks } from '../../lib/greeksSource'
 import { GreeksSourceBadge } from '../GreeksSourceBadge'
+import { GroupNote } from '../GroupNote'
+import { SymbolBox } from '../SymbolBox'
 import {
   CHAIN_KEYS,
   useActiveAccount,
   useChainExpirations,
   useChainListings,
   useOptionChains,
+  useSetUnderlying,
   useSnapshot,
   type ChainRequestSection,
   useAppNow,
 } from '../../api/queries'
 import type { ChainScope, ChainUnderlying, OptionChainResponse, OptionContract, Trade } from '../../api/types'
 import { pruneIds, tradesById } from '../../lib/aggregate'
+import { groupOf } from '../../lib/symbols'
 import { fmtAge, fmtClock } from '../../lib/format'
 import {
   autoExpiry,
@@ -182,6 +186,21 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   const setModelExpiry = useAppStore((s) => s.setModelExpiry)
   const setModelView = useAppStore((s) => s.setModelView)
   const setModelUnderlying = useAppStore((s) => s.setModelUnderlying)
+  const group = useAppStore((s) => s.group)
+  const setUnderlying = useSetUnderlying()
+  // A pill of the group on screen only changes the chain's product; another
+  // group's (SPX or XSP while on a stock) switches there first.
+  const pickProduct = (product: ChainUnderlying): void => {
+    if (groupOf(product) === group) {
+      setModelUnderlying(product)
+      return
+    }
+    setUnderlying.mutateAsync(product).then(
+      () => setModelUnderlying(product),
+      // The refusal is shown under the symbol box.
+      () => {},
+    )
+  }
   const graphMaximized = useAppStore((s) => s.graphMaximized)
   const setGraphMaximized = useAppStore((s) => s.setGraphMaximized)
   const snapshot = useSnapshot()
@@ -444,25 +463,24 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
           ))}
         </div>
 
-        {/* Which index the chain is built on, right after the view switch.
-            A property of the chain, not of the model (every leg keeps its
-            own underlying), so like Strikes it is labelled and shown in
-            chain view only. */}
-        {showChain ? (
-          <div role="group" aria-label="Chain underlying" className="flex items-center gap-1">
-            <span className="ws-label mr-0.5">Chain on</span>
-            {UNDERLYINGS.map(({ underlying: choice, label, title }) => (
-              <ToggleButton
-                key={choice}
-                pressed={underlying === choice}
-                onClick={() => setModelUnderlying(choice)}
-                title={title}
-              >
-                {label}
-              </ToggleButton>
-            ))}
-          </div>
-        ) : null}
+        {/* What the chain is built on. The box switches the whole app's
+            underlying, the graph's axis included, so it shows in both views;
+            a modeled leg keeps its own underlying. */}
+        <div role="group" aria-label="Chain underlying" className="flex items-center gap-1">
+          <span className="ws-label mr-0.5">Chain on</span>
+          {UNDERLYINGS.map(({ underlying: choice, label, title }) => (
+            <ToggleButton
+              key={choice}
+              pressed={underlying === choice}
+              onClick={() => pickProduct(choice)}
+              title={title}
+              disabled={setUnderlying.isPending}
+            >
+              {label}
+            </ToggleButton>
+          ))}
+          <SymbolBox set={setUnderlying} />
+        </div>
 
         <span className="text-[11px] text-muted">
           Position from:{' '}
@@ -553,6 +571,8 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
         </div>
       </div>
 
+      <GroupNote />
+
       {showChain ? (
         listing.isError && !listing.data ? (
           <div className="ws-card">
@@ -604,7 +624,6 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
                 ) : (
                   <ChainSection
                     key={`${underlying}|${expiryKey(section)}`}
-                    underlying={underlying}
                     sectionKey={expiryKey(section)}
                     listing={section}
                     query={sectionQuery}

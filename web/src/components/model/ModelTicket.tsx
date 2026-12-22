@@ -30,24 +30,24 @@ import {
 } from '../../lib/model'
 import { RAIL_QUERY, useMediaQuery } from '../../lib/useMediaQuery'
 import { MAX_MODEL_LEGS, useAppStore, type ModelLeg } from '../../store/appStore'
-import { GREEK_UNITS } from '../units'
+import { greekUnits } from '../units'
 import { CommitDialog } from './CommitDialog'
 import { ModelOrders } from './ModelOrders'
 
 /** A model is usually a lot or two, so its greeks get two decimals (four for
  *  gamma) where the book's whole-dollar theta and vega would print `-0`. */
 const GREEKS = [
-  ['Δ', 2, GREEK_UNITS.delta, (s: PortfolioStats) => s.greeks.delta],
-  ['Γ', 4, GREEK_UNITS.gamma, (s: PortfolioStats) => s.greeks.gamma],
-  ['Θ', 2, GREEK_UNITS.theta, (s: PortfolioStats) => s.greeks.theta],
-  ['V', 2, GREEK_UNITS.vega, (s: PortfolioStats) => s.greeks.vega],
-  ['W.V', 2, GREEK_UNITS.weightedVega, (s: PortfolioStats) => s.weighted_vega],
+  ['Δ', 2, 'delta', (s: PortfolioStats) => s.greeks.delta],
+  ['Γ', 4, 'gamma', (s: PortfolioStats) => s.greeks.gamma],
+  ['Θ', 2, 'theta', (s: PortfolioStats) => s.greeks.theta],
+  ['V', 2, 'vega', (s: PortfolioStats) => s.greeks.vega],
+  ['W.V', 2, 'weightedVega', (s: PortfolioStats) => s.weighted_vega],
 ] as const
 
-/** Every line's greeks are the server's, in SPX points — an XSP leg (the
- *  modeled ones and a held hedge alike) at 0.1 × its SPXW proxy's greeks
- *  (against the XSP option's own-terms greeks that is Δ × 0.1 but Γ × 0.01). */
-const EXPOSURE = "SPX-point exposure: an XSP leg counts 0.1 × its SPXW proxy's greeks."
+/** In group SPX every line's greeks are the server's, in SPX points — an XSP
+ *  leg (modeled or held) as a tenth of an SPX contract's exposure (against its
+ *  own-terms greeks that is Δ × 0.1 but Γ × 0.01). */
+const EXPOSURE = ' SPX-point exposure: an XSP leg counts a tenth of an SPX contract.'
 
 /** One line of the greeks table: which numbers it holds, and how it is
  *  labelled — `short` where the 18rem rail has a column for it, not a line. */
@@ -82,6 +82,7 @@ function value(query: UseQueryResult<PortfolioStats>, pick: (s: PortfolioStats) 
  * up under its own column rather than one to the left.
  */
 function GreeksTable({ lines, rail }: { lines: readonly GreekLine[]; rail: boolean }) {
+  const units = greekUnits(useAppStore((s) => s.group))
   const corner = (text: string) => (
     <span role="columnheader">
       <span className="sr-only">{text}</span>
@@ -103,9 +104,9 @@ function GreeksTable({ lines, rail }: { lines: readonly GreekLine[]; rail: boole
             </span>
           ))}
         </div>
-        {GREEKS.map(([symbol, dp, unit, pick]) => (
+        {GREEKS.map(([symbol, dp, greek, pick]) => (
           <div key={symbol} role="row" className={ROW}>
-            <span role="rowheader" className="ws-label" title={unit}>
+            <span role="rowheader" className="ws-label" title={units[greek]}>
               {symbol}
             </span>
             {lines.map((line) => {
@@ -129,8 +130,8 @@ function GreeksTable({ lines, rail }: { lines: readonly GreekLine[]; rail: boole
     >
       <div role="row" className={ROW}>
         {corner('Line')}
-        {GREEKS.map(([symbol, , unit]) => (
-          <span key={symbol} role="columnheader" className="ws-label text-right" title={unit}>
+        {GREEKS.map(([symbol, , greek]) => (
+          <span key={symbol} role="columnheader" className="ws-label text-right" title={units[greek]}>
             {symbol}
           </span>
         ))}
@@ -175,6 +176,7 @@ export function ModelTicket({
   const [committing, setCommitting] = useState(false)
   const canCommit = writable && legs.length > 0
   const rail = useMediaQuery(RAIL_QUERY)
+  const exposure = useAppStore((s) => s.group) === 'SPX' ? EXPOSURE : ''
   // The greeks are asked for on the legs still live on the server's date —
   // none until the first snapshot gives that date (the dashes stay up) — so
   // a leg that expired overnight cannot get the request refused.
@@ -212,7 +214,7 @@ export function ModelTicket({
     ...(include && legs.some((leg) => !expired(leg))
       ? [{ label: 'Model',
           short: 'Model',
-          title: `The modeled legs alone. ${EXPOSURE}`,
+          title: `The modeled legs alone.${exposure}`,
           query: model }]
       : []),
     ...(selectedIds.length > 0
@@ -220,7 +222,7 @@ export function ModelTicket({
           {
             label: 'Position',
             short: 'Position',
-            title: `The trades selected on the Positions tab, without the model. ${EXPOSURE}`,
+            title: `The trades selected on the Positions tab, without the model.${exposure}`,
             query: position,
           },
         ]
@@ -230,7 +232,7 @@ export function ModelTicket({
           {
             label: 'Position + model',
             short: 'Total',
-            title: `Position + model — what the risk graph draws. ${EXPOSURE}`,
+            title: `Position + model — what the risk graph draws.${exposure}`,
             query: total,
           },
         ]

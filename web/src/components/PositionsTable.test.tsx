@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { mockRequest } from '../api/mock'
 import type { Trade, TradesResponse } from '../api/types'
 import { useAppStore } from '../store/appStore'
-import { resetAppStore } from '../test/utils'
+import { renderWithClient, resetAppStore } from '../test/utils'
 import { PositionsTable } from './PositionsTable'
 
 const response = mockRequest('/trades') as TradesResponse
@@ -129,7 +129,7 @@ describe('PositionsTable', () => {
   })
 
   it('explains itself when there are no trades at all', () => {
-    renderTable([])
+    renderWithClient(<PositionsTable trades={[]} weightedVegaReference={undefined} />)
     expect(screen.getByText(/No open trades/)).toBeInTheDocument()
   })
 })

@@ -60,7 +60,9 @@ import {
 } from '../../lib/viewport'
 import { useAppStore } from '../../store/appStore'
 import { EmptyState, ErrorNote, Pill, Slider, Spinner, ToggleButton, Tooltip } from '../ui'
-import { SPX_POINTS, XSP_AXIS_NOTE } from '../units'
+import { isIndexSymbol } from '../../lib/symbols'
+import { priceDp } from '../../lib/steps'
+import { priceUnit, XSP_AXIS_NOTE } from '../units'
 import { GraphControls } from './GraphControls'
 import { PnlInset } from './PnlInset'
 import { RiskChart } from './RiskChart'
@@ -190,6 +192,7 @@ export function RiskGraphPanel({ trades }: { trades: Trade[] }) {
   // of the empty state and of the maximize button follows the tab.
   const onModelTab = useAppStore((s) => s.tab === 'model')
   const graph = useAppStore((s) => s.graph)
+  const group = useAppStore((s) => s.group)
   const theme = useAppStore((s) => s.theme)
   const graphMaximized = useAppStore((s) => s.graphMaximized)
   const setGraphMaximized = useAppStore((s) => s.setGraphMaximized)
@@ -602,11 +605,11 @@ export function RiskGraphPanel({ trades }: { trades: Trade[] }) {
                 label="BE"
                 value={
                   headerBreakevens(base, terminal)
-                    .map((be) => `${fmtNumber(be.value, 0)}${be.offRange ? ' (off-range)' : ''}`)
+                    .map((be) => `${fmtNumber(be.value, priceDp(base.spot))}${be.offRange ? ' (off-range)' : ''}`)
                     .join(' / ') || '—'
                 }
-                unit={SPX_POINTS}
-                tip={`Breakevens ${terminalName ?? 'of the expiration line'} inside the base range the range mode computes, in SPX points. One marked off-range lies outside it: the engine found it on the wider axis PoP is measured on.`}
+                unit={priceUnit(group)}
+                tip={`Breakevens ${terminalName ?? 'of the expiration line'} inside the base range the range mode computes, in ${isIndexSymbol(group) ? `${group} points` : 'dollars'}. One marked off-range lies outside it: the engine found it on the wider axis PoP is measured on.`}
               />
               {holdsXsp ? (
                 <Tooltip content={XSP_AXIS_NOTE} align="center">

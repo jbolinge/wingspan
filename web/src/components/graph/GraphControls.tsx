@@ -16,7 +16,8 @@ import { yExtent } from '../../lib/readout'
 import { yExtentInWindow, type PriceWindow } from '../../lib/viewport'
 import { useAppStore, type Theme } from '../../store/appStore'
 import { NumberField, Slider, SwatchLine, ToggleButton, Tooltip } from '../ui'
-import { SPX_POINTS, XSP_AXIS_NOTE } from '../units'
+import { priceDp, priceSteps } from '../../lib/steps'
+import { priceUnit, XSP_AXIS_NOTE } from '../units'
 import { DateEditor } from './DateEditor'
 import { WhatIfPanel } from './WhatIfPanel'
 
@@ -80,6 +81,10 @@ export function GraphControls({
   const comparePosition = useAppStore((s) => s.model.comparePosition)
   const setModelComparePosition = useAppStore((s) => s.setModelComparePosition)
   const palette = chartPalette(theme)
+  const group = useAppStore((s) => s.group)
+  const steps = priceSteps(spot)
+  const dp = priceDp(spot ?? 0)
+  const unit = priceUnit(group)
   // The ghost family only means something while the model is actually drawn,
   // on top of trades to compare it against: with nothing selected the graph
   // is the model alone, and "the position without the model" is nothing at
@@ -154,19 +159,19 @@ export function GraphControls({
             <NumberField
               label="min"
               value={graph.rangeMin}
-              step={25}
+              step={steps.range}
               onCommit={(value) => patchGraph({ rangeMin: value })}
-              placeholder={spot ? String(Math.round(spot * 0.9)) : ''}
+              placeholder={spot ? (spot * 0.9).toFixed(dp) : ''}
             />
             <NumberField
               label="max"
               value={graph.rangeMax}
-              step={25}
+              step={steps.range}
               onCommit={(value) => patchGraph({ rangeMax: value })}
-              placeholder={spot ? String(Math.round(spot * 1.1)) : ''}
+              placeholder={spot ? (spot * 1.1).toFixed(dp) : ''}
             />
             <span className="self-center text-[10px] text-muted" data-unit="range">
-              {SPX_POINTS}
+              {unit}
             </span>
           </div>
         ) : null}
@@ -174,13 +179,13 @@ export function GraphControls({
           <NumberField
             label="spot override"
             value={graph.spotOverride}
-            step={5}
+            step={steps.spot}
             width="6rem"
-            placeholder={spot ? String(Math.round(spot)) : 'live'}
+            placeholder={spot ? spot.toFixed(dp) : 'live'}
             onCommit={(value) => patchGraph({ spotOverride: value })}
           />
           <span className="text-[10px] text-muted" data-unit="spot-override">
-            {SPX_POINTS}
+            {unit}
           </span>
           <label className="flex items-center gap-1">
             <span className="ws-label">points</span>
@@ -394,9 +399,9 @@ export function GraphControls({
         </button>
         {data ? (
           <p className="m-0 text-[10px] text-muted">
-            Front ATM IV {fmtRatioPct(data.front_atm_iv, 2)} · ±1σ {fmtNumber(data.sigma_bands.one[0], 0)}–
-            {fmtNumber(data.sigma_bands.one[1], 0)} · ±2σ {fmtNumber(data.sigma_bands.two[0], 0)}–
-            {fmtNumber(data.sigma_bands.two[1], 0)}
+            Front ATM IV {fmtRatioPct(data.front_atm_iv, 2)} · ±1σ {fmtNumber(data.sigma_bands.one[0], dp)}–
+            {fmtNumber(data.sigma_bands.one[1], dp)} · ±2σ {fmtNumber(data.sigma_bands.two[0], dp)}–
+            {fmtNumber(data.sigma_bands.two[1], dp)}
           </p>
         ) : null}
       </Section>
