@@ -52,19 +52,27 @@
 //!   entry seen after `T` is a fact from `T`'s future and is not served — the
 //!   settlement ladder must never read ahead. An old-format entry, which
 //!   carries no time, is served only for a date before `T`'s own.
+//!
+//! # One ledger per symbol
+//!
+//! [`Closes`] holds one [`DailyCloses`] per underlying, opened on first use:
+//! SPX keeps `closes.json`, everything else — XSP's own level included — is
+//! `closes-AAPL.json`, `closes-XSP.json`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use wingspan_core::calendar::market_date;
-use wingspan_marketdata::{MarketCalendar, MarketSnapshot, Session};
+use wingspan_core::contract::DEFAULT_UNDERLYING;
+use wingspan_marketdata::{MarketCalendar, MarketSnapshot, Session, UnderlyingQuote};
 
-/// File name inside the state dir.
+/// The SPX ledger's file name inside the state dir. Every other symbol's is
+/// `closes-<SYMBOL>.json` beside it.
 pub const CLOSES_FILE: &str = "closes.json";
 
 /// How many sessions to keep. A statement older than a couple of months is not
@@ -122,10 +130,63 @@ impl From<Stored> for ClosePrint {
     }
 }
 
-/// Index closes we have actually seen, keyed by session date.
+/// Every underlying's ledger, opened lazily — see the module docs.
+#[derive(Debug)]
+pub struct Closes {
+    dir: PathBuf,
+    ledgers: Mutex<BTreeMap<String, Arc<DailyCloses>>>,
+}
+
+impl Closes {
+    /// The ledgers under `state_dir`. Nothing is read until one is asked for.
+    #[must_use]
+    pub fn open(state_dir: &Path) -> Self {
+        Self {
+            dir: state_dir.to_path_buf(),
+            ledgers: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    /// `underlying`'s ledger (`SPX`, `XSP`, `AAPL`).
+    #[must_use]
+    pub fn for_underlying(&self, underlying: &str) -> Arc<DailyCloses> {
+        let mut ledgers = self.ledgers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(ledger) = ledgers.get(underlying) {
+            return Arc::clone(ledger);
+        }
+        let ledger = Arc::new(DailyCloses::of(file_of(&self.dir, underlying)));
+        ledgers.insert(underlying.to_string(), Arc::clone(&ledger));
+        ledger
+    }
+
+    /// File a snapshot's level, and each proxied product's own level when a
+    /// provider gave one, every one in its own symbol's ledger under its own
+    /// session. Returns the session the snapshot's **spot** was filed under
+    /// ([`DailyCloses::record`]).
+    pub fn record(&self, snapshot: &MarketSnapshot) -> Option<NaiveDate> {
+        for quote in &snapshot.product_spots {
+            self.for_underlying(&quote.symbol)
+                .record_quote(snapshot, quote);
+        }
+        self.for_underlying(&snapshot.spot.symbol).record(snapshot)
+    }
+}
+
+/// `underlying`'s ledger file; `None` (a ledger held in memory only) for a
+/// symbol that must not become part of a file name — a snapshot's symbol came
+/// from a provider.
+fn file_of(dir: &Path, underlying: &str) -> Option<PathBuf> {
+    if underlying == DEFAULT_UNDERLYING {
+        return Some(dir.join(CLOSES_FILE));
+    }
+    ((1..=6).contains(&underlying.len()) && underlying.bytes().all(|b| b.is_ascii_uppercase()))
+        .then(|| dir.join(format!("closes-{underlying}.json")))
+}
+
+/// One underlying's closes we have actually seen, keyed by session date.
 #[derive(Debug)]
 pub struct DailyCloses {
-    path: PathBuf,
+    path: Option<PathBuf>,
     calendar: MarketCalendar,
     closes: ArcSwap<BTreeMap<NaiveDate, ClosePrint>>,
     /// Closes a history provider supplied for time travel — see the module
@@ -137,16 +198,15 @@ impl DailyCloses {
     /// Open (and eagerly load, if present) `<state_dir>/closes.json`.
     #[must_use]
     pub fn open(state_dir: &Path) -> Self {
-        Self::at_path(state_dir.join(CLOSES_FILE))
+        Self::of(file_of(state_dir, DEFAULT_UNDERLYING))
     }
 
-    #[must_use]
-    fn at_path(path: impl Into<PathBuf>) -> Self {
-        let path = path.into();
+    fn of(path: Option<PathBuf>) -> Self {
         // A missing or corrupt file is an empty ledger, never a start-up error:
         // the statement rung simply reports that it has no level for the day.
-        let loaded = std::fs::read(&path)
-            .ok()
+        let loaded = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice::<BTreeMap<NaiveDate, Stored>>(&bytes).ok())
             .map(|stored| {
                 stored
@@ -263,18 +323,24 @@ impl DailyCloses {
     /// `None` means there was nothing worth filing — no usable price, or no
     /// session the print could be attributed to.
     pub fn record(&self, snapshot: &MarketSnapshot) -> Option<NaiveDate> {
-        let level = snapshot
-            .spot
-            .last
-            .to_f64()
-            .filter(|v| v.is_finite() && *v > 0.0)?;
-        let date = self.snapshot_date(snapshot)?;
+        self.record_quote(snapshot, &snapshot.spot)
+    }
+
+    /// [`DailyCloses::record`] for any level `snapshot` carries: its spot, or
+    /// a proxied product's own.
+    fn record_quote(
+        &self,
+        snapshot: &MarketSnapshot,
+        quote: &UnderlyingQuote,
+    ) -> Option<NaiveDate> {
+        let level = quote.last.to_f64().filter(|v| v.is_finite() && *v > 0.0)?;
+        let date = session_date(&self.calendar, quote.as_of)?;
         // A cache-served spot is an old print the chain re-stamped "now":
         // the fetch time says nothing about when that level was current.
         let seen = if snapshot.spot_source == wingspan_marketdata::provider::CACHE {
-            snapshot.spot.as_of
+            quote.as_of
         } else {
-            snapshot.as_of.max(snapshot.spot.as_of)
+            snapshot.as_of.max(quote.as_of)
         };
         let print = ClosePrint {
             level,
@@ -306,7 +372,8 @@ impl DailyCloses {
     fn write(&self, closes: &BTreeMap<NaiveDate, ClosePrint>) {
         // Losing the ledger costs a degraded statement rung, not a session, so
         // every failure here is a log line rather than an error path.
-        if let Some(dir) = self.path.parent() {
+        let Some(path) = &self.path else { return };
+        if let Some(dir) = path.parent() {
             if let Err(err) = crate::paths::create_dir_private(dir) {
                 tracing::debug!("cannot create {}: {err}", dir.display());
                 return;
@@ -314,8 +381,8 @@ impl DailyCloses {
         }
         match serde_json::to_vec_pretty(closes) {
             Ok(json) => {
-                if let Err(err) = wingspan_marketdata::atomic::write(&self.path, &json) {
-                    tracing::debug!("cannot write {}: {err}", self.path.display());
+                if let Err(err) = wingspan_marketdata::atomic::write(path, &json) {
+                    tracing::debug!("cannot write {}: {err}", path.display());
                 }
             }
             Err(err) => tracing::debug!("cannot encode daily closes: {err}"),
@@ -355,6 +422,46 @@ mod tests {
             },
             quotes: Vec::new(),
             forwards: BTreeMap::new(),
+            product_spots: Vec::new(),
+        }
+    }
+
+    /// SPX keeps its file; XSP's own level and a stock's each get their own,
+    /// and nothing is written for a symbol that is not one.
+    #[test]
+    fn every_symbol_has_its_own_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let closes = Closes::open(dir.path());
+        let at = close_of((2026, 8, 28));
+        let mut spx = snapshot(dec!(7800), at);
+        spx.product_spots = vec![UnderlyingQuote {
+            symbol: "XSP".into(),
+            last: dec!(780.04),
+            change: None,
+            as_of: at,
+        }];
+        assert_eq!(closes.record(&spx), Some(day((2026, 8, 28))));
+        let mut stock = snapshot(dec!(187.5), at);
+        stock.spot.symbol = "ACME".into();
+        closes.record(&stock);
+        stock.spot.symbol = "../x".into();
+        closes.record(&stock);
+        let mut files: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(
+            files,
+            ["closes-ACME.json", "closes-XSP.json", "closes.json"]
+        );
+        let reopened = Closes::open(dir.path());
+        for (symbol, level) in [("SPX", 7800.0), ("XSP", 780.04), ("ACME", 187.5)] {
+            let print = reopened
+                .for_underlying(symbol)
+                .print(day((2026, 8, 28)))
+                .unwrap();
+            assert_eq!((print.level, print.is_final), (level, true), "{symbol}");
         }
     }
 

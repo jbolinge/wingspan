@@ -51,10 +51,12 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal::Decimal;
 use tokio::sync::broadcast;
-use wingspan_core::book::{self, Book, LoadOptions};
+use wingspan_core::book::{self, AssembledTrade, Book, LoadOptions};
 use wingspan_core::contract::{
-    index_proxy, settlement_for_root, weekly_root, OptionContract, Right, Settlement,
+    group_of, index_proxy, is_index, normalize_symbol, settlement_for_root, weekly_root,
+    OptionContract, Right, Settlement, DEFAULT_UNDERLYING,
 };
+use wingspan_core::dates::is_monthly_expiry;
 use wingspan_core::legs::LegSourceInfo;
 use wingspan_core::market::{MarketSnapshot, OptionQuote};
 use wingspan_core::position::{MarkSource, Settled};
@@ -64,15 +66,18 @@ use wingspan_core::warning::Warning;
 use wingspan_marketdata::clock::system_clock;
 use wingspan_marketdata::{provider, GreeksMode};
 use wingspan_marketdata::{
-    ChainExpiry, ChainListing, ChainQuotes, ChainScope, Clock, HistorySource, MarketDataError,
-    MarketService, ProviderRegistry, RefreshConfig, Schwab, Tastytrade, ThetaData, TravelClock,
+    ChainExpiry, ChainListing, ChainQuotes, ChainScope, Clock, ExpiryKind, HistorySource,
+    MarketDataError, MarketService, ProviderRegistry, RefreshConfig, Schwab, Tastytrade, ThetaData,
+    TravelClock, UnderlyingSwitch,
 };
 use wingspan_pricing::position::{Position, PositionLeg};
 use wingspan_pricing::{
-    ContractAnalytics, Greeks, Market, PricingParams, PricingWarning, ProviderGreeks, Valuation,
+    ContractAnalytics, ForwardCurve, Greeks, Market, PricingParams, PricingWarning, ProviderGreeks,
+    Valuation,
 };
 
-use crate::closes::{ClosePrint, DailyCloses};
+use crate::active_underlying;
+use crate::closes::{ClosePrint, Closes};
 use crate::config::Config;
 use crate::error::ApiError;
 use crate::providers::{self, Providers, ReloadableStatementIv};
@@ -108,6 +113,8 @@ pub struct AppOptions {
     /// process environment. Empty everywhere else — the CLI exports the files
     /// — and the real environment wins over it either way.
     pub secrets: std::collections::BTreeMap<String, String>,
+    /// What the demo's synthetic market lists. Ignored without `demo`.
+    pub demo_prices: providers::DemoPrices,
 }
 
 /// Does this run honour `<state_dir>/trade_source.json`?
@@ -150,6 +157,7 @@ impl Default for AppOptions {
             source_override: None,
             saved_source: SavedSourcePolicy::Honour,
             secrets: std::collections::BTreeMap::new(),
+            demo_prices: providers::DemoPrices::default(),
         }
     }
 }
@@ -185,24 +193,77 @@ pub enum TradesChangedReason {
     /// A source change applying itself, a clear falling back, or
     /// `POST /api/v1/reload`.
     Reload,
+    /// The active underlying changed ([`AppState::set_underlying`]): the same
+    /// book, seen through another symbol. Followed by a `snapshot`.
+    Underlying,
 }
 
-/// The book plus everything derived from it that does not depend on prices.
+/// The book, the underlying group it is being looked at through, and
+/// everything derived from the two that does not depend on prices.
+///
+/// `book` is always the **whole** book, every symbol; `positions` and
+/// `contracts` hold the active group only, because one market prices one
+/// group. Carrying `underlying` here is what makes the symbol and the trades
+/// shown under it one atomic publish.
 #[derive(Debug)]
 pub struct BookState {
     pub book: Book,
-    /// Pricing-side positions, keyed by trade id, in book order.
+    /// The active group: `SPX` (whose products are SPX and XSP), or a stock.
+    pub underlying: String,
+    /// Pricing-side positions of the active group, keyed by trade id, in book
+    /// order.
     pub positions: BTreeMap<String, Position>,
-    /// Every open, unexpired contract in the book — the quote universe.
+    /// Every open, unexpired contract of the active group — the quote
+    /// universe.
     pub contracts: Vec<OptionContract>,
+    /// Each trade's group, by trade id — see [`trade_groups`].
+    groups: Arc<BTreeMap<String, String>>,
     pub loaded_at: DateTime<Utc>,
 }
 
+/// One group's trades in the whole book.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupCounts {
+    pub symbol: String,
+    pub open: usize,
+    pub closed: usize,
+}
+
+/// The group of `assembled` as its own legs tell it: a held or expired leg,
+/// else an order's. `None` for a trade that kept no contract at all (a fully
+/// closed one from a Legs table).
+fn group_from_legs(assembled: &AssembledTrade) -> Option<&str> {
+    let position = &assembled.position;
+    position
+        .legs
+        .iter()
+        .map(|leg| &leg.contract)
+        .chain(position.expired_legs.iter().map(|leg| &leg.contract))
+        .chain(
+            assembled
+                .trade
+                .orders
+                .iter()
+                .flat_map(|order| order.legs.iter().map(|(contract, _)| contract)),
+        )
+        .next()
+        .map(|contract| group_of(&contract.underlying))
+}
+
 impl BookState {
-    fn from_book(book: Book) -> Self {
+    /// `book` seen through the group `underlying`.
+    fn from_book(book: Book, underlying: &str, groups: Arc<BTreeMap<String, String>>) -> Self {
+        let mut state = Self {
+            book,
+            underlying: underlying.to_string(),
+            positions: BTreeMap::new(),
+            contracts: Vec::new(),
+            groups,
+            loaded_at: Utc::now(),
+        };
         let mut positions = BTreeMap::new();
         let mut contracts: Vec<OptionContract> = Vec::new();
-        for assembled in &book.trades {
+        for assembled in state.book.trades.iter().filter(|t| state.is_active(t)) {
             let legs: Vec<PositionLeg> = assembled
                 .position
                 .legs
@@ -227,12 +288,82 @@ impl BookState {
         }
         contracts.sort();
         contracts.dedup();
+        state.positions = positions;
+        state.contracts = contracts;
+        state
+    }
+
+    /// The same book through another group. No file and no network: every
+    /// trade is already here.
+    fn through(&self, underlying: &str) -> Self {
         Self {
-            book,
-            positions,
-            contracts,
-            loaded_at: Utc::now(),
+            loaded_at: self.loaded_at,
+            ..Self::from_book(self.book.clone(), underlying, Arc::clone(&self.groups))
         }
+    }
+
+    /// The group `assembled` belongs to. A trade nothing says a symbol about
+    /// counts as SPX's, so it is never lost from every view.
+    fn group_of_trade<'a>(&'a self, assembled: &'a AssembledTrade) -> &'a str {
+        self.groups
+            .get(&assembled.trade.id)
+            .map(String::as_str)
+            .or_else(|| group_from_legs(assembled))
+            .unwrap_or(DEFAULT_UNDERLYING)
+    }
+
+    fn is_active(&self, assembled: &AssembledTrade) -> bool {
+        self.group_of_trade(assembled) == self.underlying
+    }
+
+    /// The active group's open trades, in book order.
+    pub fn active_open(&self) -> impl Iterator<Item = &AssembledTrade> {
+        self.book.open_trades().filter(|t| self.is_active(t))
+    }
+
+    /// The active group's closed trades, in book order.
+    pub fn active_closed(&self) -> impl Iterator<Item = &AssembledTrade> {
+        self.book.closed_trades().filter(|t| self.is_active(t))
+    }
+
+    /// Every group in the whole book with its trade counts: SPX first, then
+    /// alphabetical. SPX and the active group are always listed, at zero when
+    /// the book holds nothing on them.
+    #[must_use]
+    pub fn underlyings(&self) -> Vec<GroupCounts> {
+        let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        counts.insert(DEFAULT_UNDERLYING, (0, 0));
+        counts.entry(&self.underlying).or_default();
+        for assembled in &self.book.trades {
+            let entry = counts.entry(self.group_of_trade(assembled)).or_default();
+            if assembled.is_open() {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
+            }
+        }
+        let mut out: Vec<GroupCounts> = counts
+            .into_iter()
+            .map(|(symbol, (open, closed))| GroupCounts {
+                symbol: symbol.to_string(),
+                open,
+                closed,
+            })
+            .collect();
+        out.sort_by_key(|group| group.symbol != DEFAULT_UNDERLYING);
+        out
+    }
+
+    /// The 404 for a trade id [`BookState::positions`] does not hold — which
+    /// says where to find it when it is on another group.
+    fn unknown_trade(&self, id: &str) -> ApiError {
+        ApiError::not_found(match self.book.get(id) {
+            Some(assembled) if !self.is_active(assembled) => {
+                let group = self.group_of_trade(assembled);
+                format!("trade \"{id}\" is on {group}; switch to {group} to see it")
+            }
+            _ => format!("no trade with id `{id}`"),
+        })
     }
 
     /// The pricing positions for a set of trade ids, in the order given.
@@ -246,7 +377,7 @@ impl BookState {
             let position = self
                 .positions
                 .get(id)
-                .ok_or_else(|| ApiError::not_found(format!("no trade with id `{id}`")))?;
+                .ok_or_else(|| self.unknown_trade(id))?;
             out.push(position.clone());
         }
         Ok(out)
@@ -284,11 +415,10 @@ impl BookState {
         positions
     }
 
-    /// Every open trade's position, in book order.
+    /// Every open trade's position in the active group, in book order.
     #[must_use]
     pub fn open_positions(&self) -> Vec<Position> {
-        self.book
-            .open_trades()
+        self.active_open()
             .filter_map(|t| self.positions.get(&t.trade.id).cloned())
             .collect()
     }
@@ -299,15 +429,16 @@ impl BookState {
 pub const ROLL_RETRY: chrono::Duration = chrono::Duration::minutes(5);
 
 /// Quotes keyed by TOS code, so a leg can find its own without a linear scan
-/// — plus, once [`QuoteIndex::with_closes`] has attached it, the ledger of
-/// index closes an expired contract settles against.
+/// — plus, once [`QuoteIndex::with_closes`] has attached them, the ledgers of
+/// closes an expired contract settles against.
 ///
-/// The third field is time travel's cut-off: looking at a past instant, the
-/// ledger serves no print seen after it ([`DailyCloses::print_at`]).
+/// The third field is time travel's cut-off: looking at a past instant, a
+/// ledger serves no print seen after it
+/// ([`DailyCloses::print_at`](crate::closes::DailyCloses::print_at)).
 #[derive(Debug, Default)]
 pub struct QuoteIndex(
     BTreeMap<String, OptionQuote>,
-    Option<Arc<DailyCloses>>,
+    Option<Arc<Closes>>,
     Option<DateTime<Utc>>,
 );
 
@@ -325,10 +456,10 @@ impl QuoteIndex {
         )
     }
 
-    /// Attach the close ledger [`ModelMarks::settlement`] values an expired
+    /// Attach the close ledgers [`ModelMarks::settlement`] values an expired
     /// leg against when no quote says what it settled at.
     #[must_use]
-    pub fn with_closes(mut self, closes: Arc<DailyCloses>) -> Self {
+    pub fn with_closes(mut self, closes: Arc<Closes>) -> Self {
         self.1 = Some(closes);
         self
     }
@@ -347,25 +478,27 @@ impl QuoteIndex {
         self.2
     }
 
-    /// The index level recorded for `date` (and whether it is that session's
-    /// close), when a ledger is attached and holds one usable at the
-    /// cut-off — see [`DailyCloses::print_at`].
+    /// `underlying`'s level recorded for `date` (and whether it is that
+    /// session's close), when the ledgers are attached and hold one usable at
+    /// the cut-off — see
+    /// [`DailyCloses::print_at`](crate::closes::DailyCloses::print_at).
     #[must_use]
-    pub fn close_on(&self, date: NaiveDate) -> Option<ClosePrint> {
+    pub fn close_on(&self, underlying: &str, date: NaiveDate) -> Option<ClosePrint> {
         self.1
             .as_ref()
-            .and_then(|closes| closes.print_at(date, self.2))
+            .and_then(|closes| closes.for_underlying(underlying).print_at(date, self.2))
     }
 
-    /// The quote filed under exactly this contract's code. Every quote in a
-    /// snapshot is an SPX one, so an XSP contract finds nothing here — see
-    /// [`QuoteIndex::quote_for`].
+    /// The quote filed under exactly this contract's code — for an XSP
+    /// contract, XSP's own quote. Which quote a contract is *priced* off is
+    /// [`PricedMarket::quote_for`]'s to say.
     #[must_use]
     pub fn get(&self, contract: &OptionContract) -> Option<&OptionQuote> {
         self.0.get(&contract.to_tos_code())
     }
 
-    /// The quote `contract` is priced off, in `contract`'s own terms.
+    /// The quote of the contract that stands for `contract`, in `contract`'s
+    /// own terms.
     ///
     /// A contract with no [pricing proxy](OptionContract::pricing_proxy) is
     /// [`QuoteIndex::get`]. A proxied one (XSP) looks its SPXW proxy up and
@@ -377,7 +510,7 @@ impl QuoteIndex {
     /// them up through the pricing proxy and scales them there
     /// ([`PricedMarket::provider_greeks`]), so nothing here carries them.
     #[must_use]
-    pub fn quote_for(
+    pub fn proxy_quote(
         &self,
         contract: &OptionContract,
     ) -> Option<std::borrow::Cow<'_, OptionQuote>> {
@@ -435,7 +568,47 @@ pub fn provider_greeks_for(
         .then(|| ProviderGreeks::from_quotes(quotes))
 }
 
+/// The proxy root an XSP leg or chain with no price of its own is priced
+/// from — the one value `priced_from` takes.
+pub const PROXY_ROOT: &str = "SPXW";
+
 impl PricedMarket {
+    /// The quote `contract` is priced off, in `contract`'s own terms: its own
+    /// when the solve used it ([`Valuation::own_product`]) — volume, open
+    /// interest and hints included — else, for an XSP contract, its SPXW
+    /// proxy's ÷ 10 ([`QuoteIndex::proxy_quote`]).
+    ///
+    /// A contract past its settlement has no solved point; its own quote
+    /// still counts when it was stamped at or after that instant, the rule
+    /// [`PricedMarket::settlement`] values it by.
+    #[must_use]
+    pub fn quote_for(
+        &self,
+        contract: &OptionContract,
+    ) -> Option<std::borrow::Cow<'_, OptionQuote>> {
+        if self.is_proxy_priced(contract) {
+            self.quotes.proxy_quote(contract)
+        } else {
+            self.quotes.get(contract).map(std::borrow::Cow::Borrowed)
+        }
+    }
+
+    /// Whether `contract` is a proxied product's (XSP) that this market
+    /// prices through its proxy rather than off its own quote.
+    #[must_use]
+    pub fn is_proxy_priced(&self, contract: &OptionContract) -> bool {
+        contract.is_proxied()
+            && self.market.valuation().own_product(contract).is_none()
+            && post_settlement_mark(self.quotes.get(contract), contract).is_none()
+    }
+
+    /// `Some("SPXW")` exactly when [`PricedMarket::is_proxy_priced`]: the
+    /// wire's `priced_from`.
+    #[must_use]
+    pub fn priced_from(&self, contract: &OptionContract) -> Option<&'static str> {
+        self.is_proxy_priced(contract).then_some(PROXY_ROOT)
+    }
+
     /// The valuation every route prices through: the market's, with this
     /// market's settlement ladder ([`PricedMarket::settlement`]) valuing any
     /// contract already settled at the snapshot instant — an expired leg's
@@ -461,12 +634,14 @@ impl PricedMarket {
     /// past its settlement instant today — settled at, on the best evidence
     /// there is:
     ///
-    /// 1. a quote's mark for the contract (its proxy's, ÷ the ratio, for
-    ///    XSP), when the snapshot carries one stamped **at or after** the
-    ///    settlement instant — a quote from before it is a pre-settlement mark
-    ///    with time value in it, and the recorded close is preferred;
-    /// 2. else intrinsic against the SPX level recorded for its expiry date
-    ///    ([`DailyCloses`]), through the pricing proxy (XSP: `intrinsic(SPX
+    /// 1. a quote's mark for the contract itself — else, for XSP, its proxy's
+    ///    ÷ the ratio — when the snapshot carries one stamped **at or after**
+    ///    the settlement instant — a quote from before it is a pre-settlement
+    ///    mark with time value in it, and the recorded close is preferred;
+    /// 2. for XSP, intrinsic against XSP's **own** close when a final one is on
+    ///    file for the expiry date: that print is what it settles to;
+    /// 3. else intrinsic against the SPX level recorded for its expiry date
+    ///    ([`Closes`]), through the pricing proxy (XSP: `intrinsic(SPX
     ///    close, 10 K) ÷ 10`). For a PM-settled contract a **final** entry
     ///    (seen at or after that day's close) *is* the settlement print; an
     ///    entry recorded before the close (the app was quit mid-session, or
@@ -474,20 +649,19 @@ impl PricedMarket {
     ///    stands in as an estimate and says so. For an AM-settled one the
     ///    official SET is not available, so even the close is an estimate and
     ///    says so;
-    /// 3. else intrinsic against the current SPX level, an estimate that
+    /// 4. else intrinsic against the current SPX level, an estimate that
     ///    says so;
-    /// 4. else nothing (no spot either): core values the leg at 0 and warns.
+    /// 5. else nothing (no spot either): core values the leg at 0 and warns.
+    ///
+    /// A stock's contract walks the same ladder on the stock's own closes and
+    /// price.
     #[must_use]
     pub fn settlement(&self, contract: &OptionContract) -> Option<Settled> {
         // Step 1 is `SettledMarks::from_quotes`'s rule exactly: stamped at or
         // after the settlement instant, and a mark that is not negative.
-        let instant = contract.expiry_instant().with_timezone(&Utc);
-        if let Some(mark) = self
-            .quotes
-            .quote_for(contract)
-            .filter(|q| q.as_of >= instant)
-            .and_then(|q| q.mark)
-            .filter(|m| !m.is_sign_negative())
+        let proxied = self.quotes.proxy_quote(contract);
+        if let Some(mark) = post_settlement_mark(self.quotes.get(contract), contract)
+            .or_else(|| post_settlement_mark(proxied.as_deref(), contract))
         {
             return Some(Settled {
                 price: mark,
@@ -496,6 +670,7 @@ impl PricedMarket {
         }
         let (proxy, _) = contract.pricing_proxy();
         let index = proxy.underlying.clone();
+        let noun = if is_index(&index) { "level" } else { "price" };
         let ratio = index_proxy(&contract.underlying).map_or(Decimal::ONE, |(_, r)| r.into());
         let intrinsic = |level: Decimal| {
             let inside = match contract.right {
@@ -509,7 +684,24 @@ impl PricedMarket {
                 .filter(|_| value.is_finite() && value > 0.0)
                 .map(|d| d.round_dp(2))
         };
-        if let Some(print) = self.quotes.close_on(contract.expiry) {
+        if contract.is_proxied() {
+            let own = self
+                .quotes
+                .close_on(&contract.underlying, contract.expiry)
+                .filter(|print| print.is_final)
+                .and_then(|print| level(print.level));
+            if let Some(close) = own {
+                let inside = match contract.right {
+                    Right::Call => close - contract.strike,
+                    Right::Put => contract.strike - close,
+                };
+                return Some(Settled {
+                    price: inside.max(Decimal::ZERO).normalize(),
+                    estimated_against: None,
+                });
+            }
+        }
+        if let Some(print) = self.quotes.close_on(&index, contract.expiry) {
             if let Some(close) = level(print.level) {
                 let expiry = contract.expiry;
                 return Some(Settled {
@@ -546,19 +738,31 @@ impl PricedMarket {
                                 Settlement::Pm => "",
                             };
                             Some(format!(
-                                "the last {index} level recorded on {expiry}, {close:.2}{when}{am}"
+                                "the last {index} {noun} recorded on {expiry}, {close:.2}{when}{am}"
                             ))
                         }
                     },
                 });
             }
         }
-        let spot = level(self.market.spot)?;
+        // Another symbol's level says nothing about this contract.
+        let spot =
+            level(self.market.spot).filter(|_| self.snapshot.spot.symbol == proxy.underlying)?;
         Some(Settled {
             price: intrinsic(spot),
-            estimated_against: Some(format!("the current {index} level {spot:.2}")),
+            estimated_against: Some(format!("the current {index} {noun} {spot:.2}")),
         })
     }
+}
+
+/// `quote`'s mark when it was stamped at or after `contract`'s settlement
+/// instant and is not negative — `SettledMarks::from_quotes`'s rule.
+fn post_settlement_mark(quote: Option<&OptionQuote>, contract: &OptionContract) -> Option<Decimal> {
+    let instant = contract.expiry_instant().with_timezone(&Utc);
+    quote
+        .filter(|q| q.as_of >= instant)
+        .and_then(|q| q.mark)
+        .filter(|m| !m.is_sign_negative())
 }
 
 impl wingspan_pricing::valuation::SettlementSource for PricedMarket {
@@ -745,9 +949,8 @@ pub struct AppState {
     /// [`AppState::refetch`] runs first.
     fetch_due: AtomicBool,
     pub market: Arc<MarketService>,
-    /// The underlying the market service quotes (`SPX`) — what a modeled
-    /// contract that names none defaults to, and the only one it may name.
-    pub underlying: String,
+    /// The active underlying as it is persisted, and the recently used ones.
+    recent_underlyings: Mutex<active_underlying::Record>,
     /// Serialises [`AppState::set_model_contracts`] calls against each other.
     /// Without it two registrations racing could each set the extras and then
     /// publish their refreshes in the opposite order, leaving the snapshot on
@@ -771,7 +974,7 @@ pub struct AppState {
     _snapshots: tokio::sync::watch::Receiver<Option<Arc<MarketSnapshot>>>,
     statement: Arc<ReloadableStatementIv>,
     cache: Arc<wingspan_marketdata::CachedSnapshot>,
-    closes: Arc<DailyCloses>,
+    closes: Arc<Closes>,
     /// When [`AppState::roll_valuation_date`] last tried a re-read that
     /// failed, so an unreachable source is retried every
     /// [`ROLL_RETRY`] rather than fetched on every market tick.
@@ -814,6 +1017,18 @@ pub struct AppState {
     /// A `std` mutex: never held across an `.await`.
     travel_gate: Mutex<()>,
 }
+
+/// One session's close from a history provider.
+#[derive(Debug, Clone, PartialEq)]
+struct BackfilledClose {
+    underlying: String,
+    date: NaiveDate,
+    level: f64,
+}
+
+/// The longest a **live** load or switch waits for missing settlement closes.
+/// Past it the legs concerned settle on an estimate that says so.
+pub const LIVE_BACKFILL_CAP: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The Legs text behind a published book, with what it was parsed as and
 /// the label its rows were assembled under — everything needed to assemble
@@ -875,6 +1090,23 @@ struct LoadedSource {
     retained: Option<Arc<Retained>>,
 }
 
+/// Each trade's underlying group, by trade id, from the rows behind the book.
+///
+/// A trade that closed keeps no contract once it is assembled, so its symbol
+/// is read off its rows, through the same grouping that minted its id. Empty
+/// without a text; [`BookState::group_of_trade`] then goes by the legs.
+fn trade_groups(options: &AppOptions, retained: Option<&Retained>) -> BTreeMap<String, String> {
+    let Some(retained) = retained else {
+        return BTreeMap::new();
+    };
+    let (rows, _, _) = wingspan_core::sheet::parse_csv(&retained.text, retained.origin);
+    wingspan_core::legs::trade_ids(&rows, valuation_date_for(options, None))
+        .into_iter()
+        .zip(&rows)
+        .map(|(id, row)| (id, group_of(&row.contract.underlying).to_string()))
+        .collect()
+}
+
 impl AppState {
     /// Load the book, wire the providers, and publish a first snapshot.
     ///
@@ -911,6 +1143,22 @@ impl AppState {
         boot_notes.extend(saved_source::legacy_root_note(&state_dir));
         boot_notes.extend(config.trades.deprecated_root_note());
 
+        // The underlying the user was last on — but the demo, the CLI and
+        // every other run that ignores the saved source start on SPX.
+        let remembers = remembers_underlying(&options);
+        let recorded = if remembers {
+            active_underlying::read(&state_dir).unwrap_or_else(|reason| {
+                boot_notes.push(format!(
+                    "ignoring the remembered underlying: {reason}; starting on \
+                     {DEFAULT_UNDERLYING}"
+                ));
+                None
+            })
+        } else {
+            None
+        }
+        .unwrap_or_default();
+
         // A boot is always live: nothing about time travel is persisted.
         let resolved = resolve_source(&config, &options, saved.as_ref());
         let loaded = match read_source(&config, &options, &state_dir, &resolved, true, None).await {
@@ -941,7 +1189,8 @@ impl AppState {
                 }
             }
         };
-        let book_state = Arc::new(BookState::from_book(loaded.book));
+        let groups = Arc::new(trade_groups(&options, loaded.retained.as_deref()));
+        let book_state = Arc::new(BookState::from_book(loaded.book, &recorded.symbol, groups));
 
         // `options.clock` is the present. Everything that values reads the
         // travel clock wrapped around it; the network clients get the present
@@ -954,7 +1203,7 @@ impl AppState {
         // must never leave fixture marks behind for a real one to serve as
         // `cache`.
         let providers = if options.demo {
-            providers::demo_with(&base, &clock, &state_dir.join("demo"))
+            providers::demo_with(&base, &clock, &state_dir.join("demo"), options.demo_prices)
         } else {
             providers::build_with_clocks(&config, &base, &clock, &options.secrets)
         };
@@ -987,9 +1236,9 @@ impl AppState {
             refresh_closed: config.market.refresh_closed(),
             pause_when_hidden: config.market.pause_when_hidden,
             pricing: params.clone(),
+            underlying: recorded.symbol.clone(),
             ..RefreshConfig::default()
         };
-        let underlying = refresh.underlying.clone();
         let market = Arc::new(
             MarketService::new(Arc::new(chain), refresh)
                 .with_cache(cache.clone())
@@ -1020,7 +1269,7 @@ impl AppState {
             retained: Mutex::new(loaded.retained),
             fetch_due: AtomicBool::new(loaded.fetch_due),
             market,
-            underlying,
+            recent_underlyings: Mutex::new(recorded),
             model_contracts: tokio::sync::Mutex::new(()),
             model_raw: ArcSwap::from_pointee(Vec::new()),
             _snapshots: snapshots,
@@ -1048,6 +1297,7 @@ impl AppState {
             state.closes.record(&seed);
         }
         state.refresh_statement_source();
+        state.backfill_loaded(&state.book()).await;
         if let Err(err) = state.market.refresh_once().await {
             tracing::warn!("first market refresh failed: {err}");
         }
@@ -1057,6 +1307,24 @@ impl AppState {
             state.observe_snapshot(&snapshot);
         }
         Ok(state)
+    }
+
+    /// The active underlying group (`SPX`, `AAPL`): what every per-trade view
+    /// shows and what the market service quotes. Read off the published book,
+    /// so it is never out of step with the trades beside it.
+    #[must_use]
+    pub fn underlying(&self) -> String {
+        self.published.load().book.underlying.clone()
+    }
+
+    /// The non-SPX groups switched to, newest first.
+    #[must_use]
+    pub fn recent_underlyings(&self) -> Vec<String> {
+        self.recent_underlyings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recent
+            .clone()
     }
 
     #[must_use]
@@ -1225,15 +1493,52 @@ impl AppState {
         self.market.current()
     }
 
+    /// The book and the market that prices it, read as one pair.
+    ///
+    /// A switch of underlying (or of instant) replaces both under
+    /// `travel_gate`, one after the other; read separately, a request landing
+    /// in between would price SPX legs on a stock's market. Only the two
+    /// pointers are read under the gate — the solve is not.
+    #[must_use]
+    pub fn view(&self) -> (Arc<BookState>, Result<Arc<PricedMarket>, ApiError>) {
+        let (book, current) = {
+            let _gate = self
+                .travel_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (self.book(), self.market.current_as_of())
+        };
+        (book, self.price(current))
+    }
+
+    /// The published book, read once any switch in progress has finished.
+    #[must_use]
+    pub fn settled_book(&self) -> Arc<BookState> {
+        let _gate = self
+            .travel_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.book()
+    }
+
     /// The current snapshot, priced. Cached by snapshot identity.
     pub fn priced(&self) -> Result<Arc<PricedMarket>, ApiError> {
-        // The close ledger's cut-off is the instant the *snapshot* answers for,
-        // read with it as one value from the market service — never from the
-        // travel clock, which a switch moves before (going Live) or after
-        // (entering) the snapshot changes: read separately, a historical
-        // snapshot could be paired with no cut-off (settlements from its
-        // future) or with another instant's.
-        let (snapshot, cutoff) = self.market.current_as_of().ok_or_else(|| {
+        self.price(self.market.current_as_of())
+    }
+
+    /// `current` as [`MarketService::current_as_of`] gave it, priced.
+    ///
+    /// The close ledger's cut-off is the instant the *snapshot* answers for,
+    /// read with it as one value from the market service — never from the
+    /// travel clock, which a switch moves before (going Live) or after
+    /// (entering) the snapshot changes: read separately, a historical
+    /// snapshot could be paired with no cut-off (settlements from its
+    /// future) or with another instant's.
+    fn price(
+        &self,
+        current: Option<(Arc<MarketSnapshot>, Option<DateTime<Utc>>)>,
+    ) -> Result<Arc<PricedMarket>, ApiError> {
+        let (snapshot, cutoff) = current.ok_or_else(|| {
             ApiError::no_market(self.market.last_error().map_or_else(
                 || "no market snapshot yet".to_string(),
                 |e| format!("no market snapshot yet: {e}"),
@@ -1357,6 +1662,21 @@ impl AppState {
         ) -> Result<Vec<(Decimal, crate::dto::CommitPriceSource)>, ApiError>,
     {
         let _guard = self.source_change.lock().await;
+        // The legs were checked against the active underlying before this
+        // lock was held; a switch in between would price them on another
+        // symbol's market.
+        let active = self.underlying();
+        if let Some(leg) = job
+            .legs
+            .iter()
+            .find(|leg| group_of(&leg.contract.underlying) != active)
+        {
+            return Err(crate::service::wrong_underlying(
+                "modeled contract",
+                &active,
+                &leg.contract.underlying,
+            ));
+        }
         let state_dir = self.state_dir();
         let account = self
             .active_model_account()
@@ -1389,6 +1709,7 @@ impl AppState {
         let fees = wingspan_core::commit::CommitFees {
             per_contract: account.fee_per_contract,
             per_contract_xsp: account.fee_per_contract_xsp,
+            per_contract_other: account.fee_per_contract_other,
         };
         let planned = |legs: Vec<wingspan_core::commit::CommitLeg>| {
             wingspan_core::commit::plan(&wingspan_core::commit::CommitInput {
@@ -1538,11 +1859,12 @@ impl AppState {
         .await
         {
             Ok(loaded) => {
-                self.backfill_loaded(&loaded.book).await;
+                let book = self.book_state(loaded.book, loaded.retained.as_deref());
+                self.backfill_loaded(&book).await;
                 self.fetch_due.store(loaded.fetch_due, Ordering::Relaxed);
                 Ok(self.publish(
                     loaded.active,
-                    loaded.book,
+                    book,
                     loaded.digest,
                     loaded.note,
                     loaded.retained,
@@ -1556,7 +1878,18 @@ impl AppState {
         }
     }
 
-    /// Publish a freshly loaded book: builds the [`BookState`], re-points the
+    /// `book`, whose text is `retained`, seen through the active underlying.
+    /// The caller holds [`AppState::reload_lock`], so that cannot move before
+    /// the publish.
+    fn book_state(&self, book: Book, retained: Option<&Retained>) -> Arc<BookState> {
+        Arc::new(BookState::from_book(
+            book,
+            &self.underlying(),
+            Arc::new(trade_groups(&self.options, retained)),
+        ))
+    }
+
+    /// Publish a freshly loaded book ([`AppState::book_state`]): re-points the
     /// market's quote universe at its contracts, stores one [`Published`],
     /// re-solves the statement rung against it, remembers the digest and the
     /// source note, and — when `reason` is given — tells SSE about it.
@@ -1573,13 +1906,12 @@ impl AppState {
     fn publish(
         &self,
         active: ActiveSource,
-        book: Book,
+        book_state: Arc<BookState>,
         digest: Option<String>,
         note: Option<String>,
         retained: Option<Arc<Retained>>,
         reason: Option<TradesChangedReason>,
     ) -> usize {
-        let book_state = Arc::new(BookState::from_book(book));
         self.market.set_universe(book_state.contracts.clone());
         let count = book_state.book.open_trades().count();
         self.publish_source(active, book_state, digest, note, retained);
@@ -1672,15 +2004,27 @@ impl AppState {
     /// fresh one, and the SPA registers again on `app_ready` /
     /// `trades_changed`.
     ///
-    /// Never fails. A refresh that errors or overruns leaves the extras
+    /// A refresh never fails it. One that errors or overruns leaves the extras
     /// registered — the next scheduled refresh quotes them — and says so in
     /// [`ModelContractsOutcome::detail`]; `quoted`/`missing` are read off
     /// whatever snapshot is current afterwards.
+    ///
+    /// A contract that is not on the active underlying — a switch landed
+    /// between the caller's check and this lock — is a `bad-request`, and
+    /// nothing is registered: the extras belong to one symbol.
     pub async fn set_model_contracts(
         &self,
         mut contracts: Vec<OptionContract>,
-    ) -> ModelContractsOutcome {
+    ) -> Result<ModelContractsOutcome, ApiError> {
         let _guard = self.model_contracts.lock().await;
+        let active = self.underlying();
+        if let Some(stray) = contracts.iter().find(|c| group_of(&c.underlying) != active) {
+            return Err(crate::service::wrong_underlying(
+                "modeled contract",
+                &active,
+                &stray.underlying,
+            ));
+        }
         contracts.sort();
         contracts.dedup();
         self.market.set_extra_universe(contracts.clone());
@@ -1703,13 +2047,16 @@ impl AppState {
         // "Quoted" means priceable off its own quote: a quote with no mark
         // solves no IV, so the leg would be priced off a neighbour exactly as
         // if it had not been quoted at all.
-        let quotes = self
-            .snapshot()
-            .map(|snapshot| QuoteIndex::of(&snapshot))
-            .unwrap_or_default();
+        let priced = self.priced().ok();
+        let quoted = |contract: &OptionContract| {
+            priced
+                .as_ref()
+                .and_then(|priced| priced.quote_for(contract).map(|q| q.mark.is_some()))
+                .unwrap_or(false)
+        };
         let missing: Vec<String> = contracts
             .iter()
-            .filter(|c| quotes.quote_for(c).is_none_or(|q| q.mark.is_none()))
+            .filter(|c| !quoted(c))
             .map(OptionContract::to_tos_code)
             .collect();
         tracing::info!(
@@ -1718,13 +2065,13 @@ impl AppState {
             refreshed = detail.is_none(),
             "set_model_contracts: registered the modeled contracts"
         );
-        ModelContractsOutcome {
+        Ok(ModelContractsOutcome {
             contracts: contracts.len(),
             quoted: contracts.len() - missing.len(),
             missing,
             refreshed: detail.is_none(),
             detail,
-        }
+        })
     }
 
     /// The contracts the last [`AppState::set_model_contracts`] registered,
@@ -1734,16 +2081,57 @@ impl AppState {
         self.model_raw.load_full()
     }
 
-    /// The listed expirations of the underlying, through the market service's
-    /// in-memory cache. Needs no snapshot: a list of dates prices nothing.
-    pub async fn chain_expirations(&self) -> Result<ChainListing, ApiError> {
-        self.market
-            .expirations()
-            .await
-            .map_err(|err| chain_problem(&err))
+    /// The listed expirations of `product` — the active underlying or a
+    /// product of it (XSP) — through the market service's in-memory cache.
+    /// Needs no snapshot: a list of dates prices nothing.
+    ///
+    /// XSP's own listing when a provider has one, else SPX's PM expirations
+    /// as XSP's ([`AppState::fallback_listing`]).
+    pub async fn chain_expirations(&self, product: &str) -> Result<ChainListing, ApiError> {
+        match self.market.expirations_of(product).await {
+            Ok(listing) => Ok(listing),
+            Err(err) => match index_proxy(product) {
+                Some((base, ratio)) => {
+                    self.fallback_listing(product, base, ratio, &reasons_of(&err))
+                        .await
+                }
+                None => Err(chain_problem(&err)),
+            },
+        }
     }
 
-    /// One listed expiration's chain, with our own IVs and greeks.
+    /// The listing of `product` when nothing lists it: `base`'s entries on its
+    /// PM root, each under `product`'s own root — a third-Friday one as the
+    /// `monthly` it is on a product with a single root — and the sentence that
+    /// says so.
+    async fn fallback_listing(
+        &self,
+        product: &str,
+        base: &str,
+        ratio: u32,
+        reason: &str,
+    ) -> Result<ChainListing, ApiError> {
+        let mut listing = self
+            .market
+            .expirations_of(base)
+            .await
+            .map_err(|err| chain_problem(&err))?;
+        let (from, to) = (weekly_root(base), weekly_root(product));
+        listing.expirations.retain(|e| e.root == from);
+        for expiry in &mut listing.expirations {
+            expiry.root.clone_from(&to);
+            if is_monthly_expiry(expiry.expiry) {
+                expiry.kind = ExpiryKind::Monthly;
+            }
+        }
+        listing
+            .degraded
+            .push(fallback_sentence(product, &from, ratio, reason));
+        Ok(listing)
+    }
+
+    /// One listed expiration's chain on `product` (the active underlying or a
+    /// product of it), with our own IVs and greeks.
     ///
     /// The order of the checks is the order of the errors `docs/IPC.md`
     /// promises: no snapshot (nothing to solve against) is `no-market-data`
@@ -1751,70 +2139,181 @@ impl AppState {
     /// chains is `chain-unavailable`; a pair it does not list is `not-found`.
     ///
     /// The chain is solved against the **book's** priced market — its spot,
-    /// its calibrated forwards, its pricing parameters — never a forward of
-    /// its own, so a contract's IV and greeks here are the numbers the
-    /// positions table would show for it.
+    /// its calibrated forwards, its pricing parameters — so a contract's IV
+    /// and greeks here are the numbers the positions table would show for it.
+    /// A non-SPX chain adds a forward of its own only for an expiry the book
+    /// has none for ([`wingspan_pricing::forward::chain_curve`]).
+    ///
+    /// XSP is quoted as itself. Only when no provider lists or quotes it is
+    /// the answer SPX's PM chain seen as XSP ([`OptionChain::as_product`]),
+    /// marked [`OptionChain::priced_from`] with the reason in `degraded`.
     pub async fn option_chain(
         &self,
+        product: &str,
         expiry: NaiveDate,
         root: &str,
         scope: ChainScope,
     ) -> Result<OptionChain, ApiError> {
-        let priced = self.priced()?;
-        let listing = self.chain_expirations().await?;
-        let listed = listing.find(expiry, root).cloned().ok_or_else(|| {
-            ApiError::not_found(format!(
-                "{root} {expiry} is not a listed {} expiration",
-                self.underlying
-            ))
-        })?;
-        let quotes = self
+        let priced = self.view().1?;
+        let Some((base, ratio)) = index_proxy(product) else {
+            let quotes = self.listed_chain(product, expiry, root, scope).await?;
+            return Ok(self.analysed(priced, product, quotes));
+        };
+        let reason = match self.own_chain(product, expiry, root, scope).await? {
+            Ok(quotes) => return Ok(self.analysed(priced, product, quotes)),
+            Err(reason) => reason,
+        };
+        let proxy_root = weekly_root(base);
+        let quotes = self.listed_chain(base, expiry, &proxy_root, scope).await?;
+        let mut chain = self.analysed(priced, base, quotes).as_product(product);
+        chain
+            .quotes
+            .degraded
+            .push(fallback_sentence(product, &proxy_root, ratio, &reason));
+        chain.priced_from = Some(PROXY_ROOT);
+        Ok(chain)
+    }
+
+    /// `product`'s quotes for a listed `(expiry, root)`.
+    async fn listed_chain(
+        &self,
+        product: &str,
+        expiry: NaiveDate,
+        root: &str,
+        scope: ChainScope,
+    ) -> Result<ChainQuotes, ApiError> {
+        let listing = self
             .market
-            .chain(&listed, scope)
+            .expirations_of(product)
             .await
             .map_err(|err| chain_problem(&err))?;
+        let listed = listing
+            .find(expiry, root)
+            .ok_or_else(|| not_listed(product, expiry, root))?;
+        self.market
+            .chain_of(product, listed, scope)
+            .await
+            .map_err(|err| chain_problem(&err))
+    }
 
+    /// A proxied product's **own** chain, or (the inner `Err`) why there is
+    /// none to show: nothing lists it, nothing quotes it, or not one of its
+    /// quotes has a price. The outer `Err` is a listing that answered and does
+    /// not have this expiration — a 404, not a reason to show another
+    /// product's.
+    async fn own_chain(
+        &self,
+        product: &str,
+        expiry: NaiveDate,
+        root: &str,
+        scope: ChainScope,
+    ) -> Result<Result<ChainQuotes, String>, ApiError> {
+        let listing = match self.market.expirations_of(product).await {
+            Ok(listing) => listing,
+            Err(err) => return Ok(Err(reasons_of(&err))),
+        };
+        let listed = listing
+            .find(expiry, root)
+            .ok_or_else(|| not_listed(product, expiry, root))?;
+        Ok(match self.market.chain_of(product, listed, scope).await {
+            Ok(quotes) if quotes.quotes.iter().any(|q| q.mark.is_some()) => Ok(quotes),
+            Ok(quotes) => Err(format!("{}: no {product} quotes", quotes.source)),
+            Err(err) => Err(reasons_of(&err)),
+        })
+    }
+
+    /// `quotes`, all on `product`, solved and priced on `priced`'s market.
+    fn analysed(
+        &self,
+        priced: Arc<PricedMarket>,
+        product: &str,
+        quotes: ChainQuotes,
+    ) -> OptionChain {
         let market = &priced.market;
         // The chain's own source decides, not the snapshot's: a chain served
         // by a fallback rung is computed even when the book's quotes are
         // Theta Data's.
         let provider_greeks =
             provider_greeks_for(self.greeks_mode(), &quotes.source, &quotes.quotes);
-        let (analytics, warnings) = wingspan_pricing::chain_analytics_with(
+        let ratio = index_proxy(product).map(|(_, ratio)| f64::from(ratio));
+        let spot = market.spot / ratio.unwrap_or(1.0);
+        let own_curve = |book: &ForwardCurve| {
+            wingspan_pricing::forward::chain_curve(
+                market.as_of,
+                product,
+                spot,
+                &quotes.quotes,
+                book,
+                &market.params,
+            )
+        };
+        let forwards = match ratio {
+            None if product == DEFAULT_UNDERLYING => market.forwards.clone(),
+            None => own_curve(&market.forwards),
+            Some(ratio) => match market.products.get(product) {
+                Some(own) => own_curve(&own.forwards),
+                None => own_curve(
+                    &ForwardCurve::flat(&market.params).or_carry_from(&market.forwards, ratio),
+                ),
+            },
+        };
+        let (mut analytics, warnings) = wingspan_pricing::chain_analytics_with(
             market.as_of,
-            market.spot,
-            &market.forwards,
+            spot,
+            &forwards,
             &market.params,
             &quotes.quotes,
             provider_greeks.as_ref(),
         );
+        // The engine's greeks are per index point; a chain reads in the
+        // points of the option it lists, as `as_product` leaves them.
+        if let Some(ratio) = ratio {
+            for row in &mut analytics {
+                row.greeks = row.greeks.map(|g| Greeks {
+                    delta: g.delta * ratio,
+                    gamma: g.gamma * ratio * ratio,
+                    ..g
+                });
+            }
+        }
+        let listed = quotes.expiry.clone();
         // The forward for the expiry as a whole: any contract on it has the
         // same settlement instant, so a call struck at the money stands in
         // for "this expiry" — the same `t` and the same curve the chain's own
         // IVs were solved with, even when the chain came back empty.
         let probe = OptionContract {
-            underlying: self.underlying.clone(),
+            underlying: product.to_string(),
             root: listed.root.clone(),
             expiry: listed.expiry,
             settlement: listed.settlement,
-            strike: Decimal::from_f64(market.spot).unwrap_or(Decimal::ONE),
+            strike: Decimal::from_f64(spot).unwrap_or(Decimal::ONE),
             right: wingspan_core::contract::Right::Call,
             multiplier: 100,
         };
         let t = priced.valuation().t_at(&probe, market.as_of);
-        let forward = market.forwards.forward(listed.expiry, market.spot, t);
+        let forward = forwards.forward(listed.expiry, spot, t);
+        // What the product itself prints, when somebody said: the solve
+        // stays on the index ÷ the ratio, the one axis the graph has.
+        let shown = priced
+            .snapshot
+            .product_spots
+            .iter()
+            .find(|level| level.symbol == product)
+            .and_then(|level| level.last.to_f64())
+            .filter(|level| level.is_finite() && *level > 0.0);
 
-        Ok(OptionChain {
+        OptionChain {
             dte: listed.dte(self.market.market_date()),
             expiry: listed,
             forward,
-            spot: market.spot,
+            spot: shown.unwrap_or(spot),
             analytics,
             warnings,
             quotes,
             priced,
             proxied_codes: BTreeMap::new(),
-        })
+            priced_from: None,
+        }
     }
 
     /// Probe a request without persisting or publishing anything — the whole
@@ -1986,11 +2485,12 @@ impl AppState {
         .await
         {
             Ok(loaded) => {
-                self.backfill_loaded(&loaded.book).await;
+                let book = self.book_state(loaded.book, loaded.retained.as_deref());
+                self.backfill_loaded(&book).await;
                 self.fetch_due.store(loaded.fetch_due, Ordering::Relaxed);
                 self.publish(
                     loaded.active,
-                    loaded.book,
+                    book,
                     loaded.digest,
                     loaded.note,
                     loaded.retained,
@@ -2015,7 +2515,7 @@ impl AppState {
                 self.fetch_due.store(false, Ordering::Relaxed);
                 self.publish(
                     active,
-                    book::empty(&load_opts),
+                    self.book_state(book::empty(&load_opts), None),
                     None,
                     None,
                     None,
@@ -2171,10 +2671,11 @@ impl AppState {
                     );
                     Ok(false)
                 } else {
-                    self.backfill_loaded(&loaded.book).await;
+                    let book = self.book_state(loaded.book, loaded.retained.as_deref());
+                    self.backfill_loaded(&book).await;
                     self.publish(
                         loaded.active,
-                        loaded.book,
+                        book,
                         loaded.digest,
                         loaded.note,
                         loaded.retained,
@@ -2222,9 +2723,9 @@ impl AppState {
         }))
     }
 
-    /// The index closes we have on file, keyed by session.
+    /// The closes we have on file, per underlying, keyed by session.
     #[must_use]
-    pub fn closes(&self) -> &Arc<DailyCloses> {
+    pub fn closes(&self) -> &Arc<Closes> {
         &self.closes
     }
 
@@ -2272,6 +2773,9 @@ impl AppState {
         let Some(date) = self.closes.record(snapshot) else {
             return;
         };
+        if snapshot.spot.symbol != DEFAULT_UNDERLYING {
+            return;
+        }
         let statement_date = self
             .published
             .load()
@@ -2298,13 +2802,15 @@ impl AppState {
     /// statement rung reports why rather than guessing.
     fn statement_spot(&self, statement: Option<&Statement>) -> Option<f64> {
         let date = statement?.as_of;
-        if let Some(close) = self.closes.get(date) {
+        let closes = self.closes.for_underlying(DEFAULT_UNDERLYING);
+        if let Some(close) = closes.get(date) {
             return Some(close);
         }
         self.market
             .current()
             .or_else(|| self.cache.snapshot())
-            .filter(|s| self.closes.snapshot_date(s) == Some(date))
+            .filter(|s| s.spot.symbol == DEFAULT_UNDERLYING)
+            .filter(|s| closes.snapshot_date(s) == Some(date))
             .and_then(|s| s.spot.last.to_f64())
             .filter(|s| s.is_finite() && *s > 0.0)
     }
@@ -2398,7 +2904,9 @@ impl AppState {
     /// the preview or quoted afterwards through the history ladder — never
     /// lost to a fetch discarded at the switch.
     ///
-    /// **Back to Live** never fails and never needs a network: unpin, leave
+    /// **Back to Live** never fails and never needs a network (on a group other
+    /// than SPX it may first ask, briefly, for a missing settlement close —
+    /// [`AppState::backfill_loaded`]): unpin, leave
     /// history mode (the live snapshot from before the trip is shown at once
     /// and a live fetch requested), re-assemble the live book from the same
     /// text, emit. Already live: a no-op that succeeds.
@@ -2420,7 +2928,7 @@ impl AppState {
         let _reload = self.reload_lock.lock().await;
         match resolve(self)? {
             None => {
-                self.go_live_locked();
+                self.go_live_locked().await;
                 Ok(())
             }
             Some(at) => self.travel_locked(at).await,
@@ -2428,22 +2936,20 @@ impl AppState {
     }
 
     /// [`AppState::set_time`]`(None)`, under its locks.
-    fn go_live_locked(&self) {
+    async fn go_live_locked(&self) {
         if self.travel.pinned().is_none() && !self.market.in_history() {
             return;
         }
-        let book = assemble(
-            &self.config,
-            &self.options,
-            self.retained().as_deref(),
-            None,
-        );
-        let book_state = Arc::new(BookState::from_book(book));
+        let retained = self.retained();
+        let book = assemble(&self.config, &self.options, retained.as_deref(), None);
+        let book_state = self.book_state(book, retained.as_deref());
+        let closes = self.live_closes(&book_state, self.wall_now()).await;
         let _gate = self
             .travel_gate
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.travel.pin(None);
+        self.hold_closes(closes);
         // The live universe first: `leave_history` wakes the refresh loop,
         // and that first live fetch must quote the live book, not the
         // as-of one (a missing quote would otherwise stand until the next
@@ -2491,32 +2997,25 @@ impl AppState {
         let chain = Arc::new(chain);
 
         // The book as of `at`, from memory.
-        let book = assemble(
-            &self.config,
-            &self.options,
-            self.retained().as_deref(),
-            Some(at),
-        );
-        let book_state = Arc::new(BookState::from_book(book));
+        let retained = self.retained();
+        let book = assemble(&self.config, &self.options, retained.as_deref(), Some(at));
+        let book_state = self.book_state(book, retained.as_deref());
 
         // Fetch everything before changing anything.
         let _models = self.model_contracts.lock().await;
-        let closes = self.backfill_closes(&book_state.book, at).await;
+        let closes = self.backfill_closes(&book_state, at, None).await;
         let snapshot = self
             .market
             .preview(&chain, book_state.contracts.clone())
             .await
             .map_err(|err| {
-                let reasons = match &err {
-                    MarketDataError::AllSourcesFailed { reasons, .. } if !reasons.is_empty() => {
-                        reasons.join("; ")
-                    }
-                    other => other.to_string(),
-                };
                 ApiError::new(
                     ErrorKind::Unprocessable,
                     "no-history",
-                    format!("Option data is not available for {label}: {reasons}"),
+                    format!(
+                        "Option data is not available for {label}: {}",
+                        reasons_of(&err)
+                    ),
                 )
             })?;
 
@@ -2526,9 +3025,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.travel.pin(Some(at));
-        for (date, level) in closes {
-            self.closes.backfill(date, level);
-        }
+        self.hold_closes(closes);
         // The as-of universe goes in with the chain, under the service's
         // switch lock: a refresh beginning right after the switch must quote
         // the as-of book, not the one being left (`enter_history`).
@@ -2539,20 +3036,30 @@ impl AppState {
         Ok(())
     }
 
-    /// The settlement closes the as-of `book` needs and the ledger cannot
-    /// give at `at`: one per expiry date of an expired leg (any trade, open
-    /// or closed) and of a held leg expiring on `at`'s own date, with no
-    /// final print usable at `at`. Asked of each history source in turn;
-    /// the first level wins.
+    /// The settlement closes the active group's trades in `book` need at `at`
+    /// and the ledgers cannot give: one per underlying and expiry date of an
+    /// expired leg (any trade, open or closed) and of a held leg that expires
+    /// on `at`'s own date and has settled by then, with no final print usable
+    /// at `at`. An XSP leg asks for XSP's close and, separately, SPX's. Asked
+    /// of each history source in turn; the first level wins.
     ///
-    /// Never fails: a date no source can answer is skipped, and the leg
-    /// settles on the ladder's next rung with the estimate sentence that
-    /// rung carries (warnings are data). Nothing is stored here — the
-    /// caller holds the answers only once the whole switch has succeeded.
-    async fn backfill_closes(&self, book: &Book, at: DateTime<Utc>) -> Vec<(NaiveDate, f64)> {
+    /// `within` caps the whole pass: what has not answered by then is
+    /// skipped. Never fails: a date no source can answer is skipped too, and
+    /// the leg settles on the ladder's next rung with the estimate sentence
+    /// that rung carries (warnings are data). Nothing is stored here — the
+    /// caller holds the answers ([`AppState::hold_closes`]) only once the
+    /// whole switch has succeeded.
+    async fn backfill_closes(
+        &self,
+        book: &BookState,
+        at: DateTime<Utc>,
+        within: Option<std::time::Duration>,
+    ) -> Vec<BackfilledClose> {
+        let deadline = within.map(|within| tokio::time::Instant::now() + within);
         let today = book::market_date(at);
-        let mut wanted: BTreeMap<NaiveDate, String> = BTreeMap::new();
-        for assembled in &book.trades {
+        let mut wanted: std::collections::BTreeSet<(String, NaiveDate)> =
+            std::collections::BTreeSet::new();
+        for assembled in book.active_open().chain(book.active_closed()) {
             let expired = assembled.position.expired_legs.iter().map(|l| &l.contract);
             let held = assembled
                 .position
@@ -2561,21 +3068,40 @@ impl AppState {
                 .map(|l| &l.contract)
                 .filter(|c| c.expiry == today);
             for contract in expired.chain(held) {
-                if contract.expiry > today || self.closes.has_final_at(contract.expiry, Some(at)) {
-                    continue;
+                let base = group_of(&contract.underlying);
+                for underlying in [contract.underlying.as_str(), base] {
+                    let ledger = self.closes.for_underlying(underlying);
+                    if ledger.close_instant(contract.expiry) <= at
+                        && !ledger.has_final_at(contract.expiry, Some(at))
+                    {
+                        wanted.insert((underlying.to_string(), contract.expiry));
+                    }
                 }
-                let (proxy, _) = contract.pricing_proxy();
-                wanted
-                    .entry(contract.expiry)
-                    .or_insert_with(|| proxy.underlying.clone());
             }
         }
         let mut found = Vec::with_capacity(wanted.len());
-        for (date, underlying) in wanted {
+        for (underlying, date) in wanted {
             for source in &self.history {
-                match source.close_on(&underlying, date).await {
+                let asked = source.close_on(&underlying, date);
+                let answer = match deadline {
+                    None => asked.await,
+                    Some(deadline) => {
+                        let Ok(answer) = tokio::time::timeout_at(deadline, asked).await else {
+                            tracing::info!(
+                                "no time left to ask for the {underlying} close of {date}"
+                            );
+                            return found;
+                        };
+                        answer
+                    }
+                };
+                match answer {
                     Ok(Some(level)) if level.is_finite() && level > 0.0 => {
-                        found.push((date, level));
+                        found.push(BackfilledClose {
+                            underlying,
+                            date,
+                            level,
+                        });
                         break;
                     }
                     Ok(_) => {}
@@ -2591,18 +3117,194 @@ impl AppState {
         found
     }
 
-    /// While travelling, hold the settlement closes a freshly **loaded**
-    /// as-of book needs (an account switch, a commit's re-read, a refetch:
-    /// its expired legs may not be the ones the switch backfilled). A no-op
-    /// when live. The caller holds [`AppState::reload_lock`], so the instant
-    /// cannot move under it; the closes are facts about the past, so holding
-    /// them before the publish changes nothing a refusal would have to undo.
-    async fn backfill_loaded(&self, book: &Book) {
-        let Some(at) = self.travel.pinned() else {
-            return;
+    /// The closes a **live** book needs, within [`LIVE_BACKFILL_CAP`].
+    ///
+    /// Only for a group other than SPX: the app records a close only for the
+    /// symbol it is on, so nothing filed AAPL's while SPX was active. SPX
+    /// live settles on what the app recorded itself, as it always has.
+    async fn live_closes(&self, book: &BookState, now: DateTime<Utc>) -> Vec<BackfilledClose> {
+        if book.underlying == DEFAULT_UNDERLYING {
+            return Vec::new();
+        }
+        self.backfill_closes(book, now, Some(LIVE_BACKFILL_CAP))
+            .await
+    }
+
+    /// Hold the settlement closes a freshly **loaded** book needs: while
+    /// travelling for any group (an account switch, a commit's re-read, a
+    /// refetch: its expired legs may not be the ones the switch backfilled),
+    /// live only as [`AppState::live_closes`] says. The caller holds
+    /// [`AppState::reload_lock`] (or is the boot), so the instant cannot move
+    /// under it; the closes are facts about the past, so holding them before
+    /// the publish changes nothing a refusal would have to undo.
+    async fn backfill_loaded(&self, book: &BookState) {
+        let closes = match self.travel.pinned() {
+            Some(at) => self.backfill_closes(book, at, None).await,
+            None => self.live_closes(book, self.now()).await,
         };
-        for (date, level) in self.backfill_closes(book, at).await {
-            self.closes.backfill(date, level);
+        self.hold_closes(closes);
+    }
+
+    /// Put backfilled closes beside their ledgers, in memory only.
+    fn hold_closes(&self, closes: Vec<BackfilledClose>) {
+        for close in closes {
+            self.closes
+                .for_underlying(&close.underlying)
+                .backfill(close.date, close.level);
+        }
+    }
+
+    // ------------------------------------------------- the active underlying
+
+    /// Make the group `symbol` belongs to the active one: its trades, its
+    /// market, its chain. `xsp` is a product of SPX, so it activates SPX.
+    ///
+    /// Under the locks a move in time takes, in its order
+    /// ([`AppState::source_change`], [`AppState::reload_lock`], the model
+    /// registration lock, `travel_gate`), and **fetch-then-commit** like it:
+    ///
+    /// 1. normalize — a symbol that is not one, or is not supported, is a 400
+    ///    `bad-request` with the reason; the active group is a no-op success;
+    /// 2. the book, from memory, seen through the new group;
+    /// 3. a market for it: live, the snapshot this session last had of the
+    ///    group, else a preview through the live ladder; while travelling, a
+    ///    preview through the history ladder at the **same** instant. Failing
+    ///    that is what a mistyped symbol looks like: 422
+    ///    `underlying-unavailable` (live) or `no-history` (travelling), and
+    ///    nothing at all has changed;
+    /// 4. with no `.await` in between: the market service, the model's
+    ///    contracts (cleared — they belong to a symbol), the book, the
+    ///    remembered symbol and `trades_changed { underlying }`. A fetch for
+    ///    the old group still on the wire is discarded by the service's epoch.
+    ///
+    /// Live, a refresh is then requested: a kept snapshot is as old as its
+    /// `as_of` says.
+    pub async fn set_underlying(&self, symbol: &str) -> Result<(), ApiError> {
+        use crate::error::ErrorKind;
+        let named =
+            normalize_symbol(symbol).map_err(|err| ApiError::bad_request(err.to_string()))?;
+        let group = group_of(&named).to_string();
+        let _source_change = self.source_change.lock().await;
+        let _reload = self.reload_lock.lock().await;
+        if self.underlying() == group {
+            return Ok(());
+        }
+        let book_state = Arc::new(self.book().through(&group));
+
+        // Fetch everything before changing anything.
+        let _models = self.model_contracts.lock().await;
+        let contracts = book_state.contracts.clone();
+        let travelling = self.travel.pinned();
+        let (snapshot, history, closes) = if let Some(at) = travelling {
+            let label = crate::travel::new_york_label(at);
+            let chain = self
+                .market
+                .history_chain()
+                .ok_or_else(crate::travel::history_unavailable)?;
+            let snapshot = self
+                .market
+                .preview_underlying(&chain, &group, contracts.clone())
+                .await
+                .map_err(|err| {
+                    ApiError::new(
+                        ErrorKind::Unprocessable,
+                        "no-history",
+                        format!(
+                            "Option data is not available for {group} at {label}: {}",
+                            reasons_of(&err)
+                        ),
+                    )
+                })?;
+            let closes = self.backfill_closes(&book_state, at, None).await;
+            (snapshot, Some(chain), closes)
+        } else {
+            let snapshot = if let Some(kept) = self.market.retained(&group) {
+                (*kept).clone()
+            } else {
+                self.preview_live(&group, contracts.clone()).await?
+            };
+            let closes = self.live_closes(&book_state, self.now()).await;
+            (snapshot, None, closes)
+        };
+
+        // Commit: no `.await` from here on.
+        {
+            let _gate = self
+                .travel_gate
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.hold_closes(closes);
+            // Before the market moves, so the event precedes the `snapshot`
+            // the switch publishes; a reader it wakes waits on the gate
+            // ([`AppState::view`]) and sees the finished switch.
+            let _ = self.events.send(ServerEvent::TradesChanged {
+                reason: TradesChangedReason::Underlying,
+            });
+            self.market.switch_underlying(UnderlyingSwitch {
+                underlying: group.clone(),
+                book: contracts,
+                snapshot,
+                history,
+            });
+            self.model_raw.store(Arc::new(Vec::new()));
+            let current = self.published.load_full();
+            self.published.store(Arc::new(Published {
+                source: Arc::clone(&current.source),
+                book: book_state,
+            }));
+        }
+        self.remember_underlying(&group);
+        if travelling.is_none() {
+            self.request_refresh();
+        }
+        tracing::info!("set_underlying: now on {group}");
+        Ok(())
+    }
+
+    /// `group`'s market through the live ladder, bounded like a refresh — or
+    /// the refusal a mistyped symbol gets.
+    async fn preview_live(
+        &self,
+        group: &str,
+        contracts: Vec<OptionContract>,
+    ) -> Result<MarketSnapshot, ApiError> {
+        let refused = |reasons: String| {
+            ApiError::new(
+                crate::error::ErrorKind::Unprocessable,
+                "underlying-unavailable",
+                format!("No price for {group}: {reasons}"),
+            )
+        };
+        let chain = self.market.live_chain();
+        let deadline = self.market.refresh_deadline();
+        let preview = self.market.preview_underlying(&chain, group, contracts);
+        match tokio::time::timeout(deadline, preview).await {
+            Ok(Ok(snapshot)) => Ok(snapshot),
+            Ok(Err(err)) => Err(refused(reasons_of(&err))),
+            Err(_) => Err(refused(format!(
+                "no provider answered within {} s",
+                deadline.as_secs()
+            ))),
+        }
+    }
+
+    /// Note a finished switch: in memory always, on disk only for a run that
+    /// reads the file back. Failing to write it costs the next start the
+    /// symbol, not this switch.
+    fn remember_underlying(&self, group: &str) {
+        let record = {
+            let mut held = self
+                .recent_underlyings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *held = held.switched_to(group);
+            held.clone()
+        };
+        if !remembers_underlying(&self.options) {
+            return;
+        }
+        if let Err(err) = active_underlying::write(&self.state_dir(), &record) {
+            tracing::warn!("could not remember the active underlying: {err}");
         }
     }
 
@@ -2685,8 +3387,8 @@ pub struct OptionChain {
     /// The book's forward for this expiry (÷ the ratio in a [proxy
     /// view](OptionChain::as_product)).
     pub forward: f64,
-    /// The chain underlying's spot: the snapshot's (÷ the ratio in a proxy
-    /// view).
+    /// The chain underlying's spot: the snapshot's; for XSP its own level when
+    /// a provider gave one, else the snapshot's ÷ the ratio.
     pub spot: f64,
     /// The provider's quotes: sorted by contract, one per contract.
     pub quotes: ChainQuotes,
@@ -2697,6 +3399,8 @@ pub struct OptionChain {
     /// code → the SPX proxy code its quote (and its warnings) came from, so
     /// [`OptionChain::warning_views`] can say `(via SPXW…)`. Empty otherwise.
     pub proxied_codes: BTreeMap<String, String>,
+    /// `Some("SPXW")` for an XSP chain built from the proxy's, else `None`.
+    pub priced_from: Option<&'static str>,
 }
 
 impl OptionChain {
@@ -2707,7 +3411,8 @@ impl OptionChain {
     /// Pure arithmetic on the SPX answer — nothing is fetched or re-solved,
     /// so an XSP row is *exactly* its SPXW proxy row scaled:
     ///
-    /// * spot, forward, every strike and every `bid`/`ask`/`last`/`mark` ÷
+    /// * spot (unless a provider gave the product's own level), forward, every
+    ///   strike and every `bid`/`ask`/`last`/`mark` ÷
     ///   ratio (strikes and quoted prices in `Decimal`, so 6525 → 652.5
     ///   exactly);
     /// * every contract becomes the product's own (`XSP`, root `XSP`, PM),
@@ -2786,7 +3491,15 @@ impl OptionChain {
         self.expiry.root = root;
         self.expiry.settlement = settlement;
         self.forward /= f_ratio;
-        self.spot /= f_ratio;
+        self.spot = self
+            .priced
+            .snapshot
+            .product_spots
+            .iter()
+            .find(|level| level.symbol == product)
+            .and_then(|level| level.last.to_f64())
+            .filter(|level| level.is_finite() && *level > 0.0)
+            .unwrap_or(self.spot / f_ratio);
         self
     }
 
@@ -2853,13 +3566,34 @@ impl OptionChain {
 /// one per provider skipped or failed — joined with "; ", so the SPA can show
 /// exactly which sources were tried and why each said no.
 fn chain_problem(err: &MarketDataError) -> ApiError {
-    let detail = match err {
+    ApiError::chain_unavailable(reasons_of(err))
+}
+
+/// A ladder's failure as one line: every provider's sentence, `"; "`-joined.
+fn reasons_of(err: &MarketDataError) -> String {
+    match err {
         MarketDataError::AllSourcesFailed { reasons, .. } if !reasons.is_empty() => {
             reasons.join("; ")
         }
         other => other.to_string(),
-    };
-    ApiError::chain_unavailable(detail)
+    }
+}
+
+/// `XSP chain built from SPXW ÷ 10 (<provider>: <reason>)`.
+fn fallback_sentence(product: &str, proxy_root: &str, ratio: u32, reason: &str) -> String {
+    format!("{product} chain built from {proxy_root} ÷ {ratio} ({reason})")
+}
+
+fn not_listed(product: &str, expiry: NaiveDate, root: &str) -> ApiError {
+    ApiError::not_found(format!(
+        "{root} {expiry} is not a listed {product} expiration"
+    ))
+}
+
+/// Whether this run reads and writes `underlying.json` — see
+/// [`crate::active_underlying`].
+fn remembers_underlying(options: &AppOptions) -> bool {
+    options.saved_source == SavedSourcePolicy::Honour && !options.demo
 }
 
 /// The `LoadOptions` every assembly of the book uses. The valuation date
@@ -3377,18 +4111,23 @@ mod tests {
         let state = testing::demo_state().await;
         let snapshot = state.snapshot().expect("the fixture refresh succeeded");
         assert_eq!(
-            state.closes().snapshot_date(&snapshot),
+            state
+                .closes()
+                .for_underlying("SPX")
+                .snapshot_date(&snapshot),
             Some(NaiveDate::from_ymd_opt(2026, 8, 31).unwrap()),
         );
         // The 12:00 New York fixture print is today's, not the statement's.
         assert_eq!(
             state
                 .closes()
+                .for_underlying("SPX")
                 .get(NaiveDate::from_ymd_opt(2026, 8, 31).unwrap()),
             Some(7750.0)
         );
         assert!(state
             .closes()
+            .for_underlying("SPX")
             .get(NaiveDate::from_ymd_opt(2026, 8, 28).unwrap())
             .is_none());
     }

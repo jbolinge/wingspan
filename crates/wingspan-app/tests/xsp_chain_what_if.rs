@@ -64,7 +64,7 @@ async fn chain_strikes(state: &AppState, underlying: &str) -> Vec<f64> {
 
 #[tokio::test]
 async fn a_modeled_spxw_strike_never_pins_a_half_xsp_strike() {
-    let state = demo::demo_state().await;
+    let state = demo::spx_only_state().await;
     let spx = chain_strikes(&state, "SPX").await;
     let spot = num(&wire(&service::market_snapshot(&state).unwrap())["spot"]["last"]);
     // An SPXW strike whose tenth is not a whole XSP strike (7725 → 772.5).
@@ -80,7 +80,8 @@ async fn a_modeled_spxw_strike_never_pins_a_half_xsp_strike() {
     // Modeling the SPXW contract registers its own quote; XSP is unmoved.
     state
         .set_model_contracts(vec![contract("SPX", "SPXW", "2026-10-16", k)])
-        .await;
+        .await
+        .unwrap();
     assert!(
         !chain_strikes(&state, "XSP").await.contains(&half),
         "SPXW P{k} must not pin an unlisted XSP P{half}"
@@ -89,7 +90,8 @@ async fn a_modeled_spxw_strike_never_pins_a_half_xsp_strike() {
     // Modeling the XSP contract itself still does.
     state
         .set_model_contracts(vec![contract("XSP", "XSP", "2026-10-16", half)])
-        .await;
+        .await
+        .unwrap();
     assert!(chain_strikes(&state, "XSP").await.contains(&half));
     assert_eq!(
         state.model_contracts().as_slice(),
@@ -102,10 +104,10 @@ async fn a_modeled_spxw_strike_never_pins_a_half_xsp_strike() {
 
 #[tokio::test]
 async fn an_xsp_chain_warning_says_which_spxw_quote_it_came_from() {
-    let state = demo::demo_state().await;
+    let state = demo::spx_only_state().await;
     let expiry = "2026-12-18".parse().unwrap();
     let mut chain = state
-        .option_chain(expiry, "SPXW", ChainScope::All)
+        .option_chain("SPX", expiry, "SPXW", ChainScope::All)
         .await
         .expect("the December chain");
     let proxy = chain
@@ -123,7 +125,7 @@ async fn an_xsp_chain_warning_says_which_spxw_quote_it_came_from() {
     // The SPX chain lists it as it is.
     let spx_views = {
         let mut copy = state
-            .option_chain(expiry, "SPXW", ChainScope::All)
+            .option_chain("SPX", expiry, "SPXW", ChainScope::All)
             .await
             .unwrap();
         copy.warnings = chain.warnings.clone();
@@ -153,7 +155,8 @@ async fn an_xsp_chain_warning_says_which_spxw_quote_it_came_from() {
          (via SPXW261218P6550)"
     );
     let xsp_put = contract("XSP", "XSP", "2026-12-18", 655.0);
-    let trade_path = dto::leg_pricing_warnings(&chain_warning(&proxy), [&xsp_put]);
+    let trade_path =
+        dto::leg_pricing_warnings(&state.priced().unwrap(), &chain_warning(&proxy), [&xsp_put]);
     assert_eq!(trade_path[0].message, view.message);
 }
 
@@ -168,7 +171,7 @@ fn chain_warning(proxy: &OptionContract) -> PricingWarning {
 
 /// The bundled synthetic book, which holds the XSP Dec-18 hedge.
 async fn demo_book_state() -> std::sync::Arc<AppState> {
-    let mut options = demo::demo_options();
+    let mut options = demo::spx_only_options();
     options.source_override = Some(wingspan_app::source::SourceRef::Csv {
         path: demo::demo_book_root().join("legs.csv"),
     });

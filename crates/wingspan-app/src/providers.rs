@@ -37,7 +37,7 @@ use wingspan_marketdata::{
 };
 use wingspan_pricing::PricingParams;
 
-use crate::closes::{self, DailyCloses};
+use crate::closes::{self, Closes};
 use crate::config::Config;
 
 /// The reason the `thetadata` rung gives when `[thetadata] enabled = false`.
@@ -244,9 +244,9 @@ pub struct Providers {
     pub thetadata: Option<Arc<ThetaData>>,
     pub statement: Arc<ReloadableStatementIv>,
     pub cache: Arc<CachedSnapshot>,
-    /// Index closes we have seen, keyed by session — the statement rung's
+    /// Closes we have seen, per underlying and session — the statement rung's
     /// only honest source for "that day's spot".
-    pub closes: Arc<DailyCloses>,
+    pub closes: Arc<Closes>,
     /// The sources of historical market data, in the order they are also
     /// registered on `registry` (its history ladder). Kept here as well
     /// because time travel asks them directly for what the ladder cannot:
@@ -298,7 +298,18 @@ impl std::fmt::Debug for Providers {
 /// both roles.
 #[must_use]
 pub fn demo(clock: &Arc<dyn Clock>, state_dir: &Path) -> Providers {
-    demo_with(clock, clock, state_dir)
+    demo_with(clock, clock, state_dir, DemoPrices::default())
+}
+
+/// What the demo's synthetic market lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DemoPrices {
+    /// SPX, XSP on its own quotes, and the made-up stock ACME.
+    #[default]
+    Full,
+    /// SPX alone: a provider with no XSP data, so every XSP number is the
+    /// SPXW ÷ 10 fallback. For tests of that path.
+    SpxOnly,
 }
 
 /// The demo provider set with its two clocks told apart.
@@ -311,12 +322,21 @@ pub fn demo(clock: &Arc<dyn Clock>, state_dir: &Path) -> Providers {
 /// base clock's now so the past meets the live fixture exactly at the
 /// present.
 #[must_use]
-pub fn demo_with(base: &Arc<dyn Clock>, valuation: &Arc<dyn Clock>, state_dir: &Path) -> Providers {
+pub fn demo_with(
+    base: &Arc<dyn Clock>,
+    valuation: &Arc<dyn Clock>,
+    state_dir: &Path,
+    prices: DemoPrices,
+) -> Providers {
     let mut registry = ProviderRegistry::new();
     // One source for both roles: the history methods never read the
     // source's own clock, they are told the instant.
+    let source = match prices {
+        DemoPrices::Full => FixtureSource::demo(),
+        DemoPrices::SpxOnly => FixtureSource::new(FixtureConfig::default()),
+    };
     let fixture = Arc::new(
-        FixtureSource::new(FixtureConfig::default())
+        source
             .with_clock(valuation.clone())
             .with_history_anchor(base.now()),
     );
@@ -335,7 +355,7 @@ pub fn demo_with(base: &Arc<dyn Clock>, valuation: &Arc<dyn Clock>, state_dir: &
         thetadata: None,
         statement: Arc::new(ReloadableStatementIv::default()),
         cache: Arc::new(CachedSnapshot::open(state_dir).with_clock(clock.clone())),
-        closes: Arc::new(DailyCloses::open(state_dir)),
+        closes: Arc::new(Closes::open(state_dir)),
         history: vec![history],
         notes: vec![(
             provider::FIXTURE,
@@ -587,7 +607,7 @@ pub fn build_with_clocks(
     registry.both(cache.clone());
 
     // ---- the index-close ledger the statement rung calibrates from
-    let closes = Arc::new(DailyCloses::open(&state_dir));
+    let closes = Arc::new(Closes::open(&state_dir));
 
     // ---- statement marks
     let statement = Arc::new(ReloadableStatementIv::default());
@@ -1158,6 +1178,6 @@ mod tests {
         assert!(providers.schwab.is_none());
         assert!(providers.registry.spot_names().contains(&"schwab"));
         assert!(providers.registry.option_names().contains(&"statement"));
-        assert!(providers.closes.is_empty());
+        assert!(providers.closes.for_underlying("SPX").is_empty());
     }
 }

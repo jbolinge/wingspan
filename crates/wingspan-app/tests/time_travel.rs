@@ -610,7 +610,10 @@ async fn modeled_contracts_are_quoted_at_the_instant() {
     let at = ny(2026, 8, 25, 12, 0);
     go_to(&state, at).await;
     let contract = OptionContract::from_tos_code_any("SPX261016P7000", 100).expect("a TOS code");
-    let outcome = state.set_model_contracts(vec![contract.clone()]).await;
+    let outcome = state
+        .set_model_contracts(vec![contract.clone()])
+        .await
+        .unwrap();
     assert!(outcome.refreshed, "{outcome:?}");
     assert!(outcome.missing.is_empty(), "{outcome:?}");
     let snapshot = state.snapshot().unwrap();
@@ -663,7 +666,10 @@ async fn the_ledger_and_the_snapshot_cache_are_not_written_while_travelling() {
         "nothing under {} changed",
         dir.display()
     );
-    assert_eq!(state.closes().print(day(2026, 8, 25)), None);
+    assert_eq!(
+        state.closes().for_underlying("SPX").print(day(2026, 8, 25)),
+        None
+    );
 }
 
 // ------------------------------------------------------- model accounts
@@ -900,6 +906,7 @@ async fn a_trade_whose_legs_all_expired_is_closed_and_settled_from_the_backfill(
     let expected = fixture.history_spot(ny(2026, 8, 21, 16, 0));
     let print = state
         .closes()
+        .for_underlying("SPX")
         .print_at(day(2026, 8, 21), Some(at))
         .expect("a backfilled close");
     assert!(print.is_final);

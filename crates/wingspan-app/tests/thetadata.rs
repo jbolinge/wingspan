@@ -369,7 +369,7 @@ async fn no_indices_subscription_moves_only_the_spot() {
     assert_eq!(snapshot["option_source"], "thetadata", "{snapshot}");
     let degraded = snapshot["degraded"].to_string();
     assert!(
-        degraded.contains("your Theta Data subscription does not include real-time SPX index data"),
+        degraded.contains("your Theta Data subscription does not include real-time index data"),
         "{degraded}"
     );
 }
@@ -591,16 +591,21 @@ async fn no_greeks_subscription_keeps_the_quotes_and_computes_every_greek() {
     assert_eq!(greeks_requests(&fake), before);
 }
 
-/// An XSP leg takes its SPXW proxy's Theta Data greeks at the proxy scale
-/// (0.1): the Model ticket's numbers for one XSP contract are exactly a
+/// With no XSP quotes to be had, an XSP leg takes its SPXW proxy's Theta Data
+/// greeks at the proxy scale (0.1): the Model ticket's numbers for one XSP contract are exactly a
 /// tenth of its proxy's, with the same per-greek sources.
 #[tokio::test]
 async fn an_xsp_leg_takes_its_proxys_theta_data_greeks_at_a_tenth() {
     let fake = fake().await;
+    fake.refuse_symbol("XSP");
     let state = app(&fake, GreeksMode::ThetaData).await;
 
     // An SPXW expiry and a strike that is a whole XSP strike.
-    let listing = wire(&service::chain_expirations(&state).await.unwrap());
+    let listing = wire(
+        &service::chain_expirations(&state, dto::ChainExpirationsRequest::default())
+            .await
+            .unwrap(),
+    );
     let spxw = listing["expirations"]
         .as_array()
         .unwrap()
@@ -673,16 +678,100 @@ async fn an_xsp_leg_takes_its_proxys_theta_data_greeks_at_a_tenth() {
     ));
 }
 
+/// XSP quoted as itself: the ticket's greeks for one XSP contract are Theta
+/// Data's own hint for that contract, in SPX points (delta × 0.1, theta and
+/// vega as they are), and its chain carries its own volume with the hint in
+/// XSP points.
+#[tokio::test]
+async fn an_xsp_leg_on_its_own_quote_takes_its_own_theta_data_greeks() {
+    let fake = fake().await;
+    let state = app(&fake, GreeksMode::ThetaData).await;
+    let request = dto::ChainExpirationsRequest {
+        underlying: Some("XSP".into()),
+    };
+    let listing = wire(&service::chain_expirations(&state, request).await.unwrap());
+    assert_eq!(listing["underlying"], "XSP");
+    let expiry = listing["expirations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .inspect(|e| {
+            assert_eq!(
+                (&e["root"], &e["settlement"]),
+                (&json!("XSP"), &json!("pm"))
+            );
+        })
+        .find(|e| e["dte"].as_i64().unwrap() >= 7)
+        .expect("an XSP expiry a week out")["expiry"]
+        .clone();
+    let chain: dto::OptionChainRequest =
+        serde_json::from_value(json!({ "expiry": expiry, "root": "XSP", "underlying": "XSP" }))
+            .unwrap();
+    let chain = wire(&service::option_chain(&state, chain).await.unwrap());
+    assert!(chain.get("priced_from").is_none(), "{chain}");
+    let fixture = fake.fixture();
+    let level = fixture.history_spot_of("XSP", now()).unwrap();
+    let row = chain["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .min_by(|a, b| {
+            let gap = |r: &Value| (r["strike"].as_f64().unwrap() - level).abs();
+            gap(a).total_cmp(&gap(b))
+        })
+        .unwrap();
+    let put = &row["put"];
+    let contract = contract_of(put);
+    let quote = fixture.quote_at_spot(&contract, level, now());
+    let hint = quote.greeks_hint.unwrap();
+    assert!(put["volume"].is_u64(), "{put}");
+    let greek = |of: &Value, name: &str| of["greeks"][name].as_f64().unwrap();
+    assert!(
+        (greek(put, "delta") - hint.delta.unwrap()).abs() < 1e-3,
+        "{put} vs {hint:?}"
+    );
+
+    let leg = json!({
+        "contract": { "underlying": "XSP", "root": "XSP", "expiry": expiry,
+                      "settlement": "pm", "strike": row["strike"], "right": "put" },
+        "qty": 1
+    });
+    let registered = serde_json::from_value(json!({ "contracts": [leg["contract"]] })).unwrap();
+    service::set_model_contracts(&state, registered)
+        .await
+        .unwrap();
+    let ticket: dto::PortfolioRequest =
+        serde_json::from_value(json!({ "ids": [], "model_legs": [leg] })).unwrap();
+    let ticket = wire(&service::portfolio_for(&state, &ticket).unwrap());
+    assert_eq!(ticket["greeks_source"], standard(), "{ticket}");
+    assert!(
+        close(greek(&ticket, "delta"), greek(put, "delta") * 0.1 * 100.0),
+        "{ticket} vs {put}"
+    );
+    for name in ["theta", "vega"] {
+        assert!(
+            close(greek(&ticket, name), greek(put, name) * 100.0),
+            "{name}: {ticket} vs {put}"
+        );
+    }
+}
+
 // --------------------------------------------------------------- the chain
 
 /// The chain carries Theta Data's volume and open interest, and — in
 /// `thetadata` mode — its greeks per row with per-greek flags, on SPX and,
-/// scaled into XSP's own terms, on the XSP view of the same expiry.
+/// scaled into XSP's own terms, on the XSP chain built from the same expiry
+/// when the terminal refuses XSP.
 #[tokio::test]
 async fn the_chain_has_volume_open_interest_and_flagged_greeks() {
     let fake = fake().await;
+    fake.refuse_symbol("XSP");
     let state = app(&fake, GreeksMode::ThetaData).await;
-    let listing = wire(&service::chain_expirations(&state).await.unwrap());
+    let listing = wire(
+        &service::chain_expirations(&state, dto::ChainExpirationsRequest::default())
+            .await
+            .unwrap(),
+    );
     let expiry = listing["expirations"]
         .as_array()
         .unwrap()
@@ -750,6 +839,14 @@ async fn the_chain_has_volume_open_interest_and_flagged_greeks() {
             .unwrap(),
     );
     assert_eq!(xsp["greeks_source"], standard());
+    assert_eq!(xsp["priced_from"], "SPXW");
+    assert!(
+        xsp["degraded"]
+            .to_string()
+            .contains("XSP chain built from SPXW ÷ 10 (thetadata"),
+        "{}",
+        xsp["degraded"]
+    );
     let spx_by_strike: BTreeMap<String, &Value> = rows
         .iter()
         .map(|r| (format!("{}", r["strike"].as_f64().unwrap() / 10.0), r))
@@ -895,7 +992,11 @@ async fn time_travel_through_theta_data_and_back() {
 
     // The listing at T: nothing before the 25th, and expiries the present
     // has already seen expire.
-    let listing = wire(&service::chain_expirations(&state).await.unwrap());
+    let listing = wire(
+        &service::chain_expirations(&state, dto::ChainExpirationsRequest::default())
+            .await
+            .unwrap(),
+    );
     let expiries: Vec<NaiveDate> = listing["expirations"]
         .as_array()
         .unwrap()
@@ -936,6 +1037,7 @@ async fn time_travel_through_theta_data_and_back() {
     let expected = (fake.fixture().history_spot(ny(2026, 8, 21, 16, 0)) * 100.0).round() / 100.0;
     let print = state
         .closes()
+        .for_underlying("SPX")
         .print_at(day(2026, 8, 21), Some(at))
         .expect("a close backfilled from Theta Data");
     assert!(print.is_final);

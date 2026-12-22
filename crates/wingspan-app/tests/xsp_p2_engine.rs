@@ -46,7 +46,7 @@ async fn state_over(csv: &str, clock: Arc<dyn Clock>) -> Arc<AppState> {
     let dir = demo::scratch_dir();
     let book = dir.join("legs.csv");
     std::fs::write(&book, csv).unwrap();
-    let mut options = demo::demo_options();
+    let mut options = demo::spx_only_options();
     options.valuation_date = None;
     options.clock = clock;
     options.source_override = Some(SourceRef::Csv { path: book });
