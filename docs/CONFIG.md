@@ -522,7 +522,8 @@ yours:
       "created_at": "2026-12-11T15:04:00Z",
       "fee_per_contract": "1.26",           // $ per contract per side, SPX/SPXW — a decimal string
       "fee_per_contract_xsp": "1.26",       // the same for XSP
-      "fee_per_contract_other": "0.65" }    // every other symbol (since 0.9.0; 0.65 when absent)
+      "fee_per_contract_other": "0.65",     // every other symbol (since 0.9.0; 0.65 when absent)
+      "fee_per_share": "0" }                // $ per share of a stock or ETF per side (since 0.10.0; 0 when absent)
   ]
 }
 ```
@@ -530,8 +531,9 @@ yours:
 The fees default to $1.26 per contract per side for SPX/SPXW and for XSP
 alike (since 0.6.1 — 0.6.0 defaulted XSP to $0.70; accounts created then
 keep what `accounts.json` stores), and to $0.65 for every other symbol;
-**New account…** prefills all three and you can change them then or later
-(**Edit fees**), between $0 and $100 to the cent. A change applies to
+**New account…** prefills them and you can change them then or later
+(**Edit fees**), between $0 and $100 to the cent. The fee per share defaults to
+$0 and may be up to $1 with 4 decimals; index units are never charged. A change applies to
 later commits only. Every path in there is built by Rust from the slug —
 none comes from the window — and a commit writes only a file the registry
 lists, after checking it is a regular file (not a symlink) inside

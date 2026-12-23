@@ -12,7 +12,7 @@ your Theta Data login: the terminal holds it. Wingspan has no credentials,
 no token and no environment variable for this provider, and sends no auth
 header — the only setting that points anywhere is the terminal's address.
 
-Only the eighteen read endpoints listed under **Endpoints** are ever
+Only the nineteen read endpoints listed under **Endpoints** are ever
 requested. The client builds every URL from a closed list of paths; there is
 no code that could ask the terminal for anything else — in particular never
 `/v3/terminal/shutdown`, which would stop the terminal. A redirect is never
@@ -102,6 +102,7 @@ terminal defaults to CSV). Times are **America/New_York**, dates `YYYYMMDD`.
 |---|---|---|---|
 | terminal health | `/terminal/mdds/status` | — | free |
 | SPX now | `/index/snapshot/price` | `symbol=SPX` | Indices Standard (Value has no price snapshot: refused, so spot comes from the next rung) |
+| SPX's open, high and low today (the Model tab's row) | `/index/snapshot/ohlc` | `symbol=SPX` | Indices Standard |
 | SPX close of a day (day change, PM settlement) | `/index/history/eod` | `symbol=SPX&start_date=D&end_date=D` | free |
 | SPX at a past minute | `/index/at_time/price` | `symbol=SPX&start_date=D&end_date=D&time_of_day=HH:MM:SS.000` | Indices Value |
 | expirations | `/option/list/expirations` | `symbol=SPX`, `symbol=SPXW` | free |
@@ -129,6 +130,17 @@ How the answers map onto Wingspan:
 - **Spot**: `price` → last; the row's `timestamp` → `as_of`; change = last −
   the previous trading day's EOD `close` (no change shown if that is
   missing). A price of 0 is "no value".
+- **Day range** (open, high, low; since 0.10.0): the index row above, asked at
+  most once per refresh interval and only while the Model tab is shown. A
+  stock's comes with the `ohlc` row its price already needed, so it costs no
+  request. A refusal, no data, or a row that is still yesterday's while the
+  market is open shows dashes: it is never a warning and never changes the
+  provider's status. Not shown under time travel.
+- **IV 30d** (since 0.10.0) is Wingspan's own solve, from `/option/snapshot/quote`
+  of the one or two expirations around 30 days (under time travel,
+  `/option/at_time/quote`), at most once per refresh interval. No greeks are
+  requested for it. No answer is a dash; a live request that fails outright
+  shows in the options status until the next one succeeds, as a chain's does.
 - **Quotes**: one whole-expiry request per `(root, expiry)` your book holds,
   never one per contract (live, a whole expiry answers in a tenth of a
   second; **Time travel** does the opposite, for the reason given there).
@@ -245,8 +257,8 @@ Theta Data could not solve are computed, and the chip says so.
 | **Options Value** | quotes, volume, OI, time travel from 2020-01-01 (1-minute). No greeks: every greek is computed, Settings says why. 2 requests at once account-wide. |
 | **Options Standard** *(designed for)* | + delta, theta, vega from Theta Data (gamma computed); tick history from 2016-01-01. 4 at once. |
 | **Options Pro** | + gamma from Theta Data; history from 2012-06-01. 8 at once (Wingspan still uses 4). |
-| **Indices Value** | **no live SPX from Theta Data**: Value has the at-time/history price but not the price snapshot (the vendor's access table; `/index/snapshot/price` needs Standard), so every refresh's spot is refused and comes from the next rung (Schwab, …), as with no Indices at all. Time travel still has SPX: 1-minute history from 2023-01-01. |
-| **Indices Standard** *(designed for)* | real-time SPX; history from 2022-01-01. |
+| **Indices Value** | **no live SPX from Theta Data** and no day range: Value has the at-time/history price but not the price snapshot (the vendor's access table; `/index/snapshot/price` needs Standard), so every refresh's spot is refused and comes from the next rung (Schwab, …), as with no Indices at all. Time travel still has SPX: 1-minute history from 2023-01-01. |
+| **Indices Standard** *(designed for)* | real-time SPX and its day range; history from 2022-01-01. |
 | **Indices Pro** | history from 2017-01-01. |
 | **no Indices** | spot comes from the next rung (Schwab, …); options still come from Theta Data. Each refresh spends one request finding that out. |
 | **Stocks Value** | a stock's price, 15 minutes late and marked so; its history from 2021-01-01. |
@@ -475,6 +487,8 @@ The checks, in order (required unless marked optional):
 | 36 | `AAPL quote at 12:00 on P` *(optional)* | `/stock/at_time/quote` |
 | 37 | `option quotes, AAPL M` *(optional)* — `M` as in check 20 | `/option/snapshot/quote` |
 | 38 | `AAPL last trade, venue utp_cta` *(optional)* — the price Wingspan uses when the quote is unusable | `/stock/snapshot/ohlc` |
+| 39 | `SPX day range` *(optional)* | `/index/snapshot/ohlc` |
+| 40 | `XSP day range` *(optional)* | `/index/snapshot/ohlc` |
 
 A 2xx with at least one row passes; a 472 or an empty answer fails with `no
 data for this request`. The five *recorded* checks (22, 26, 27, 33, 34) pass on any
@@ -638,9 +652,11 @@ Checks 30 to 38 were run against a real terminal on 2026-12-22 (Options
 Standard, Indices Pro, Stocks Value) and all answered: the index endpoints
 know `symbol=XSP`, XSP has its own expirations and quotes, and a Stocks Value
 terminal refuses `venue=nqb` with HTTP 400 and serves `venue=utp_cta` 15
-minutes late. One thing is left:
+minutes late. What is left:
 
 - Whether the stock endpoints spell a share class `BRK.B`.
+- Whether `/index/snapshot/ohlc` (checks 39 and 40, since 0.10.0) answers for
+  `XSP`, and what it says before the open. Either way the worst case is dashes.
 
 And from before:
 

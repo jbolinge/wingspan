@@ -330,6 +330,25 @@ a source change, a settings save or a demo toggle, and the SPA registers it
 again on `app_ready` and `trades_changed`. The extras' quotes are part of
 the snapshot (and so of the on-disk cached snapshot) like the book's.
 
+**Units of the underlying** (0.10.0) — shares, or index units — travel beside
+the legs and never among them. In core, `Instrument` is what a row, a fill and
+a commit line are about; a netted position keeps `legs` and a separate `units`,
+so quote universe, surface, expiries and settlement cannot meet a unit by
+accident. The pricing `Position` has the same second list, valued by
+`Valuation::unit_value`, a straight line. On the wire they are the optional
+`model_units` / `units` arrays, omitted when empty; in the SPA `model.units`,
+one entry per product, parked with the legs on a symbol switch. They need no
+quotes, so `set_model_contracts` is not told about them.
+
+The tab's **underlying row** reads price and change from the snapshot, and the
+rest — the day's open/high/low and the 30-day ATM vol — from
+`underlying_stats`, asked only while the tab is shown.
+`MarketService::day_range` asks the provider the snapshot's spot came from and
+no other; `atm_quotes` asks the option ladder for a few strikes of one or two
+expirations. Both are cached for one refresh interval, dropped on a symbol
+switch or a time-travel move, and never touch the snapshot, its cache or a
+provider's spot health: a missing one is a dash.
+
 ### The ticket as thinkorswim orders
 
 The ticket's **Orders** block lists the model as order lines a trader pastes
@@ -345,7 +364,8 @@ for one reason: **every line it writes is round-trip tested through
 `tos_order::parse`** — the line must parse back to the same signed legs,
 side, strategy, quantity and price with no warnings, and the orders' legs
 must sum back to the netted input (unit tests per strategy, plus a proptest
-over random bags). The parser's hard-won grammar is the oracle; there is no
+over random bags). Shares are a line of their own (`render_stock`, read back by
+`parse_stock`); index units get a note instead. The parser's hard-won grammar is the oracle; there is no
 second implementation of it in TypeScript. The SPA renders the lines and
 copies them: in the desktop app through the `copy_text` command (`arboard`
 on a worker thread — the webview's `navigator.clipboard` cannot be relied

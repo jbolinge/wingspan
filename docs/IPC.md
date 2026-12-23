@@ -180,7 +180,9 @@ flat. The quotes are asked for on demand and are not the snapshot's. It is
 not VIX. Under time travel it is that instant's.
 
 Both are kept for one market refresh interval. A missing one is `null`, never
-an error, a provider health change or a `degraded` sentence. Errors: 400
+an error or a `degraded` sentence. A failed range changes no provider's health;
+a failed live quote request for the IV is recorded in the option provider's, as
+an `option_chain` one is. Errors: 400
 `bad-request` for an `underlying` that is not the active one or its product
 ("a quote must be on SPX or XSP, not AAPL"), then 503 `no-market-data` with no
 snapshot.

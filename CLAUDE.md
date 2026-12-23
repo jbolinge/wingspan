@@ -57,6 +57,10 @@ provider specs and the golden acceptance numbers.
 - XSP is priced off its own quotes, per leg; SPXW ÷ 10 (`pricing_proxy`) is
   only the fallback and is always reported (`priced_from`). An XSP quote must
   never reach the SPX curve or surface.
+- Units of the underlying (shares, index units) are `Instrument::Units`,
+  multiplier 1; on the wire they live in `units` / `model_units`, never in a
+  `legs` list or a `contract` field. Index units have no order line. A Legs cell with a digit
+  in it can never read as a unit row.
 - The active symbol is server state (`AppState::set_underlying`: fetch, then
   commit). An e2e spec that switches it puts SPX back in `afterEach`.
 - Warnings are data (see `Warning` in core), surfaced in the UI — never panic
