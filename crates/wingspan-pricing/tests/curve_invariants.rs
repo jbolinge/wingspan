@@ -119,6 +119,7 @@ fn expiry_line_is_piecewise_linear_when_every_leg_expires() {
         ],
         net_cash_flow: rust_decimal::Decimal::from(-1500),
         fees: rust_decimal::Decimal::from(3),
+        units: Vec::new(),
     }];
     let graph = risk_graph::compute(
         &book,
@@ -336,6 +337,7 @@ fn probability_and_bands_are_sane() {
         )],
         net_cash_flow: rust_decimal::Decimal::from(700_000),
         fees: rust_decimal::Decimal::ZERO,
+        units: Vec::new(),
     }];
     let graph = risk_graph::compute(&sure_thing, &v, &RiskGraphSpec::default()).unwrap();
     assert_relative_eq!(graph.pop.unwrap(), 1.0, epsilon = 1e-9);

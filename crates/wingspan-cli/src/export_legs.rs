@@ -93,8 +93,8 @@ pub fn to_csv(rows: &[LegRow]) -> String {
             money(row.mark),
             row.status.clone().unwrap_or_default(),
             format!("{:.2}", row.fees),
-            row.contract.expiry.format("%Y-%m-%d").to_string(),
-            row.contract.to_tos_code(),
+            date(row.contract.expiry()),
+            row.contract.code(),
             row.structure.clone().unwrap_or_default(),
             key(row),
         ];

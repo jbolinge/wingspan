@@ -21,8 +21,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use wingspan_core::contract::OptionContract;
 
-use crate::position::{Position, PositionLeg};
-use crate::valuation::Valuation;
+use crate::position::{Position, PositionLeg, UnitLeg};
+use crate::valuation::{unit_ratio, Valuation};
 use crate::VOL_POINT;
 
 /// The four greeks the UI shows.
@@ -224,6 +224,19 @@ pub fn position_greeks(
 #[must_use]
 pub fn position_greeks_now(v: &Valuation<'_>, legs: &[PositionLeg]) -> Greeks {
     position_greeks(v, legs, v.spot, v.now, 0.0)
+}
+
+/// Greeks of unit holdings in the group's points: delta `Σ qty / ratio` (an
+/// XSP unit is a tenth of an SPX one), everything else zero.
+#[must_use]
+pub fn unit_greeks(units: &[UnitLeg]) -> Greeks {
+    Greeks {
+        delta: units
+            .iter()
+            .map(|u| f64::from(u.qty) / unit_ratio(&u.underlying))
+            .sum(),
+        ..Greeks::ZERO
+    }
 }
 
 /// Greeks for a whole book in today's market.

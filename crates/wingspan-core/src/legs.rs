@@ -21,7 +21,7 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 
 use crate::book::Book;
-use crate::contract::{group_of, OptionContract};
+use crate::contract::{group_of, Instrument, OptionContract};
 use crate::order::{Fees, OrderStatus};
 pub use crate::position::{LegEvent, Phase};
 use crate::position::{MarkSource, MarkTable, TradePosition};
@@ -63,7 +63,8 @@ pub struct LegRow {
     pub instance_no: Option<u32>,
     /// The `Key` column's ISO date — the trade instance's open date.
     pub instance: Option<NaiveDate>,
-    pub contract: OptionContract,
+    /// An option contract, or units of the underlying itself.
+    pub contract: Instrument,
     /// Signed: `+` bought to open, `-` sold to open.
     pub qty: i32,
     pub opened_on: Option<NaiveDate>,
@@ -187,7 +188,7 @@ fn group_rows(
         let key = (
             row.trade.clone(),
             instance_key(row),
-            group_of(&row.contract.underlying).to_string(),
+            group_of(row.contract.underlying()).to_string(),
         );
         if let Some(&i) = index.get(&key) {
             groups[i].rows.push(at);
@@ -578,7 +579,7 @@ pub fn mark_table(rows: &[LegRow]) -> MarkTable {
     let mut map: BTreeMap<String, Decimal> = BTreeMap::new();
     for row in rows {
         if let Some(mark) = row.mark {
-            map.insert(row.contract.to_tos_code(), mark);
+            map.insert(row.contract.code(), mark);
         }
     }
     MarkTable(map)
@@ -697,7 +698,7 @@ pub fn from_book(book: &Book) -> Vec<LegRow> {
                     trade: t.trade.name.clone(),
                     instance_no: Some(instance_no),
                     instance: Some(t.trade.opened_on),
-                    contract: entry.contract.clone(),
+                    contract: entry.contract.clone().into(),
                     qty: closed_signed,
                     opened_on: Some(lot.opened_on),
                     open_price: lot.open_price,
@@ -738,7 +739,7 @@ pub fn from_book(book: &Book) -> Vec<LegRow> {
                     trade: t.trade.name.clone(),
                     instance_no: Some(instance_no),
                     instance: Some(t.trade.opened_on),
-                    contract: contract.clone(),
+                    contract: contract.clone().into(),
                     qty: lot.qty,
                     opened_on: Some(lot.opened_on),
                     open_price: lot.open_price,

@@ -47,7 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{NaiveDate, NaiveDateTime};
 use rust_decimal::{Decimal, RoundingStrategy};
 
-use crate::contract::{group_of, OptionContract};
+use crate::contract::{group_of, is_index, Instrument, OptionContract};
 use crate::legs::{self, LegRow, LegSourceInfo};
 use crate::sheet::{self, Column, HeaderLayout, RowOrigin};
 use crate::warning::Severity;
@@ -86,6 +86,8 @@ pub struct CommitFees {
     pub per_contract_xsp: Decimal,
     /// Everything else: stocks, ETFs, NDX and RUT.
     pub per_contract_other: Decimal,
+    /// One share of a stock or ETF. An index unit costs nothing.
+    pub per_share: Decimal,
 }
 
 impl CommitFees {
@@ -96,6 +98,17 @@ impl CommitFees {
             "SPX" => self.per_contract,
             "XSP" => self.per_contract_xsp,
             _ => self.per_contract_other,
+        }
+    }
+
+    /// The fee for one of `instrument`: [`for_contract`](Self::for_contract)
+    /// for an option, `per_share` for a stock, nothing for an index unit.
+    #[must_use]
+    pub fn for_instrument(&self, instrument: &Instrument) -> Decimal {
+        match instrument {
+            Instrument::Option(contract) => self.for_contract(contract),
+            Instrument::Units(symbol) if is_index(symbol) => Decimal::ZERO,
+            Instrument::Units(_) => self.per_share,
         }
     }
 }
@@ -110,7 +123,7 @@ fn with_article(symbol: &str) -> String {
 /// One netted leg with the price it is booked at.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CommitLeg {
-    pub contract: OptionContract,
+    pub contract: Instrument,
     /// Signed: `+` buys, `-` sells.
     pub qty: i32,
     /// Per contract, in the contract's own dollars; never negative.
@@ -324,7 +337,7 @@ struct Closing {
 
 /// An opening: signed quantity of a contract.
 struct Opening {
-    contract: OptionContract,
+    contract: Instrument,
     qty: i32,
     price: Decimal,
 }
@@ -348,8 +361,7 @@ fn open_positions(rows: &[LegRow], ids: &[String]) -> BTreeMap<(String, String),
     let mut map: BTreeMap<(String, String), i64> = BTreeMap::new();
     for (row, id) in rows.iter().zip(ids) {
         if row.closed_on.is_none() {
-            *map.entry((id.clone(), row.contract.to_tos_code()))
-                .or_default() += i64::from(row.qty);
+            *map.entry((id.clone(), row.contract.code())).or_default() += i64::from(row.qty);
         }
     }
     map.retain(|_, q| *q != 0);
@@ -361,6 +373,15 @@ fn open_positions(rows: &[LegRow], ids: &[String]) -> BTreeMap<(String, String),
 #[must_use]
 pub fn is_expired(contract: &OptionContract, today: NaiveDate) -> bool {
     contract.expiry < today
+}
+
+/// The expiry of an instrument that [has expired](is_expired); `None` for a
+/// live contract and for units, which never expire.
+fn past_expiry(instrument: &Instrument, today: NaiveDate) -> Option<NaiveDate> {
+    instrument
+        .as_option()
+        .filter(|contract| is_expired(contract, today))
+        .map(|contract| contract.expiry)
 }
 
 fn info_for(today: NaiveDate) -> LegSourceInfo {
@@ -417,26 +438,18 @@ fn verify(
 
 /// The fee a close adds per contract: the account's, or nothing for an
 /// expired contract — an expiration is not a trade.
-fn close_fee_per_contract(
-    fees: &CommitFees,
-    contract: &OptionContract,
-    today: NaiveDate,
-) -> Decimal {
-    if is_expired(contract, today) {
+fn close_fee_per_contract(fees: &CommitFees, contract: &Instrument, today: NaiveDate) -> Decimal {
+    if past_expiry(contract, today).is_some() {
         Decimal::ZERO
     } else {
-        fees.for_contract(contract)
+        fees.for_instrument(contract)
     }
 }
 
 /// The `Closed` date a close writes: today, or the expiry of an expired
 /// contract — the day it settled, which is when its P&L was realised.
-fn close_date(contract: &OptionContract, today: NaiveDate) -> NaiveDate {
-    if is_expired(contract, today) {
-        contract.expiry
-    } else {
-        today
-    }
+fn close_date(contract: &Instrument, today: NaiveDate) -> NaiveDate {
+    past_expiry(contract, today).unwrap_or(today)
 }
 
 /// A record's `Key` with the close's instant as field 4: padded to four
@@ -603,23 +616,23 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
         if leg.qty == 0 {
             return Err(CommitError::Invalid("a leg has no quantity".to_string()));
         }
-        if leg.contract.multiplier != 100 {
+        if leg.contract.as_option().is_some() && leg.contract.multiplier() != 100 {
             return Err(CommitError::Invalid(format!(
                 "{} has multiplier {}; a Legs row cannot carry one other than 100",
-                leg.contract.to_tos_code(),
-                leg.contract.multiplier
+                leg.contract.code(),
+                leg.contract.multiplier()
             )));
         }
         if leg.price < Decimal::ZERO {
             return Err(CommitError::Invalid(format!(
                 "{} has a negative price",
-                leg.contract.to_tos_code()
+                leg.contract.code()
             )));
         }
-        if !seen.insert(leg.contract.to_tos_code()) {
+        if !seen.insert(leg.contract.code()) {
             return Err(CommitError::Invalid(format!(
                 "{} appears twice; net the legs first",
-                leg.contract.to_tos_code()
+                leg.contract.code()
             )));
         }
     }
@@ -661,36 +674,33 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     let mut closings: Vec<Closing> = Vec::new();
     let mut openings: Vec<Opening> = Vec::new();
     for leg in &input.legs {
-        let code = leg.contract.to_tos_code();
+        let code = leg.contract.code();
         let mut candidates: Vec<usize> = selected_rows
             .iter()
             .copied()
             .filter(|&i| {
                 let row = &rows[i];
                 row.closed_on.is_none()
-                    && row.contract.to_tos_code() == code
+                    && row.contract.code() == code
                     && row.qty.signum() == -leg.qty.signum()
             })
             .collect();
         candidates.sort_by_key(|&i| (rows[i].opened_on, rows[i].instant, i));
-        let expired = is_expired(&leg.contract, today);
+        let expired = past_expiry(&leg.contract, today);
         let mut remaining = leg.qty.unsigned_abs();
         for i in candidates {
             if remaining == 0 {
                 break;
             }
-            if expired
-                && rows[i]
-                    .opened_on
-                    .is_some_and(|opened| opened > leg.contract.expiry)
+            if let Some((expiry, opened)) = expired
+                .zip(rows[i].opened_on)
+                .filter(|(expiry, opened)| opened > expiry)
             {
                 // Its Closed date (the expiry) would come before its Opened
                 // date: a hand-edited row the book cannot make sense of.
                 return Err(CommitError::Invalid(format!(
-                    "{code} expired on {}, before the row opened on {} that it would close; fix \
-                     that row's Opened date first",
-                    leg.contract.expiry,
-                    rows[i].opened_on.unwrap_or(leg.contract.expiry)
+                    "{code} expired on {expiry}, before the row opened on {opened} that it would \
+                     close; fix that row's Opened date first"
                 )));
             }
             let held = rows[i].qty.unsigned_abs();
@@ -701,11 +711,10 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             });
             remaining -= k;
         }
-        if remaining > 0 && expired {
+        if let Some(expiry) = expired.filter(|_| remaining > 0) {
             return Err(CommitError::Invalid(format!(
-                "{code} expired on {}: an expired contract can only close what the chosen \
+                "{code} expired on {expiry}: an expired contract can only close what the chosen \
                  trades hold open, and {remaining} of its {} would open a new position",
-                leg.contract.expiry,
                 leg.qty.unsigned_abs()
             )));
         }
@@ -723,7 +732,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     // book splits a trade that spans two, so the read-back would disagree).
     let opening_groups: BTreeSet<&str> = openings
         .iter()
-        .map(|o| group_of(&o.contract.underlying))
+        .map(|o| group_of(o.contract.underlying()))
         .collect();
     if opening_groups.len() > 1 {
         return Err(CommitError::Invalid(format!(
@@ -741,7 +750,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     } else if let Some(name) = &new_name {
         let id = crate::trade::Trade::slug(name, today);
         if let Some(at) = ids.iter().position(|existing| *existing == id) {
-            let group = group_of(&rows[at].contract.underlying);
+            let group = group_of(rows[at].contract.underlying());
             if group != opening_group {
                 return Err(CommitError::Invalid(format!(
                     "a trade `{id}` already exists on {group}; give the {opening_group} legs \
@@ -767,7 +776,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             .iter()
             .position(|id| *id == selected[0])
             .unwrap_or_default();
-        let group = group_of(&rows[first].contract.underlying);
+        let group = group_of(rows[first].contract.underlying());
         if group != opening_group {
             return Err(CommitError::Invalid(format!(
                 "{:?} is {} trade; give the {opening_group} legs a new trade name",
@@ -793,7 +802,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     let price_of: BTreeMap<String, Decimal> = input
         .legs
         .iter()
-        .map(|l| (l.contract.to_tos_code(), l.price))
+        .map(|l| (l.contract.code(), l.price))
         .collect();
     let mut rows_split = 0;
     for closing in &closings {
@@ -811,7 +820,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
         if closing.k < row.qty.abs() {
             rows_split += 1;
         }
-        let code = row.contract.to_tos_code();
+        let code = row.contract.code();
         let k = u32::try_from(closing.k).unwrap_or_default();
         closes.push((
             record,
@@ -851,9 +860,9 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
                 FillSide::Sell
             },
             qty,
-            tos_code: opening.contract.to_tos_code(),
+            tos_code: opening.contract.code(),
             price: opening.price,
-            fees: Decimal::from(qty) * input.fees.for_contract(&opening.contract),
+            fees: Decimal::from(qty) * input.fees.for_instrument(&opening.contract),
             date: today,
         });
     }
@@ -883,7 +892,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
         let close_fee =
             Decimal::from(k) * close_fee_per_contract(&input.fees, &row.contract, today);
         let price = price_of
-            .get(&row.contract.to_tos_code())
+            .get(&row.contract.code())
             .copied()
             .unwrap_or_default();
         let original: Vec<String> = records[r].iter().map(str::to_string).collect();
@@ -894,7 +903,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
         // expiration is not a fill at a time: it stays date-only. The
         // still-open remainder of a split (`rest` below) keeps the original
         // Key.
-        if !is_expired(&row.contract, today) {
+        if past_expiry(&row.contract, today).is_none() {
             let key_idx = need(Column::Key);
             let key = original.get(key_idx).map_or("", String::as_str);
             if let Some(stamped) = key_with_close(key, &close_stamp) {
@@ -978,7 +987,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     for opening in &openings {
         let mut cells = vec![String::new(); layout.width];
         let qty = opening.qty.unsigned_abs();
-        let fee = Decimal::from(qty) * input.fees.for_contract(&opening.contract);
+        let fee = Decimal::from(qty) * input.fees.for_instrument(&opening.contract);
         set(&mut cells, need(Column::InstanceNo), number_cell.clone());
         set(&mut cells, need(Column::Trade), trade_cell.clone());
         set(
@@ -994,11 +1003,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             fmt_price(opening.price),
         );
         set(&mut cells, need(Column::Fees), fmt_cents(fee));
-        set(
-            &mut cells,
-            need(Column::Occ),
-            opening.contract.to_tos_code(),
-        );
+        set(&mut cells, need(Column::Occ), opening.contract.code());
         if let Some(i) = status_col {
             set(&mut cells, i, "Open".to_string());
         }
@@ -1006,7 +1011,11 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             set(
                 &mut cells,
                 i,
-                opening.contract.expiry.format("%Y-%m-%d").to_string(),
+                opening
+                    .contract
+                    .expiry()
+                    .map(|expiry| expiry.format("%Y-%m-%d").to_string())
+                    .unwrap_or_default(),
             );
         }
         if let Some(key) = &key_prefix {
@@ -1025,12 +1034,12 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     for closing in &closings {
         let row = &rows[closing.row];
         *expected
-            .entry((ids[closing.row].clone(), row.contract.to_tos_code()))
+            .entry((ids[closing.row].clone(), row.contract.code()))
             .or_default() -= i64::from(closing.k) * i64::from(row.qty.signum());
     }
     for opening in &openings {
         *expected
-            .entry((target_id.clone(), opening.contract.to_tos_code()))
+            .entry((target_id.clone(), opening.contract.code()))
             .or_default() += i64::from(opening.qty);
     }
     expected.retain(|_, q| *q != 0);
@@ -1092,12 +1101,13 @@ mod tests {
             per_contract: dec!(1.26),
             per_contract_xsp: dec!(0.70),
             per_contract_other: dec!(0.65),
+            per_share: Decimal::ZERO,
         }
     }
 
     fn leg(code: &str, qty: i32, price: Decimal) -> CommitLeg {
         CommitLeg {
-            contract: contract(code),
+            contract: contract(code).into(),
             qty,
             price,
         }
@@ -1416,7 +1426,11 @@ mod tests {
         i.legs = vec![leg(IC, 1, dec!(1)), leg(IC, 1, dec!(1))];
         assert!(matches!(plan(&i), Err(CommitError::Invalid(_))));
         let mut odd = leg(IC, 1, dec!(1));
-        odd.contract.multiplier = 10;
+        odd.contract = OptionContract {
+            multiplier: 10,
+            ..contract(IC)
+        }
+        .into();
         i.legs = vec![odd];
         assert!(matches!(plan(&i), Err(CommitError::Invalid(_))));
     }
@@ -1996,7 +2010,7 @@ mod properties {
     fn total_by_contract(rows: &[LegRow]) -> BTreeMap<String, i64> {
         let mut m = BTreeMap::new();
         for r in rows.iter().filter(|r| r.closed_on.is_none()) {
-            *m.entry(r.contract.to_tos_code()).or_insert(0i64) += i64::from(r.qty);
+            *m.entry(r.contract.code()).or_insert(0i64) += i64::from(r.qty);
         }
         m.retain(|_, q| *q != 0);
         m
@@ -2070,7 +2084,7 @@ mod properties {
                 .iter()
                 .filter(|(_, (q, _))| *q != 0)
                 .map(|(c, (q, p))| CommitLeg {
-                    contract: OptionContract::from_tos_code_any(MIXED[*c].0, 100).unwrap(),
+                    contract: OptionContract::from_tos_code_any(MIXED[*c].0, 100).unwrap().into(),
                     qty: *q,
                     price: *p,
                 })
@@ -2102,7 +2116,7 @@ mod properties {
                 new_trade_name: name_it.then(|| "Fresh".to_string()),
                 today,
                 instant: today.and_hms_opt(9, 0, 0).unwrap(),
-                fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70), per_contract_other: dec!(0.65) },
+                fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70), per_contract_other: dec!(0.65), per_share: Decimal::ZERO },
                 refuse_later_activity: false,
             };
             let plan = match plan(&input) {
@@ -2137,13 +2151,13 @@ mod properties {
             prop_assert_eq!(summary.rows_skipped, 0);
             let mut expected = total_by_contract(&old_rows);
             for l in &legs {
-                *expected.entry(l.contract.to_tos_code()).or_insert(0) += i64::from(l.qty);
+                *expected.entry(l.contract.code()).or_insert(0) += i64::from(l.qty);
             }
             expected.retain(|_, q| *q != 0);
             prop_assert_eq!(total_by_contract(&new_rows), expected);
             for row in &new_rows {
                 if let Some(closed) = row.closed_on {
-                    let want = if row.contract.expiry < today { row.contract.expiry } else { today };
+                    let want = row.contract.expiry().filter(|e| *e < today).unwrap_or(today);
                     prop_assert_eq!(closed, want);
                 }
             }
@@ -2193,7 +2207,7 @@ mod properties {
                     .iter()
                     .filter(|(_, (q, _))| *q != 0)
                     .map(|(c, (q, p))| CommitLeg {
-                        contract: OptionContract::from_tos_code_any(CODES[*c], 100).unwrap(),
+                        contract: OptionContract::from_tos_code_any(CODES[*c], 100).unwrap().into(),
                         qty: *q,
                         price: *p,
                     })
@@ -2218,7 +2232,7 @@ mod properties {
                     new_trade_name: None,
                     today: NaiveDate::from_ymd_opt(2026, 12, 11).unwrap(),
                     instant: NaiveDate::from_ymd_opt(2026, 12, 11).unwrap().and_hms_opt(9, 0, 0).unwrap(),
-                    fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70), per_contract_other: dec!(0.65) },
+                    fees: CommitFees { per_contract: dec!(1.26), per_contract_xsp: dec!(0.70), per_contract_other: dec!(0.65), per_share: Decimal::ZERO },
                     refuse_later_activity: false,
                 };
                 match step.mode {
@@ -2241,7 +2255,7 @@ mod properties {
                 prop_assert_eq!(new_summary.rows_skipped, 0);
                 let mut expected = total_by_contract(&old_rows);
                 for l in &legs {
-                    *expected.entry(l.contract.to_tos_code()).or_insert(0) += i64::from(l.qty);
+                    *expected.entry(l.contract.code()).or_insert(0) += i64::from(l.qty);
                 }
                 expected.retain(|_, q| *q != 0);
                 prop_assert_eq!(total_by_contract(&new_rows), expected);

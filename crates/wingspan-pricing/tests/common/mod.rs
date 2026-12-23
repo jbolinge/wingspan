@@ -160,6 +160,7 @@ pub fn book() -> Vec<Position> {
         // 2 x (310 - 2 x 215 + 150) x 100 = -6000 debit
         net_cash_flow: dec(-6000.00),
         fees: dec(7.80),
+        units: Vec::new(),
     };
     let diagonal = Position {
         id: "bsh-2026-07-14".to_string(),
@@ -170,6 +171,7 @@ pub fn book() -> Vec<Position> {
         // (300.00 - 25.00) x 100 = -27 500 debit
         net_cash_flow: dec(-27500.00),
         fees: dec(3.78),
+        units: Vec::new(),
     };
     vec![butterfly, diagonal]
 }

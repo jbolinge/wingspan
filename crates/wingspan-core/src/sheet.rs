@@ -688,7 +688,7 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
             trade: trade_cell.to_string(),
             instance_no,
             instance,
-            contract,
+            contract: contract.into(),
             qty,
             opened_on,
             open_price,

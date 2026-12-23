@@ -16,7 +16,7 @@ use wingspan_core::market::{MarketSnapshot, OptionQuote};
 use crate::forward::{is_main_quote, ForwardCurve};
 use crate::iv::IvError;
 use crate::time::DayCount;
-use crate::{clamp_vol, iv, PricingWarning, VOL_MAX, VOL_MIN};
+use crate::{clamp_vol, iv, PricingParams, PricingWarning, VOL_MAX, VOL_MIN};
 
 /// How far past the better side's strike, as a fraction of spot, the other
 /// right may sit and still be blended into [`VolSurface::atm_iv`]. Wide enough
@@ -597,6 +597,30 @@ impl VolSurface {
 /// One end of a smile bracket: the point's strike and its solve.
 type SmileEnd<'a> = Option<(f64, &'a SolvedIv)>;
 
+/// An at-the-money vol at a fixed number of calendar days.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstantMaturityIv {
+    pub iv: f64,
+    /// The one or two expirations it was read or interpolated from.
+    pub expiries: Vec<NaiveDate>,
+}
+
+/// The at-the-money vol of `product` at `days` calendar days, from `quotes`
+/// on the expirations either side. `spot` is in the product's own points.
+///
+/// A1: not written yet; always `None`.
+#[must_use]
+pub fn constant_maturity_iv(
+    _as_of: DateTime<Utc>,
+    _product: &str,
+    _spot: f64,
+    _quotes: &[OptionQuote],
+    _params: &PricingParams,
+    _days: u32,
+) -> Option<ConstantMaturityIv> {
+    None
+}
+
 /// A real solve, not a vol pinned to a solver bound.
 fn measured(p: &SolvedIv) -> bool {
     !matches!(p.source, IvSource::ClampedLow | IvSource::ClampedHigh)
@@ -652,8 +676,6 @@ mod tests {
     use rust_decimal_macros::dec;
     use wingspan_core::contract::Settlement;
     use wingspan_core::market::UnderlyingQuote;
-
-    use crate::PricingParams;
 
     fn now() -> DateTime<Utc> {
         Utc.with_ymd_and_hms(2026, 8, 31, 17, 0, 0).unwrap()

@@ -290,6 +290,7 @@ impl BookState {
                     legs,
                     net_cash_flow: assembled.position.net_cash_flow,
                     fees: assembled.position.fees_total(),
+                    units: Vec::new(),
                 },
             );
         }
@@ -1112,7 +1113,7 @@ fn trade_groups(options: &AppOptions, retained: Option<&Retained>) -> BTreeMap<S
     wingspan_core::legs::trade_ids(&rows, valuation_date_for(options, None))
         .into_iter()
         .zip(&rows)
-        .map(|(id, row)| (id, group_of(&row.contract.underlying).to_string()))
+        .map(|(id, row)| (id, group_of(row.contract.underlying()).to_string()))
         .collect()
 }
 
@@ -1718,6 +1719,7 @@ impl AppState {
             per_contract: account.fee_per_contract,
             per_contract_xsp: account.fee_per_contract_xsp,
             per_contract_other: account.fee_per_contract_other,
+            per_share: Decimal::ZERO,
         };
         let planned = |legs: Vec<wingspan_core::commit::CommitLeg>| {
             wingspan_core::commit::plan(&wingspan_core::commit::CommitInput {
@@ -1736,7 +1738,7 @@ impl AppState {
             .map_err(|err| commit_problem(err, travelling))
         };
         let leg_at = |leg: &JobLeg, price: Decimal| wingspan_core::commit::CommitLeg {
-            contract: leg.contract.clone(),
+            contract: leg.contract.clone().into(),
             qty: leg.qty,
             price,
         };

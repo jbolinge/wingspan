@@ -361,8 +361,8 @@ fn an_expiry_disagreement_keeps_the_row_and_the_code_wins() {
     let (rows, _, warnings) = parse_csv(csv, RowOrigin::Csv);
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        rows[0].contract.expiry,
-        NaiveDate::from_ymd_opt(2027, 2, 19).unwrap()
+        rows[0].contract.expiry(),
+        NaiveDate::from_ymd_opt(2027, 2, 19)
     );
     let disagreements: Vec<_> = warnings
         .iter()
@@ -480,10 +480,10 @@ fn a_21_character_osi_code_parses() {
     let csv = "Trade,Side,Qty,OCC Symbol\nM1,BUY,1,SPX   270219P07325000\n";
     let (rows, _, warnings) = parse_csv(csv, RowOrigin::Csv);
     assert_eq!(rows.len(), 1, "{warnings:?}");
-    assert_eq!(rows[0].contract.strike, dec!(7325));
+    assert_eq!(rows[0].contract.as_option().unwrap().strike, dec!(7325));
     assert_eq!(
-        rows[0].contract.expiry,
-        NaiveDate::from_ymd_opt(2027, 2, 19).unwrap()
+        rows[0].contract.expiry(),
+        NaiveDate::from_ymd_opt(2027, 2, 19)
     );
 }
 
@@ -501,14 +501,14 @@ fn an_xsp_row_parses_into_an_xsp_contract() {
     assert_eq!(rows.len(), 3, "{warnings:?}");
     assert_eq!(summary.rows_skipped, 0);
     assert_eq!(count(&warnings, "sheet_row_skipped"), 0, "{warnings:?}");
-    let x = &rows[0].contract;
+    let x = rows[0].contract.as_option().unwrap();
     assert_eq!((x.underlying.as_str(), x.root.as_str()), ("XSP", "XSP"));
     assert_eq!(x.settlement, Settlement::Pm);
     assert_eq!(x.strike, dec!(650));
     assert_eq!(x.to_tos_code(), "XSP261218P650");
-    assert_eq!(rows[1].contract.underlying, "SPX");
-    assert_eq!(rows[2].contract.underlying, "XSP");
-    assert_eq!(rows[2].contract.strike, dec!(652.5));
+    assert_eq!(rows[1].contract.underlying(), "SPX");
+    assert_eq!(rows[2].contract.underlying(), "XSP");
+    assert_eq!(rows[2].contract.as_option().unwrap().strike, dec!(652.5));
 }
 
 // 26c. A reserved root (`XSPW` does not exist) skips with the new text.
@@ -540,7 +540,7 @@ fn equity_rows_parse_and_unmodeled_roots_skip() {
                D,BUY,1,AAPL1270115C200\n\
                E,BUY,1,VIX270120C20\n";
     let (rows, summary, warnings) = parse_csv(csv, RowOrigin::Csv);
-    let codes: Vec<String> = rows.iter().map(|r| r.contract.to_tos_code()).collect();
+    let codes: Vec<String> = rows.iter().map(|r| r.contract.code()).collect();
     assert_eq!(
         codes,
         [
@@ -550,8 +550,10 @@ fn equity_rows_parse_and_unmodeled_roots_skip() {
             "AAPL270115C200"
         ]
     );
-    assert_eq!(rows[2].contract.underlying, "NDX");
-    assert!(rows.iter().all(|r| r.contract.settlement == Settlement::Pm));
+    assert_eq!(rows[2].contract.underlying(), "NDX");
+    assert!(rows
+        .iter()
+        .all(|r| r.contract.as_option().unwrap().settlement == Settlement::Pm));
     assert_eq!(summary.rows_skipped, 2);
     assert!(warnings
         .iter()

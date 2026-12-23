@@ -29,6 +29,7 @@ use crate::dates::{parse_expiry, parse_us_datetime, ExpirySpec};
 use crate::error::ParseError;
 use crate::order::{DateHint, Order, OrderStatus, Side};
 use crate::strategy::{self, Strategy};
+use crate::tos_format::StockOrder;
 use crate::warning::Warning;
 
 /// Order-type tokens TOS puts in the tail.
@@ -61,6 +62,15 @@ const MAX_RATIO: u32 = 1_000;
 /// [`parse_with_warnings`] to keep them.
 pub fn parse(line: &str) -> Result<Order, ParseError> {
     parse_with_warnings(line).map(|(order, _)| order)
+}
+
+/// Parse the stock line [`render_stock`](crate::tos_format::render_stock)
+/// writes. Deliberately not reached from [`parse`]: a stock line in a trade
+/// file stays an error.
+///
+/// A1: not written yet; every line is refused.
+pub fn parse_stock(line: &str) -> Result<(StockOrder, Option<Decimal>), ParseError> {
+    Err(ParseError::new("stock order lines are not parsed yet").with_token(line))
 }
 
 /// Parse one TOS order string, keeping the warnings raised on the way.

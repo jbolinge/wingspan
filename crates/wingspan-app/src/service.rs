@@ -1574,11 +1574,13 @@ fn commit_response(done: &CommitDone) -> dto::CommitModelResponse {
         legs: done
             .priced
             .iter()
-            .map(|(leg, source)| dto::CommitPricedLegDto {
-                contract: dto::ContractDto::of(&leg.contract),
-                qty: leg.qty,
-                price: dto::money(leg.price),
-                price_source: *source,
+            .filter_map(|(leg, source)| {
+                Some(dto::CommitPricedLegDto {
+                    contract: dto::ContractDto::of(leg.contract.as_option()?),
+                    qty: leg.qty,
+                    price: dto::money(leg.price),
+                    price_source: *source,
+                })
             })
             .collect(),
         lines: plan

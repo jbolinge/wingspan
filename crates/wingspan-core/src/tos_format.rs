@@ -125,6 +125,26 @@ pub struct TosOrder {
     pub legs: Vec<(OptionContract, i32)>,
 }
 
+/// An order for shares of a stock or ETF.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockOrder {
+    pub side: Side,
+    /// Shares, `> 0`; written `+n` for a buy and `-n` for a sell.
+    pub qty: u32,
+    pub symbol: String,
+}
+
+/// `BUY +100 AAPL @343.50 LMT`; without a price, no `@… LMT` clause.
+#[must_use]
+pub fn render_stock(order: &StockOrder, price: Option<Decimal>) -> String {
+    let (side, sign) = match order.side {
+        Side::Buy => ("BUY", '+'),
+        Side::Sell => ("SELL", '-'),
+    };
+    let limit = price.map_or_else(String::new, |p| format!(" @{} LMT", fmt_price(p)));
+    format!("{side} {sign}{} {}{limit}", order.qty, order.symbol)
+}
+
 /// The order [`group`] tries strategies in, highest priority first, and
 /// the order its output is sorted in. `RatioButterfly` and `BackRatio` are
 /// deliberately absent: an unbalanced position is decomposed into named 1:1

@@ -35,9 +35,9 @@ use std::collections::BTreeMap;
 
 use chrono::{NaiveDate, NaiveDateTime};
 use rust_decimal::Decimal;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::contract::{OptionContract, DEFAULT_UNDERLYING};
+use crate::contract::{unit_noun, Instrument, OptionContract, DEFAULT_UNDERLYING};
 use crate::order::{Fees, Order, OrderSource, OrderStatus, QuarantineReason, Side};
 use crate::strategy::Strategy;
 use crate::trade::{Trade, TradeStatus};
@@ -63,6 +63,17 @@ impl PositionLeg {
     }
 }
 
+/// Net units of an underlying the trade still holds (shares, or index units).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitHolding {
+    /// The product: `AAPL`, `SPX`, `XSP`.
+    pub underlying: String,
+    /// Signed net quantity.
+    pub qty: i32,
+    /// Weighted-average entry price per unit; `None` when unpriced.
+    pub avg_cost: Option<Decimal>,
+}
+
 /// Which half of a leg's life an event is. `Open` sorts before `Close`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +85,7 @@ pub enum Phase {
 /// One side of one leg row, replayed through the cost book.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LegEvent {
-    pub contract: OptionContract,
+    pub contract: Instrument,
     /// Signed; the closing event carries the negation of the opening qty.
     pub qty: i32,
     /// `None` = unpriced: quantity only, zero cost basis, nothing banked.
@@ -131,6 +142,9 @@ pub struct TradePosition {
     pub dit: i64,
     /// Calendar days to the front expiry of the open legs.
     pub dte: Option<i64>,
+    /// Net units of the underlying, sorted by symbol; zero nets are dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<UnitHolding>,
 }
 
 impl TradePosition {
@@ -215,15 +229,20 @@ impl TradePosition {
         let mut opens: BTreeMap<OptionContract, i32> = BTreeMap::new();
 
         for event in &ordered {
+            // A1: the cost book is still keyed on option contracts. No parser
+            // produces a unit row yet, so nothing is dropped here.
+            let Instrument::Option(contract) = &event.contract else {
+                continue;
+            };
             if let Some(price) = event.price {
                 net_cash_flow -=
-                    price * Decimal::from(event.qty) * Decimal::from(event.contract.multiplier);
-                book.apply(&event.contract, event.qty, price);
+                    price * Decimal::from(event.qty) * Decimal::from(contract.multiplier);
+                book.apply(contract, event.qty, price);
             } else {
-                book.add_unpriced(&event.contract, event.qty);
+                book.add_unpriced(contract, event.qty);
             }
             if event.phase == Phase::Open {
-                *opens.entry(event.contract.clone()).or_insert(0) += event.qty;
+                *opens.entry(contract.clone()).or_insert(0) += event.qty;
             }
         }
 
@@ -390,6 +409,7 @@ fn finish_position(
         cost_basis: opening_cash.abs(),
         dit,
         dte,
+        units: Vec::new(),
     };
     (position, warnings)
 }
@@ -454,6 +474,11 @@ impl Pnl {
 /// statement's own `Mark` column is the offline fallback.
 pub trait MarkSource {
     fn mark(&self, contract: &OptionContract) -> Option<Decimal>;
+
+    /// The price of one unit of `underlying` itself, in its own points.
+    fn unit_mark(&self, _underlying: &str) -> Option<Decimal> {
+        None
+    }
 
     /// What an **expired** contract settled at, and on what evidence.
     ///
@@ -778,6 +803,19 @@ pub fn expiry_summary_of(dates: &[NaiveDate]) -> String {
             .collect::<Vec<_>>()
             .join("/")
     }
+}
+
+/// `100x AAPL shares · -1x AAPL 200C JAN27`: units first, then
+/// [`structure_from_legs`]. Zero quantities are dropped.
+#[must_use]
+pub fn structure_of(legs: &[(OptionContract, i32)], units: &[(String, i32)]) -> String {
+    units
+        .iter()
+        .filter(|(_, qty)| *qty != 0)
+        .map(|(symbol, qty)| format!("{qty}x {symbol} {}", unit_noun(symbol, i64::from(*qty))))
+        .chain(Some(structure_from_legs(legs)).filter(|text| !text.is_empty()))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 /// `-1x 8200C/7200P OCT26 · +2x 6625P FEB27` — a strike/expiry summary
@@ -1119,7 +1157,7 @@ mod tests {
         let trade = trade_fixture("IB", d, TradeStatus::Closed, Some(d));
         let events = vec![
             LegEvent {
-                contract: c(6800),
+                contract: c(6800).into(),
                 qty: 1,
                 price: Some(dec!(4.50)),
                 date: d,
@@ -1128,7 +1166,7 @@ mod tests {
                 row: 1,
             },
             LegEvent {
-                contract: c(6800),
+                contract: c(6800).into(),
                 qty: -1,
                 price: Some(dec!(6.00)),
                 date: d,
@@ -1148,7 +1186,7 @@ mod tests {
         let d = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
         let trade = trade_fixture("IB", d, TradeStatus::Open, None);
         let events = vec![LegEvent {
-            contract: c(6800),
+            contract: c(6800).into(),
             qty: 2,
             price: None,
             date: d,
@@ -1172,7 +1210,7 @@ mod tests {
         let trade = trade_fixture("IB", d1, TradeStatus::Closed, Some(d2));
         let events = vec![
             LegEvent {
-                contract: c(6800),
+                contract: c(6800).into(),
                 qty: 1,
                 price: Some(dec!(4.50)),
                 date: d1,
@@ -1181,7 +1219,7 @@ mod tests {
                 row: 1,
             },
             LegEvent {
-                contract: c(6800),
+                contract: c(6800).into(),
                 qty: -1,
                 price: None,
                 date: d2,
@@ -1206,7 +1244,7 @@ mod tests {
         let trade = trade_fixture("BSH", opened, TradeStatus::Open, None);
         let events = vec![
             LegEvent {
-                contract: c(5050),
+                contract: c(5050).into(),
                 qty: 1,
                 price: Some(dec!(4.90)),
                 date: opened,
@@ -1215,7 +1253,7 @@ mod tests {
                 row: 1,
             },
             LegEvent {
-                contract: c(5050),
+                contract: c(5050).into(),
                 qty: -1,
                 price: Some(dec!(0.57)),
                 date: rolled,
@@ -1224,7 +1262,7 @@ mod tests {
                 row: 2,
             },
             LegEvent {
-                contract: c(6800),
+                contract: c(6800).into(),
                 qty: 1,
                 price: Some(dec!(12.00)),
                 date: rolled,
@@ -1245,7 +1283,7 @@ mod tests {
         let trade = trade_fixture("IB", d, TradeStatus::Open, None);
         let events = vec![
             LegEvent {
-                contract: c(6800),
+                contract: c(6800).into(),
                 qty: 1,
                 price: Some(dec!(10)),
                 date: d,
@@ -1254,7 +1292,7 @@ mod tests {
                 row: 1,
             },
             LegEvent {
-                contract: c(6800),
+                contract: c(6800).into(),
                 qty: 3,
                 price: Some(dec!(12)),
                 date: d,
@@ -1275,7 +1313,7 @@ mod tests {
         let valuation = NaiveDate::from_ymd_opt(2026, 8, 31).unwrap();
         let trade = trade_fixture("IB", opened, TradeStatus::Open, None);
         let events = vec![LegEvent {
-            contract: c(6800), // expiry 2027-02-19
+            contract: c(6800).into(), // expiry 2027-02-19
             qty: 1,
             price: Some(dec!(5.00)),
             date: opened,
@@ -1294,7 +1332,7 @@ mod tests {
         let closed = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
         let trade = trade_fixture("IB", opened, TradeStatus::Closed, Some(closed));
         let events = vec![LegEvent {
-            contract: c(6800),
+            contract: c(6800).into(),
             qty: 1,
             price: Some(dec!(5.00)),
             date: opened,

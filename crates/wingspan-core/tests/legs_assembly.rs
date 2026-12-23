@@ -130,7 +130,7 @@ impl Row {
             trade: self.trade,
             instance_no: self.instance_no,
             instance: self.instance,
-            contract: self.contract,
+            contract: self.contract.into(),
             qty: self.qty,
             opened_on: self.opened_on,
             open_price: self.open_price,
