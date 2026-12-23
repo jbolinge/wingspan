@@ -104,6 +104,7 @@ impl PricingParams {
 /// Hard failures — the caller cannot get a number at all.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum PricingError {
+    /// Neither an option leg nor a unit of the underlying.
     #[error("no legs to price")]
     NoLegs,
     #[error("no implied vols are available for any leg")]

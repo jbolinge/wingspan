@@ -15,7 +15,7 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-use crate::contract::OptionContract;
+use crate::contract::{unit_noun, Instrument, OptionContract, SymbolError};
 use crate::legs::{LegOrigin, LegRow};
 use crate::statement::clean_decimal;
 use crate::warning::Warning;
@@ -518,6 +518,21 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
             });
             continue;
         };
+        let instrument = read_instrument(occ_cell);
+        // An option row's fraction is dropped, as it always was; dropping a
+        // share's would change what is held.
+        if let Ok(Instrument::Units(symbol)) = &instrument {
+            if !qty_raw.fract().is_zero() {
+                warnings.push(Warning::SheetRowSkipped {
+                    row,
+                    reason: format!(
+                        "a {} quantity must be a whole number, not {qty_cell}",
+                        unit_noun(symbol, 1)
+                    ),
+                });
+                continue;
+            }
+        }
         let qty_trunc = qty_raw.trunc();
         let Some(magnitude) = qty_trunc.abs().to_i32().filter(|m| *m != 0) else {
             warnings.push(Warning::SheetRowSkipped {
@@ -545,26 +560,23 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
 
         // The root names the underlying (`SPX`/`SPXW` -> SPX, `XSP` -> XSP,
         // `AAPL` -> AAPL).
-        let contract = match OptionContract::from_tos_code_any(occ_cell, 100) {
-            Ok(c) => c,
-            Err(tos_err) => {
-                let osi_attempt = if occ_cell.chars().count() == 21 {
-                    OptionContract::from_osi_any(occ_cell, 100).ok()
-                } else {
-                    None
-                };
-                if let Some(c) = osi_attempt {
-                    c
-                } else {
-                    warnings.push(Warning::SheetRowSkipped {
-                        row,
-                        reason: format!("not a supported option symbol: {tos_err}"),
-                    });
-                    continue;
-                }
+        let contract = match instrument {
+            Ok(instrument) => instrument,
+            Err(reason) => {
+                warnings.push(Warning::SheetRowSkipped { row, reason });
+                continue;
             }
         };
-        let contract_str = contract.to_tos_code();
+        let contract_str = contract.code();
+        let expiry_cell = cell(rec, found.get(&Column::Expiry));
+        if contract.as_units().is_some() && !expiry_cell.is_empty() {
+            // More likely an option code cut short than shares.
+            warnings.push(Warning::SheetRowSkipped {
+                row,
+                reason: format!("{contract_str} names no option but the row has an Expiry"),
+            });
+            continue;
+        }
 
         let closed_date = parse_date(cell(rec, found.get(&Column::Closed)));
         let open_price = clean_decimal(cell(rec, found.get(&Column::OpenPrice)));
@@ -580,7 +592,6 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
         let leg_cell = cell(rec, found.get(&Column::Leg));
         let label = (!leg_cell.is_empty()).then(|| leg_cell.to_string());
         let sheet_pnl = clean_decimal(cell(rec, found.get(&Column::Pnl)));
-        let expiry_cell = cell(rec, found.get(&Column::Expiry));
 
         let instance_no = clean_decimal(cell(rec, found.get(&Column::InstanceNo))).and_then(|d| {
             let t = d.trunc();
@@ -634,13 +645,13 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
             });
         }
 
-        if let Some(expiry_date) = parse_date(expiry_cell) {
-            if expiry_date != contract.expiry {
+        if let (Some(expiry_date), Some(expiry)) = (parse_date(expiry_cell), contract.expiry()) {
+            if expiry_date != expiry {
                 warnings.push(Warning::SheetValueDisagrees {
                     row,
                     column: "Expiry".into(),
                     sheet: expiry_cell.to_string(),
-                    derived: contract.expiry.to_string(),
+                    derived: expiry.to_string(),
                 });
             }
         }
@@ -661,7 +672,7 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
 
         if let (Some(sheet_pnl_val), Some(open)) = (sheet_pnl, open_price) {
             let sign = Decimal::from(qty.signum());
-            let mult = Decimal::from(contract.multiplier);
+            let mult = Decimal::from(contract.multiplier());
             let n = Decimal::from(magnitude);
             let computed = if let Some(close) = close_price {
                 Some((close - open) * n * mult * sign - fees)
@@ -688,7 +699,7 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
             trade: trade_cell.to_string(),
             instance_no,
             instance,
-            contract: contract.into(),
+            contract,
             qty,
             opened_on,
             open_price,
@@ -729,6 +740,32 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
     summary.rows_skipped = summary.rows - summary.legs;
 
     (leg_rows, summary, warnings)
+}
+
+/// What an `OCC Symbol` cell names, or why the row is skipped.
+///
+/// Tried in order: a TOS code, a 21-character OSI symbol, then a bare symbol
+/// (`AAPL`, `SPX`) meaning units of the underlying itself. A cell holding a
+/// digit is never read as a bare symbol, so a damaged option code cannot
+/// become shares.
+fn read_instrument(cell: &str) -> Result<Instrument, String> {
+    let tos_err = match OptionContract::from_tos_code_any(cell, 100) {
+        Ok(contract) => return Ok(contract.into()),
+        Err(err) => err,
+    };
+    if cell.chars().count() == 21 {
+        if let Ok(contract) = OptionContract::from_osi_any(cell, 100) {
+            return Ok(contract.into());
+        }
+    }
+    if !cell.chars().any(|c| c.is_ascii_digit()) {
+        match Instrument::units(cell) {
+            Ok(units) => return Ok(units),
+            Err(SymbolError::Unsupported(why)) => return Err(why),
+            Err(SymbolError::Malformed(_)) => {}
+        }
+    }
+    Err(format!("not a supported option symbol: {tos_err}"))
 }
 
 /// The sign a `Qty` cell states *out loud*, or `None` when it states none.

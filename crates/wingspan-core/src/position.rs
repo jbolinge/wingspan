@@ -172,7 +172,7 @@ impl TradePosition {
             for fill in &execution.fills {
                 let mult = Decimal::from(fill.contract.multiplier);
                 net_cash_flow -= fill.price * Decimal::from(fill.qty) * mult;
-                book.apply(&fill.contract, fill.qty, fill.price);
+                book.apply(&fill.contract.clone().into(), fill.qty, fill.price);
             }
         }
 
@@ -226,17 +226,13 @@ impl TradePosition {
 
         let mut book = CostBook::default();
         let mut net_cash_flow = Decimal::ZERO;
-        let mut opens: BTreeMap<OptionContract, i32> = BTreeMap::new();
+        let mut opens: BTreeMap<Instrument, i32> = BTreeMap::new();
 
         for event in &ordered {
-            // A1: the cost book is still keyed on option contracts. No parser
-            // produces a unit row yet, so nothing is dropped here.
-            let Instrument::Option(contract) = &event.contract else {
-                continue;
-            };
+            let contract = &event.contract;
             if let Some(price) = event.price {
                 net_cash_flow -=
-                    price * Decimal::from(event.qty) * Decimal::from(contract.multiplier);
+                    price * Decimal::from(event.qty) * Decimal::from(contract.multiplier());
                 book.apply(contract, event.qty, price);
             } else {
                 book.add_unpriced(contract, event.qty);
@@ -246,8 +242,15 @@ impl TradePosition {
             }
         }
 
-        let structure_legs: Vec<(OptionContract, i32)> = opens.into_iter().collect();
-        let structure = structure_from_legs(&structure_legs);
+        let mut opened_legs: Vec<(OptionContract, i32)> = Vec::new();
+        let mut opened_units: Vec<(String, i32)> = Vec::new();
+        for (instrument, qty) in opens {
+            match instrument {
+                Instrument::Option(contract) => opened_legs.push((contract, qty)),
+                Instrument::Units(symbol) => opened_units.push((symbol, qty)),
+            }
+        }
+        let structure = structure_of(&opened_legs, &opened_units);
 
         finish_position(
             trade,
@@ -280,6 +283,13 @@ impl TradePosition {
                 leg.avg_cost
             });
             value += mark.unwrap_or(Decimal::ZERO) * Decimal::from(leg.qty) * mult;
+        }
+        for holding in &self.units {
+            let mark = marks.unit_mark(&holding.underlying).or_else(|| {
+                unpriced.push(holding.underlying.clone());
+                holding.avg_cost
+            });
+            value += mark.unwrap_or(Decimal::ZERO) * Decimal::from(holding.qty);
         }
         let mut warnings = Vec::new();
         // An expired leg has settled: its `(settlement − cost)` is banked,
@@ -338,7 +348,7 @@ impl TradePosition {
 }
 
 /// Shared tail of [`TradePosition::build`] and [`TradePosition::from_events`]:
-/// slot the cost book into legs/expired legs, compute `dit`/`dte`, and raise
+/// slot the cost book into legs/expired legs/units, compute `dit`/`dte`, and raise
 /// the closed-trade-with-open-legs warning.
 fn finish_position(
     trade: &Trade,
@@ -353,29 +363,46 @@ fn finish_position(
     let (slots, realized, closed_contracts, opening_cash) = book.finish();
     let mut legs = Vec::new();
     let mut expired_legs = Vec::new();
+    let mut units = Vec::new();
     for slot in slots {
-        if slot.qty == 0 {
+        let Slot {
+            instrument,
+            qty,
+            avg_cost,
+            ..
+        } = slot;
+        if qty == 0 {
             continue;
         }
-        if slot.contract.expiry < valuation_date {
-            expired_legs.push(ExpiredLeg {
-                contract: slot.contract,
-                qty: slot.qty,
-                avg_cost: slot.avg_cost,
-            });
-        } else {
-            legs.push(PositionLeg {
-                contract: slot.contract,
-                qty: slot.qty,
-                avg_cost: slot.avg_cost,
-            });
+        match instrument {
+            Instrument::Option(contract) if contract.expiry < valuation_date => {
+                expired_legs.push(ExpiredLeg {
+                    contract,
+                    qty,
+                    avg_cost,
+                });
+            }
+            Instrument::Option(contract) => legs.push(PositionLeg {
+                contract,
+                qty,
+                avg_cost,
+            }),
+            Instrument::Units(underlying) => units.push(UnitHolding {
+                underlying,
+                qty,
+                avg_cost,
+            }),
         }
     }
 
-    if trade.status == TradeStatus::Closed && !legs.is_empty() {
+    if trade.status == TradeStatus::Closed && !(legs.is_empty() && units.is_empty()) {
         warnings.push(Warning::ClosedTradeHasOpenLegs {
             trade_id: trade.id.clone(),
-            contracts: legs.iter().map(|l| l.contract.to_tos_code()).collect(),
+            contracts: legs
+                .iter()
+                .map(|l| l.contract.to_tos_code())
+                .chain(units.iter().map(|u| u.underlying.clone()))
+                .collect(),
         });
     }
 
@@ -409,7 +436,7 @@ fn finish_position(
         cost_basis: opening_cash.abs(),
         dit,
         dte,
-        units: Vec::new(),
+        units,
     };
     (position, warnings)
 }
@@ -417,10 +444,11 @@ fn finish_position(
 /// P&L for one trade (or one portfolio) at one set of marks.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Pnl {
-    /// Σ mark value of the legs still held, plus Σ settlement value of the
+    /// Σ mark value of the legs and units still held, plus Σ settlement value of the
     /// expired ones.
     pub value: Decimal,
-    /// Unrealised: `Σ (mark − avg cost) × qty × mult` over the open legs.
+    /// Unrealised: `Σ (mark − avg cost) × qty × mult` over the open legs and
+    /// units.
     pub open: Decimal,
     /// Banked, pre-fee: closed lots, plus each expired leg's
     /// `(settlement − avg cost) × qty × mult`.
@@ -431,7 +459,8 @@ pub struct Pnl {
     pub cost_basis: Decimal,
     /// `total ÷ cost_basis × 100`; `None` when the basis is zero.
     pub pct: Option<Decimal>,
-    /// Contracts no mark was available for (valued at their entry price).
+    /// Contracts and unit symbols no mark was available for (valued at their
+    /// entry price).
     pub unpriced: Vec<String>,
     /// Mark-dependent warnings — currently expired legs with no settlement
     /// print, valued at an estimate (or at zero when there is none).
@@ -516,7 +545,8 @@ impl MarkSource for NoMarks {
     }
 }
 
-/// Marks keyed by TOS option code (`SPXW260821P5875`).
+/// Marks keyed by TOS option code (`SPXW260821P5875`), or by the bare symbol
+/// for units.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MarkTable(pub BTreeMap<String, Decimal>);
 
@@ -536,6 +566,10 @@ impl MarkSource for MarkTable {
     fn mark(&self, contract: &OptionContract) -> Option<Decimal> {
         self.0.get(&contract.to_tos_code()).copied()
     }
+
+    fn unit_mark(&self, underlying: &str) -> Option<Decimal> {
+        self.0.get(underlying).copied()
+    }
 }
 
 impl FromIterator<(String, Decimal)> for MarkTable {
@@ -546,10 +580,10 @@ impl FromIterator<(String, Decimal)> for MarkTable {
 
 // ------------------------------------------------------------- cost engine
 
-/// Running weighted-average cost for one contract.
+/// Running weighted-average cost for one contract, or one product's units.
 #[derive(Debug, Clone)]
 struct Slot {
-    contract: OptionContract,
+    instrument: Instrument,
     /// Net quantity including legs from unmatched orders.
     qty: i32,
     /// Weighted-average entry price of the *priced* (statement-backed) part,
@@ -581,12 +615,12 @@ struct CostBook {
 }
 
 impl CostBook {
-    fn slot_index(&mut self, contract: &OptionContract) -> usize {
-        if let Some(i) = self.slots.iter().position(|s| s.contract == *contract) {
+    fn slot_index(&mut self, instrument: &Instrument) -> usize {
+        if let Some(i) = self.slots.iter().position(|s| s.instrument == *instrument) {
             return i;
         }
         self.slots.push(Slot {
-            contract: contract.clone(),
+            instrument: instrument.clone(),
             qty: 0,
             avg_cost: None,
             priced_qty: 0,
@@ -595,11 +629,11 @@ impl CostBook {
         self.slots.len() - 1
     }
 
-    /// Net quantity currently on the books for one contract.
-    fn held(&self, contract: &OptionContract) -> i32 {
+    /// Net quantity currently on the books for one instrument.
+    fn held(&self, instrument: &Instrument) -> i32 {
         self.slots
             .iter()
-            .find(|s| s.contract == *contract)
+            .find(|s| s.instrument == *instrument)
             .map_or(0, |s| s.qty)
     }
 
@@ -609,12 +643,12 @@ impl CostBook {
     /// average; a fill in the opposite direction closes against it and banks
     /// `(exit − entry) × closed × direction`. A fill that crosses zero does
     /// both, in that order.
-    fn apply(&mut self, contract: &OptionContract, qty: i32, price: Decimal) {
+    fn apply(&mut self, instrument: &Instrument, qty: i32, price: Decimal) {
         if qty == 0 {
             return;
         }
-        let mult = Decimal::from(contract.multiplier);
-        let i = self.slot_index(contract);
+        let mult = Decimal::from(instrument.multiplier());
+        let i = self.slot_index(instrument);
         let mut remaining = qty;
 
         let priced = self.slots[i].priced_qty;
@@ -654,8 +688,8 @@ impl CostBook {
 
     /// Legs from an unmatched order: they count towards the position, but
     /// there is no per-leg price to average in.
-    fn add_unpriced(&mut self, contract: &OptionContract, qty: i32) {
-        let i = self.slot_index(contract);
+    fn add_unpriced(&mut self, instrument: &Instrument, qty: i32) {
+        let i = self.slot_index(instrument);
         self.slots[i].qty += qty;
     }
 
@@ -674,7 +708,7 @@ impl CostBook {
         let mut gross = 0;
         let mut opening = 0;
         for (contract, qty) in legs {
-            let held = self.held(contract);
+            let held = self.held(&contract.clone().into());
             let closing = if held != 0 && held.signum() != qty.signum() {
                 qty.abs().min(held.abs())
             } else {
@@ -689,7 +723,7 @@ impl CostBook {
             self.opening_cash += cash * Decimal::from(opening) / Decimal::from(gross);
         }
         for (contract, qty) in legs {
-            self.add_unpriced(contract, *qty);
+            self.add_unpriced(&contract.clone().into(), *qty);
         }
     }
 
@@ -697,7 +731,7 @@ impl CostBook {
     /// signed opening cash.
     fn finish(self) -> (Vec<Slot>, Decimal, i32, Decimal) {
         let mut slots = self.slots;
-        slots.sort_by(|a, b| a.contract.cmp(&b.contract));
+        slots.sort_by(|a, b| a.instrument.cmp(&b.instrument));
         (
             slots,
             self.realized,
@@ -987,8 +1021,8 @@ mod tests {
     #[test]
     fn buys_blend_into_a_weighted_average() {
         let mut book = CostBook::default();
-        book.apply(&c(6800), 1, dec!(100));
-        book.apply(&c(6800), 3, dec!(120));
+        book.apply(&c(6800).into(), 1, dec!(100));
+        book.apply(&c(6800).into(), 3, dec!(120));
         let (slots, realized, closed, _) = book.finish();
         assert_eq!(slots[0].qty, 4);
         assert_eq!(slots[0].avg_cost, Some(dec!(115)));
@@ -1001,8 +1035,8 @@ mod tests {
     #[test]
     fn closing_a_long_banks_exit_minus_entry() {
         let mut book = CostBook::default();
-        book.apply(&c(5050), 1, dec!(4.90));
-        book.apply(&c(5050), -1, dec!(0.57));
+        book.apply(&c(5050).into(), 1, dec!(4.90));
+        book.apply(&c(5050).into(), -1, dec!(0.57));
         let (slots, realized, closed, _) = book.finish();
         assert_eq!(slots[0].qty, 0);
         assert_eq!(slots[0].avg_cost, None);
@@ -1015,8 +1049,8 @@ mod tests {
     #[test]
     fn closing_a_short_banks_entry_minus_exit() {
         let mut book = CostBook::default();
-        book.apply(&c(6800), -1, dec!(104.15));
-        book.apply(&c(6800), 1, dec!(89.62));
+        book.apply(&c(6800).into(), -1, dec!(104.15));
+        book.apply(&c(6800).into(), 1, dec!(89.62));
         let (_, realized, closed, _) = book.finish();
         assert_eq!(realized, dec!(1453));
         assert_eq!(closed, 1);
@@ -1027,8 +1061,8 @@ mod tests {
     #[test]
     fn a_fill_that_crosses_zero_closes_then_opens() {
         let mut book = CostBook::default();
-        book.apply(&c(6800), 2, dec!(10));
-        book.apply(&c(6800), -5, dec!(12));
+        book.apply(&c(6800).into(), 2, dec!(10));
+        book.apply(&c(6800).into(), -5, dec!(12));
         let (slots, realized, closed, _) = book.finish();
         assert_eq!(slots[0].qty, -3);
         assert_eq!(slots[0].avg_cost, Some(dec!(12)));
@@ -1041,7 +1075,7 @@ mod tests {
     #[test]
     fn unpriced_legs_have_no_average_cost() {
         let mut book = CostBook::default();
-        book.add_unpriced(&c(9000), 1);
+        book.add_unpriced(&c(9000).into(), 1);
         let (slots, realized, _, _) = book.finish();
         assert_eq!(slots[0].qty, 1);
         assert_eq!(slots[0].avg_cost, None);
@@ -1054,8 +1088,8 @@ mod tests {
     #[test]
     fn only_the_opening_half_of_a_fill_is_premium_committed() {
         let mut book = CostBook::default();
-        book.apply(&c(5875), 1, dec!(4.50));
-        book.apply(&c(5875), -1, dec!(2.90));
+        book.apply(&c(5875).into(), 1, dec!(4.50));
+        book.apply(&c(5875).into(), -1, dec!(2.90));
         let (_, _, _, opening_cash) = book.finish();
         assert_eq!(opening_cash, dec!(-450));
     }
@@ -1064,8 +1098,8 @@ mod tests {
     #[test]
     fn a_credit_trades_basis_is_the_credit_taken_in() {
         let mut book = CostBook::default();
-        book.apply(&c(6800), -1, dec!(9.90));
-        book.apply(&c(6800), 1, dec!(8.50));
+        book.apply(&c(6800).into(), -1, dec!(9.90));
+        book.apply(&c(6800).into(), 1, dec!(8.50));
         let (_, _, _, opening_cash) = book.finish();
         assert_eq!(opening_cash, dec!(990));
     }
@@ -1074,8 +1108,8 @@ mod tests {
     #[test]
     fn crossing_zero_commits_only_the_part_that_opens() {
         let mut book = CostBook::default();
-        book.apply(&c(6800), 2, dec!(10)); // −2000 committed
-        book.apply(&c(6800), -5, dec!(12)); // closes 2, opens 3 short: +3600
+        book.apply(&c(6800).into(), 2, dec!(10)); // −2000 committed
+        book.apply(&c(6800).into(), -5, dec!(12)); // closes 2, opens 3 short: +3600
         let (_, _, _, opening_cash) = book.finish();
         assert_eq!(opening_cash, dec!(1600));
     }
@@ -1097,7 +1131,7 @@ mod tests {
     #[test]
     fn an_unmatched_closing_order_does_not_shrink_the_basis() {
         let mut book = CostBook::default();
-        book.apply(&c(5875), 1, dec!(4.50));
+        book.apply(&c(5875).into(), 1, dec!(4.50));
         book.add_unpriced_order(&[(c(5875), -1)], dec!(291));
         let (slots, _, _, opening_cash) = book.finish();
         assert_eq!(opening_cash, dec!(-450));
@@ -1109,7 +1143,7 @@ mod tests {
     #[test]
     fn an_unmatched_order_that_crosses_zero_commits_only_the_part_that_opens() {
         let mut book = CostBook::default();
-        book.apply(&c(6800), 1, dec!(10));
+        book.apply(&c(6800).into(), 1, dec!(10));
         book.add_unpriced_order(&[(c(6800), -3)], dec!(3600));
         let (slots, _, _, opening_cash) = book.finish();
         assert_eq!(opening_cash, dec!(-1000) + dec!(2400));
@@ -1122,9 +1156,9 @@ mod tests {
     #[test]
     fn realized_is_exact_when_the_average_does_not_divide() {
         let mut book = CostBook::default();
-        book.apply(&c(6800), 2, dec!(10.00));
-        book.apply(&c(6800), 1, dec!(10.05));
-        book.apply(&c(6800), -3, dec!(12.00));
+        book.apply(&c(6800).into(), 2, dec!(10.00));
+        book.apply(&c(6800).into(), 1, dec!(10.05));
+        book.apply(&c(6800).into(), -3, dec!(12.00));
         let (_, realized, closed, _) = book.finish();
         assert_eq!(realized, dec!(595.00));
         assert_eq!(closed, 3);

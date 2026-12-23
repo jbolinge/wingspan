@@ -21,6 +21,10 @@
 //!   — see [`Valuation`]), and the default range is built from proxy
 //!   strikes, so an XSP hedge sits on the same axis as the SPX book and ten
 //!   XSP puts draw exactly one SPX put.
+//! * a unit of the underlying ([`UnitLeg`]) is a straight line, the same at
+//!   every date and vol shift ([`Valuation::unit_value`]). It has no expiry:
+//!   with units alone there is no expiration line, front vol or PoP, and the
+//!   max profit/loss are read from the last drawn line.
 //!
 //! * the price axis holds `spot` and every (proxy) strike in range as exact
 //!   points on top of the uniform samples, so the expiration line's kinks
@@ -42,7 +46,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use wingspan_core::contract::OptionContract;
 
 use crate::greeks::{self, Greeks};
-use crate::position::{Position, PositionLeg};
+use crate::position::{Position, PositionLeg, UnitLeg};
 use crate::valuation::Valuation;
 use crate::{bsm, weighted_vega, PricingError, PricingWarning};
 
@@ -318,8 +322,8 @@ pub struct RiskGraph {
     /// `lines`.
     pub breakevens: BTreeMap<String, Vec<f64>>,
     /// Best/worst P&L on the display range of the [`terminal`](Self::terminal)
-    /// line — the live front expiry's expiration line, drawn or not. NaN only
-    /// with no front expiry.
+    /// line — the live front expiry's expiration line, drawn or not — or,
+    /// with no option leg to have a front expiry, of the last drawn line.
     pub max_profit_on_range: f64,
     pub max_loss_on_range: f64,
     /// Lognormal probability that the terminal line is above zero, integrated
@@ -426,6 +430,15 @@ fn book_pnl_by_leg(
                     leg.scale() * (value - leg.avg_cost_f64())
                 };
             }
+            for unit in &position.units {
+                let value = v.unit_value(&unit.underlying, price);
+                pnl += f64::from(unit.qty)
+                    * if include_realized {
+                        value
+                    } else {
+                        value - unit.avg_cost_f64()
+                    };
+            }
             if include_realized {
                 pnl += position.net_cash_flow_f64() - position.fees_f64();
             }
@@ -476,6 +489,7 @@ pub fn what_if_with_shifts(
         pnl: book_pnl_by_leg(book, v, price, at, shift_of, include_realized),
         greeks: crate::position::legs(book)
             .map(|leg| greeks::leg_greeks(v, leg, price, at, shift_of(&leg.contract)))
+            .chain(book.iter().map(|p| greeks::unit_greeks(&p.units)))
             .sum(),
     }
 }
@@ -487,7 +501,8 @@ pub fn compute(
     spec: &RiskGraphSpec,
 ) -> Result<RiskGraph, PricingError> {
     let legs: Vec<PositionLeg> = crate::position::legs(book).cloned().collect();
-    if legs.is_empty() {
+    let units: Vec<UnitLeg> = crate::position::units(book).cloned().collect();
+    if legs.is_empty() && units.is_empty() {
         return Err(PricingError::NoLegs);
     }
     let spot = spec.spot_override.unwrap_or(v.spot);
@@ -506,14 +521,17 @@ pub fn compute(
     let front_expiry = crate::time::live_front_expiry(&legs, v.now);
     let dates = match &spec.dates {
         Some(dates) if !dates.is_empty() => dates.clone(),
-        _ => {
-            let front = front_expiry.ok_or(PricingError::NoLegs)?;
-            // Calendar days in New York, the way the SPA's presets count
-            // them: `T+(DTE-1)` is the day before expiry, never expiry day
-            // itself at `now`'s clock time.
-            let today = wingspan_core::calendar::market_date(v.now);
-            default_dates((front - today).num_days(), front)
-        }
+        _ => match front_expiry {
+            Some(front) => {
+                // Calendar days in New York, the way the SPA's presets count
+                // them: `T+(DTE-1)` is the day before expiry, never expiry day
+                // itself at `now`'s clock time.
+                let today = wingspan_core::calendar::market_date(v.now);
+                default_dates((front - today).num_days(), front)
+            }
+            // Units only: every later line would coincide with this one.
+            None => vec![GraphDate::Today],
+        },
     };
     if dates.is_empty() {
         return Err(PricingError::NoDates);
@@ -577,7 +595,7 @@ pub fn compute(
         let (key, label) = line_key(kind, offset_days, market_date, canonical);
 
         if kind == GraphKind::T0 && t0.is_none() {
-            t0 = Some(t0_greeks(&legs, v, &prices, at, &key, spec));
+            t0 = Some(t0_greeks(&legs, &units, v, &prices, at, &key, spec));
         }
 
         let mut aggregate = vec![0.0; prices.len()];
@@ -644,6 +662,10 @@ pub fn compute(
             drawn: drawn.is_some(),
             analysis_breakevens: Vec::new(),
         });
+    } else if let Some(line) = lines.last() {
+        // Units only: no terminal line to read them from.
+        max_profit_on_range = line.max_profit;
+        max_loss_on_range = line.max_loss;
     }
 
     let front_t = front_expiry.map(|expiry| terminal_year_fraction(v, &legs, expiry));
@@ -864,6 +886,17 @@ fn position_curve(
             };
         }
     }
+    for unit in &position.units {
+        let qty = f64::from(unit.qty);
+        let cost = if spec.include_realized {
+            0.0
+        } else {
+            unit.avg_cost_f64()
+        };
+        for (slot, price) in curve.iter_mut().zip(prices) {
+            *slot += qty * (v.unit_value(&unit.underlying, *price) - cost);
+        }
+    }
     if spec.include_realized {
         let cash = position.net_cash_flow_f64() - position.fees_f64();
         for slot in &mut curve {
@@ -874,9 +907,10 @@ fn position_curve(
 }
 
 /// T+0 greeks per price, using the *same* per-leg vol shift `position_curve`
-/// applies ([`RiskGraphSpec::leg_shift`]).
+/// applies ([`RiskGraphSpec::leg_shift`]). Units shift delta by a constant.
 fn t0_greeks(
     legs: &[PositionLeg],
+    units: &[UnitLeg],
     v: &Valuation<'_>,
     prices: &[f64],
     at: DateTime<Utc>,
@@ -886,7 +920,7 @@ fn t0_greeks(
     let (reference_dte, weighted_vega_reference) =
         weighted_vega::resolve_reference(legs, v.now, v.params.weighted_vega.reference);
 
-    let mut delta = vec![0.0; prices.len()];
+    let mut delta = vec![greeks::unit_greeks(units).delta; prices.len()];
     let mut gamma = vec![0.0; prices.len()];
     let mut theta = vec![0.0; prices.len()];
     let mut vega = vec![0.0; prices.len()];

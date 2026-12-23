@@ -23,7 +23,8 @@
 use rust_decimal::Decimal;
 
 use crate::contract::{
-    has_single_pm_root, inferred_settlement, weekly_root, OptionContract, Right, Settlement,
+    has_single_pm_root, inferred_settlement, weekly_root, Instrument, OptionContract, Right,
+    Settlement,
 };
 use crate::dates::{parse_expiry, parse_us_datetime, ExpirySpec};
 use crate::error::ParseError;
@@ -68,9 +69,51 @@ pub fn parse(line: &str) -> Result<Order, ParseError> {
 /// writes. Deliberately not reached from [`parse`]: a stock line in a trade
 /// file stays an error.
 ///
-/// A1: not written yet; every line is refused.
+/// Exactly `BUY +100 AAPL @343.50 LMT`, with the `@… LMT` clause left out
+/// for an order with no price.
 pub fn parse_stock(line: &str) -> Result<(StockOrder, Option<Decimal>), ParseError> {
-    Err(ParseError::new("stock order lines are not parsed yet").with_token(line))
+    let bad = |what: &str, token: &str| ParseError::new(what).with_token(token);
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let (side, qty, symbol, tail) = match tokens.as_slice() {
+        [side, qty, symbol, tail @ ..] => (*side, *qty, *symbol, tail),
+        _ => {
+            return Err(bad(
+                "a stock order is a side, a quantity and a symbol",
+                line,
+            ))
+        }
+    };
+    let (side, sign) = match side {
+        "BUY" => (Side::Buy, '+'),
+        "SELL" => (Side::Sell, '-'),
+        _ => return Err(bad("a stock order starts with BUY or SELL", side)),
+    };
+    let qty = qty
+        .strip_prefix(sign)
+        .filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<u32>().ok())
+        .filter(|n| *n > 0)
+        .ok_or_else(|| bad("a buy is written +n and a sell -n", qty))?;
+    if !matches!(Instrument::units(symbol), Ok(Instrument::Units(s)) if s == symbol) {
+        return Err(bad("not a stock symbol", symbol));
+    }
+    let price = match tail {
+        [] => None,
+        [limit, "LMT"] => Some(
+            limit
+                .strip_prefix('@')
+                .and_then(|p| p.parse::<Decimal>().ok())
+                .filter(|p| !p.is_sign_negative())
+                .ok_or_else(|| bad("bad limit price", limit))?,
+        ),
+        _ => return Err(bad("expected `@price LMT` or nothing", &tail.join(" "))),
+    };
+    let order = StockOrder {
+        side,
+        qty,
+        symbol: symbol.to_string(),
+    };
+    Ok((order, price))
 }
 
 /// Parse one TOS order string, keeping the warnings raised on the way.

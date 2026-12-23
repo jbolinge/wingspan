@@ -7,16 +7,16 @@
 
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use wingspan_core::contract::{OptionContract, Right};
 use wingspan_core::market::{MarketSnapshot, OptionQuote};
 
-use crate::forward::{is_main_quote, ForwardCurve};
+use crate::forward::{chain_curve, is_main_quote, ForwardCurve};
 use crate::iv::IvError;
 use crate::time::DayCount;
-use crate::{clamp_vol, iv, PricingParams, PricingWarning, VOL_MAX, VOL_MIN};
+use crate::{clamp_vol, iv, PricingParams, PricingWarning, ACT_365, VOL_MAX, VOL_MIN};
 
 /// How far past the better side's strike, as a fraction of spot, the other
 /// right may sit and still be blended into [`VolSurface::atm_iv`]. Wide enough
@@ -605,20 +605,34 @@ pub struct ConstantMaturityIv {
     pub expiries: Vec<NaiveDate>,
 }
 
-/// The at-the-money vol of `product` at `days` calendar days, from `quotes`
-/// on the expirations either side. `spot` is in the product's own points.
+/// The at-the-money vol of `product` at `days` calendar days from `as_of`'s
+/// market date, from `quotes` on the expirations either side: the ATM vol of
+/// an expiry exactly that far out ([`VolSurface::atm_iv`]), else total
+/// variance interpolated between its neighbours ([`VolSurface::term_atm_iv`];
+/// flat with one side only).
 ///
-/// A1: not written yet; always `None`.
+/// `spot` is in the product's own points; quotes on any other underlying are
+/// ignored. `None` when no expiry has a usable ATM vol.
 #[must_use]
 pub fn constant_maturity_iv(
-    _as_of: DateTime<Utc>,
-    _product: &str,
-    _spot: f64,
-    _quotes: &[OptionQuote],
-    _params: &PricingParams,
-    _days: u32,
+    as_of: DateTime<Utc>,
+    product: &str,
+    spot: f64,
+    quotes: &[OptionQuote],
+    params: &PricingParams,
+    days: u32,
 ) -> Option<ConstantMaturityIv> {
-    None
+    let target =
+        wingspan_core::calendar::market_date(as_of).checked_add_days(Days::new(u64::from(days)))?;
+    let flat = ForwardCurve::flat(params);
+    let forwards = chain_curve(as_of, product, spot, quotes, &flat, params);
+    let own = quotes.iter().filter(|q| q.contract.underlying == product);
+    let (surface, _) = VolSurface::solve_each(as_of, spot, own, &forwards, &ACT_365);
+    let (iv, expiries) = match surface.atm_iv(target, spot) {
+        Some(iv) => (iv, vec![target]),
+        None => surface.term_atm_iv(target, spot, f64::from(days) / 365.0)?,
+    };
+    (iv.is_finite() && iv > 0.0).then_some(ConstantMaturityIv { iv, expiries })
 }
 
 /// A real solve, not a vol pinned to a solver bound.

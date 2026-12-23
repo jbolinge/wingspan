@@ -73,6 +73,15 @@ pub struct UnitLeg {
     pub avg_cost: Option<Decimal>,
 }
 
+impl UnitLeg {
+    /// Average cost per unit as `f64`; `0.0` when unknown, as
+    /// [`PositionLeg::avg_cost_f64`].
+    #[must_use]
+    pub fn avg_cost_f64(&self) -> f64 {
+        self.avg_cost.and_then(|d| d.to_f64()).unwrap_or_default()
+    }
+}
+
 /// A priced set of legs with its own cash flow — one trade, usually.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Position {

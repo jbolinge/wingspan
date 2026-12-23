@@ -1795,6 +1795,58 @@ mod tests {
         })
     }
 
+    #[test]
+    fn a_stock_order_is_spelled_with_a_signed_quantity() {
+        use crate::tos_order::{parse, parse_stock};
+        let order = |side, qty| StockOrder {
+            side,
+            qty,
+            symbol: "AAPL".into(),
+        };
+        let buy = render_stock(&order(Side::Buy, 100), Some(dec!(343.5)));
+        assert_eq!(buy, "BUY +100 AAPL @343.50 LMT");
+        let sell = render_stock(&order(Side::Sell, 5), None);
+        assert_eq!(sell, "SELL -5 AAPL");
+        assert_eq!(parse_stock(&sell).unwrap(), (order(Side::Sell, 5), None));
+        assert!(parse(&buy).is_err(), "a trade file still refuses it");
+        for bad in [
+            "",
+            "BUY +100",
+            "BUY -100 AAPL",
+            "SELL +100 AAPL",
+            "BUY +0 AAPL",
+            "BUY ++1 AAPL",
+            "HOLD +1 AAPL",
+            "BUY +1 SPXW",
+            "BUY +1 aapl",
+            "BUY +1 AAPL @x LMT",
+            "BUY +1 AAPL @-1 LMT",
+            "BUY +1 AAPL @1.00",
+            "BUY +1 AAPL @1.00 LMT DAY",
+        ] {
+            assert!(parse_stock(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn a_stock_line_parses_back_to_its_order(
+            buy in prop::bool::ANY,
+            qty in 1u32..=1_000_000,
+            symbol in prop::sample::select(vec!["AAPL", "F", "BRKB", "SPY", "GOOGL"]),
+            cents in prop::option::of(0i64..100_000_000),
+        ) {
+            let order = StockOrder {
+                side: if buy { Side::Buy } else { Side::Sell },
+                qty,
+                symbol: symbol.into(),
+            };
+            let price = cents.map(|c| Decimal::new(c, 2));
+            let line = render_stock(&order, price);
+            prop_assert_eq!(crate::tos_order::parse_stock(&line), Ok((order, price)));
+        }
+    }
+
     fn arb_bag() -> impl proptest::strategy::Strategy<Value = Vec<(OptionContract, i32)>> {
         // Two underlyings per bag at most, so spreads actually form.
         (arb_contract(), arb_contract()).prop_flat_map(|(a, b)| {

@@ -26,6 +26,10 @@
 //! live leg. Nothing is ever committed for an expired leg unasked: left in
 //! the file it is simply valued at its settlement by the book.
 //!
+//! **Units of the underlying** (shares, or index units) are booked by the
+//! same rules under their bare symbol: multiplier 1, a blank `Expiry`, and
+//! never expired.
+//!
 //! **A close carries its instant.** Closing (or splitting and closing) a row
 //! of a live contract writes the commit's instant into the `Key`'s field 4 of
 //! the closed record, so time travel can place the close inside its day; the
@@ -126,7 +130,7 @@ pub struct CommitLeg {
     pub contract: Instrument,
     /// Signed: `+` buys, `-` sells.
     pub qty: i32,
-    /// Per contract, in the contract's own dollars; never negative.
+    /// Per contract or unit, in its own points; never negative.
     pub price: Decimal,
 }
 
@@ -135,7 +139,7 @@ pub struct CommitLeg {
 pub struct CommitInput<'a> {
     /// The account file's current text.
     pub text: &'a str,
-    /// Netted: at most one leg per contract.
+    /// Netted: at most one leg per instrument.
     pub legs: Vec<CommitLeg>,
     /// Trades the legs may close against and, when there is exactly one and
     /// no new name, open into.
@@ -202,8 +206,8 @@ pub struct CommitLine {
     pub qty: u32,
     pub tos_code: String,
     pub price: Decimal,
-    /// This line's fees: `qty ×` the per-contract fee; zero for the close of
-    /// an expired contract.
+    /// This line's fees: `qty ×` the per-contract or per-share fee, to the
+    /// cent as the file holds it; zero for the close of an expired contract.
     pub fees: Decimal,
     /// The date the line is written with: `today`, or the contract's expiry
     /// for the close of an expired one.
@@ -273,6 +277,12 @@ fn cents(d: Decimal) -> Decimal {
     d.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
 
+/// One line's fee to the cent, rounded once so that the preview, the total
+/// and the file agree on a fraction-of-a-cent share fee.
+fn line_fee(qty: u32, each: Decimal) -> Decimal {
+    cents(Decimal::from(qty) * each)
+}
+
 /// A fee or money cell: always to the cent.
 fn fmt_cents(d: Decimal) -> String {
     let mut c = cents(d);
@@ -329,13 +339,13 @@ fn split_suffix(slice: &str) -> (&str, &str) {
     slice.split_at(body.len())
 }
 
-/// A planned closing: `k` contracts of the parsed row `row`.
+/// A planned closing: `k` contracts or units of the parsed row `row`.
 struct Closing {
     row: usize,
     k: i32,
 }
 
-/// An opening: signed quantity of a contract.
+/// An opening: signed quantity of an instrument.
 struct Opening {
     contract: Instrument,
     qty: i32,
@@ -436,20 +446,20 @@ fn verify(
     Ok((open, assembled.len() - open))
 }
 
-/// The fee a close adds per contract: the account's, or nothing for an
+/// The fee a close adds per contract or unit: the account's, or nothing for an
 /// expired contract — an expiration is not a trade.
-fn close_fee_per_contract(fees: &CommitFees, contract: &Instrument, today: NaiveDate) -> Decimal {
-    if past_expiry(contract, today).is_some() {
+fn close_fee_each(fees: &CommitFees, instrument: &Instrument, today: NaiveDate) -> Decimal {
+    if past_expiry(instrument, today).is_some() {
         Decimal::ZERO
     } else {
-        fees.for_instrument(contract)
+        fees.for_instrument(instrument)
     }
 }
 
 /// The `Closed` date a close writes: today, or the expiry of an expired
 /// contract — the day it settled, which is when its P&L was realised.
-fn close_date(contract: &Instrument, today: NaiveDate) -> NaiveDate {
-    past_expiry(contract, today).unwrap_or(today)
+fn close_date(instrument: &Instrument, today: NaiveDate) -> NaiveDate {
+    past_expiry(instrument, today).unwrap_or(today)
 }
 
 /// A record's `Key` with the close's instant as field 4: padded to four
@@ -735,13 +745,18 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
         .map(|o| group_of(o.contract.underlying()))
         .collect();
     if opening_groups.len() > 1 {
+        let groups = opening_groups
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let what = if openings.iter().any(|o| o.contract.as_units().is_some()) {
+            groups
+        } else {
+            format!("options on {groups}")
+        };
         return Err(CommitError::Invalid(format!(
-            "one trade cannot hold options on {}; commit them one symbol at a time",
-            opening_groups
-                .iter()
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" and ")
+            "one trade cannot hold {what}; commit them one symbol at a time"
         )));
     }
     let opening_group = opening_groups.first().copied().unwrap_or_default();
@@ -835,7 +850,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
                 },
                 qty: k,
                 price: price_of.get(&code).copied().unwrap_or_default(),
-                fees: Decimal::from(k) * close_fee_per_contract(&input.fees, &row.contract, today),
+                fees: line_fee(k, close_fee_each(&input.fees, &row.contract, today)),
                 date: close_date(&row.contract, today),
                 tos_code: code,
             },
@@ -862,7 +877,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             qty,
             tos_code: opening.contract.code(),
             price: opening.price,
-            fees: Decimal::from(qty) * input.fees.for_instrument(&opening.contract),
+            fees: line_fee(qty, input.fees.for_instrument(&opening.contract)),
             date: today,
         });
     }
@@ -889,8 +904,10 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
             })?;
         let (_, suffix) = split_suffix(slice);
         let held = row.qty.abs();
-        let close_fee =
-            Decimal::from(k) * close_fee_per_contract(&input.fees, &row.contract, today);
+        let close_fee = line_fee(
+            k.unsigned_abs(),
+            close_fee_each(&input.fees, &row.contract, today),
+        );
         let price = price_of
             .get(&row.contract.code())
             .copied()
@@ -987,7 +1004,7 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     for opening in &openings {
         let mut cells = vec![String::new(); layout.width];
         let qty = opening.qty.unsigned_abs();
-        let fee = Decimal::from(qty) * input.fees.for_instrument(&opening.contract);
+        let fee = line_fee(qty, input.fees.for_instrument(&opening.contract));
         set(&mut cells, need(Column::InstanceNo), number_cell.clone());
         set(&mut cells, need(Column::Trade), trade_cell.clone());
         set(
@@ -1054,6 +1071,12 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
     )?;
 
     let fees: Decimal = lines.iter().map(|l| l.fees).sum();
+    // Every line closes or opens one of the input's legs.
+    let multiplier_of: BTreeMap<String, u32> = input
+        .legs
+        .iter()
+        .map(|l| (l.contract.code(), l.contract.multiplier()))
+        .collect();
     let gross: Decimal = lines
         .iter()
         .map(|l| {
@@ -1061,7 +1084,8 @@ pub fn plan(input: &CommitInput<'_>) -> Result<CommitPlan, CommitError> {
                 FillSide::Sell => Decimal::ONE,
                 FillSide::Buy => -Decimal::ONE,
             };
-            sign * Decimal::from(l.qty) * l.price * Decimal::from(100)
+            let multiplier = multiplier_of.get(&l.tos_code).copied().unwrap_or(100);
+            sign * Decimal::from(l.qty) * l.price * Decimal::from(multiplier)
         })
         .sum();
 
@@ -1260,6 +1284,178 @@ mod tests {
         assert_eq!(p.trades_open, 2);
         i.trade_ids = vec!["hedge-2026-12-01".into()];
         assert!(matches!(plan(&i), Err(CommitError::Invalid(m)) if m.contains("is an SPX trade")));
+    }
+
+    fn units(symbol: &str, qty: i32, price: Decimal) -> CommitLeg {
+        CommitLeg {
+            contract: Instrument::units(symbol).unwrap(),
+            qty,
+            price,
+        }
+    }
+
+    /// The still-open unit rows of a file, as `(symbol, signed qty)`.
+    fn open_units(text: &str) -> Vec<(String, i32)> {
+        let (rows, summary, _) = sheet::parse_csv(text, RowOrigin::Csv);
+        assert_eq!(summary.rows_skipped, 0);
+        rows.iter()
+            .filter(|r| r.closed_on.is_none())
+            .filter_map(|r| Some((r.contract.as_units()?.to_string(), r.qty)))
+            .collect()
+    }
+
+    #[test]
+    fn shares_and_a_call_commit_in_one_plan() {
+        let text = header_only();
+        let mut i = input(
+            &text,
+            vec![
+                units("AAPL", 100, dec!(343.5)),
+                leg("AAPL270115C360", -1, dec!(4.2)),
+            ],
+        );
+        i.new_trade_name = Some("AAPL covered call".into());
+        let p = plan(&i).unwrap();
+        let row = p.text.lines().nth(1).unwrap();
+        assert_eq!(
+            row,
+            "1,AAPL covered call,,BUY,100,2026-12-11,343.50,,,,Open,0.00,,AAPL,,AAPL covered call 2026-12-11||2026-12-11 09:30:05"
+        );
+        assert_eq!(p.lines[0].tos_code, "AAPL");
+        assert_eq!(p.fees, dec!(0.65));
+        // 100 shares ×1 out, one call ×100 in.
+        assert_eq!(p.net_cash, dec!(-34350) + dec!(420) - dec!(0.65));
+        assert_eq!(p.trades_open, 1);
+    }
+
+    #[test]
+    fn shares_add_to_partly_close_and_flip_a_trade() {
+        let long = opened("S", vec![units("AAPL", 100, dec!(340))]);
+        let commit = |text: &str, qty: i32| {
+            let mut i = input(text, vec![units("AAPL", qty, dec!(350))]);
+            i.trade_ids = vec!["s-2026-12-11".into()];
+            plan(&i).unwrap()
+        };
+        let added = commit(&long, 20);
+        assert_eq!((added.rows_closed, added.rows_added), (0, 1));
+        assert_eq!(
+            open_units(&added.text),
+            [("AAPL".into(), 100), ("AAPL".into(), 20)]
+        );
+
+        let part = commit(&long, -30);
+        assert_eq!(
+            (part.rows_closed, part.rows_split, part.rows_added),
+            (1, 1, 0)
+        );
+        assert_eq!(open_units(&part.text), [("AAPL".into(), 70)]);
+        assert_eq!(part.net_cash, dec!(10500));
+
+        // Through zero: the long row closes, one SELL 50 row opens.
+        let flip = commit(&long, -150);
+        assert_eq!(
+            (flip.rows_closed, flip.rows_split, flip.rows_added),
+            (1, 0, 1)
+        );
+        assert_eq!(open_units(&flip.text), [("AAPL".into(), -50)]);
+        let last = flip.text.lines().last().unwrap();
+        assert!(
+            last.starts_with("1,S,,SELL,50,2026-12-11,350.00,,,,Open,0.00,,AAPL,"),
+            "{last}"
+        );
+        assert_eq!(flip.net_cash, dec!(52500));
+
+        let closed = commit(&long, -100);
+        assert_eq!((closed.trades_open, closed.trades_closed), (0, 1));
+    }
+
+    #[test]
+    fn shares_close_oldest_first_across_rows() {
+        let text = format!(
+            "{CANONICAL_HEADER}\n\
+             1,S,,BUY,60,2026-12-02,11,,,,Open,0.00,,AAPL,,S 2026-12-01\n\
+             1,S,,BUY,60,2026-12-01,10,,,,Open,0.00,,AAPL,,S 2026-12-01\n"
+        );
+        let mut i = input(&text, vec![units("AAPL", -100, dec!(12))]);
+        i.trade_ids = vec!["s-2026-12-01".into()];
+        let p = plan(&i).unwrap();
+        assert_eq!((p.rows_closed, p.rows_split, p.rows_added), (2, 1, 0));
+        let rows: Vec<&str> = p.text.lines().skip(1).collect();
+        assert!(
+            rows[0].contains(",BUY,40,2026-12-02,11,2026-12-11,12.00,,Closed,"),
+            "{}",
+            rows[0]
+        );
+        assert!(
+            rows[1].contains(",BUY,20,2026-12-02,11,,,,Open,"),
+            "{}",
+            rows[1]
+        );
+        assert!(
+            rows[2].contains(",BUY,60,2026-12-01,10,2026-12-11,12.00,,Closed,"),
+            "{}",
+            rows[2]
+        );
+    }
+
+    #[test]
+    fn xsp_units_join_an_spx_trade_and_never_net_against_spx() {
+        let base = opened(
+            "H",
+            vec![leg(IC, -1, dec!(10)), units("SPX", 5, dec!(6500))],
+        );
+        let mut i = input(&base, vec![units("XSP", -5, dec!(650))]);
+        i.trade_ids = vec!["h-2026-12-11".into()];
+        i.fees.per_share = dec!(0.01);
+        let p = plan(&i).unwrap();
+        assert_eq!((p.rows_closed, p.rows_added), (0, 1));
+        assert_eq!(p.fees, Decimal::ZERO, "an index unit costs nothing");
+        assert_eq!(open_units(&p.text), [("SPX".into(), 5), ("XSP".into(), -5)]);
+        assert_eq!(p.trades_open, 1);
+    }
+
+    #[test]
+    fn a_share_fee_is_rounded_to_the_cent_per_line_and_adds_up() {
+        let text = header_only();
+        let mut i = input(&text, vec![units("AAPL", 101, dec!(10))]);
+        i.new_trade_name = Some("S".into());
+        i.fees.per_share = dec!(0.005);
+        let bought = plan(&i).unwrap();
+        assert_eq!(bought.fees, dec!(0.51), "0.505, half away from zero");
+        assert_eq!(bought.net_cash, dec!(-1010.51));
+
+        let mut j = input(&bought.text, vec![units("AAPL", -33, dec!(11))]);
+        j.trade_ids = vec!["s-2026-12-11".into()];
+        j.fees.per_share = dec!(0.005);
+        let sold = plan(&j).unwrap();
+        assert_eq!(sold.fees, dec!(0.17));
+        let (rows, _, _) = sheet::parse_csv(&sold.text, RowOrigin::Csv);
+        let held: Decimal = rows.iter().map(|r| r.fees).sum();
+        assert_eq!(held, bought.fees + sold.fees);
+    }
+
+    #[test]
+    fn shares_cannot_join_another_symbols_trade() {
+        let base = opened("Hedge", vec![leg(IC, -1, dec!(10))]);
+        let mut i = input(&base, vec![units("AAPL", 100, dec!(340))]);
+        i.trade_ids = vec!["hedge-2026-12-11".into()];
+        assert_eq!(
+            plan(&i),
+            Err(CommitError::Invalid(
+                "\"Hedge\" is an SPX trade; give the AAPL legs a new trade name".into()
+            ))
+        );
+        let mut both = input(
+            &base,
+            vec![units("AAPL", 100, dec!(340)), leg(IC2, 1, dec!(1))],
+        );
+        both.new_trade_name = Some("Both".into());
+        assert_eq!(
+            plan(&both),
+            Err(CommitError::Invalid(
+                "one trade cannot hold AAPL and SPX; commit them one symbol at a time".into()
+            ))
+        );
     }
 
     #[test]
@@ -1989,7 +2185,19 @@ mod properties {
     use proptest::prelude::*;
     use rust_decimal_macros::dec;
 
-    const CODES: [&str; 3] = ["SPXW261218P6500", "SPXW261218P6400", "XSP261218P650"];
+    /// Three contracts, then units of the two products of the same group.
+    const CODES: [&str; 5] = [
+        "SPXW261218P6500",
+        "SPXW261218P6400",
+        "XSP261218P650",
+        "SPX",
+        "XSP",
+    ];
+
+    fn instrument(code: &str) -> Instrument {
+        OptionContract::from_tos_code_any(code, 100)
+            .map_or_else(|_| Instrument::units(code).unwrap(), Instrument::from)
+    }
 
     #[derive(Debug, Clone)]
     struct Step {
@@ -2000,7 +2208,7 @@ mod properties {
 
     fn step() -> impl Strategy<Value = Step> {
         (
-            proptest::collection::vec((0usize..3, -4i32..=4, 1u32..2000), 1..4),
+            proptest::collection::vec((0usize..CODES.len(), -4i32..=4, 1u32..2000), 1..4),
             0u8..3,
             0u8..4,
         )
@@ -2207,7 +2415,7 @@ mod properties {
                     .iter()
                     .filter(|(_, (q, _))| *q != 0)
                     .map(|(c, (q, p))| CommitLeg {
-                        contract: OptionContract::from_tos_code_any(CODES[*c], 100).unwrap().into(),
+                        contract: instrument(CODES[*c]),
                         qty: *q,
                         price: *p,
                     })

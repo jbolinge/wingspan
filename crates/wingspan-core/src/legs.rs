@@ -396,8 +396,8 @@ fn close_applied(row: &LegRow, cut: &AsOf) -> bool {
 ///   closed only when every visible row's close had happened.
 ///
 /// And always, live too: a trade whose every remaining leg has expired
-/// before the valuation date (it holds no live leg and at least one expired
-/// one) is **closed** — on the latest of those expiries and any close it
+/// before the valuation date (it holds no live leg, no units of the
+/// underlying and at least one expired leg) is **closed** — on the latest of those expiries and any close it
 /// recorded, with days-in-trade measured to that date. Nothing is written
 /// anywhere: its expired legs settle exactly as before
 /// ([`TradePosition::pnl`]); it simply stops being an open position the day
@@ -545,15 +545,18 @@ pub fn assemble_as_of(
 }
 
 /// The fully-expired-trade rule (see [`assemble_as_of`]): an open trade that
-/// holds no live leg and at least one expired one is closed on the latest of
-/// those expiries and its applied row closes, with DIT measured to it.
+/// holds no live leg, no units and at least one expired leg is closed on the
+/// latest of those expiries and its applied row closes, with DIT measured to
+/// it. A covered call whose call expired still holds its shares, so it stays
+/// open.
 ///
 /// The position's legs, expired legs, cash and fees are untouched, so its
 /// P&L (settlements included) is exactly what it was as an open trade; and
-/// with no live leg left, `ClosedTradeHasOpenLegs` cannot fire for it.
+/// with nothing left, `ClosedTradeHasOpenLegs` cannot fire for it.
 fn close_if_fully_expired(trade: &mut Trade, position: &mut TradePosition, rows: &[LegRow]) {
     if trade.status != TradeStatus::Open
         || !position.legs.is_empty()
+        || !position.units.is_empty()
         || position.expired_legs.is_empty()
     {
         return;

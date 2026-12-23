@@ -231,10 +231,10 @@ pub fn position_greeks_now(v: &Valuation<'_>, legs: &[PositionLeg]) -> Greeks {
 #[must_use]
 pub fn unit_greeks(units: &[UnitLeg]) -> Greeks {
     Greeks {
-        delta: units
-            .iter()
-            .map(|u| f64::from(u.qty) / unit_ratio(&u.underlying))
-            .sum(),
+        // Folded from +0.0: an empty `sum` of floats is -0.0.
+        delta: units.iter().fold(0.0, |total, u| {
+            total + f64::from(u.qty) / unit_ratio(&u.underlying)
+        }),
         ..Greeks::ZERO
     }
 }
@@ -242,7 +242,9 @@ pub fn unit_greeks(units: &[UnitLeg]) -> Greeks {
 /// Greeks for a whole book in today's market.
 #[must_use]
 pub fn book_greeks(v: &Valuation<'_>, book: &[Position]) -> Greeks {
-    book.iter().map(|p| position_greeks_now(v, &p.legs)).sum()
+    book.iter()
+        .flat_map(|p| [position_greeks_now(v, &p.legs), unit_greeks(&p.units)])
+        .sum()
 }
 
 #[cfg(test)]
