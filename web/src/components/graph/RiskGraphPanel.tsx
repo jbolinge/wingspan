@@ -36,7 +36,7 @@ import {
   terminalOf,
 } from '../../lib/lines'
 import { chartPalette } from '../../lib/palette'
-import { overlayTradeName, toModelLegs } from '../../lib/model'
+import { overlayTradeName, toModelLegs, toModelUnits } from '../../lib/model'
 import { indexAt } from '../../lib/readout'
 import { useDebouncedValue } from '../../lib/useDebouncedValue'
 import {
@@ -222,9 +222,15 @@ function GroupRiskGraph({ trades }: { trades: Trade[] }) {
     () => (model.include && liveLegs !== null ? toModelLegs(liveLegs) : []),
     [model.include, liveLegs],
   )
+  // Shares / units never expire, but wait with the legs they belong to.
+  const drawnUnits = useMemo(
+    () => (model.include && liveLegs !== null ? toModelUnits(model.units) : []),
+    [model.include, model.units, liveLegs],
+  )
+  const modelSize = model.legs.length + model.units.length
   // A model still waiting on that date already counts as drawn, so the
   // panel does not flash "select trades" for the moment it takes.
-  const hasModel = drawnModel.length > 0 || modelPending
+  const hasModel = drawnModel.length > 0 || drawnUnits.length > 0 || modelPending
   // The selection, as it stands: with a model and nothing selected the empty
   // list is what asks the server for the model alone. (Sending the open
   // book's ids here instead is what used to draw every open trade under a
@@ -242,8 +248,8 @@ function GroupRiskGraph({ trades }: { trades: Trade[] }) {
   // while the trader pans — and it is always kept alive, because the window
   // is measured against it.
   const request = useMemo(
-    () => buildRiskGraphRequest(graphTradeIds, graph, drawnModel),
-    [graphTradeIds, graph, drawnModel],
+    () => buildRiskGraphRequest(graphTradeIds, graph, drawnModel, drawnUnits),
+    [graphTradeIds, graph, drawnModel, drawnUnits],
   )
   // A vol/range slider fires `request` on every drag tick; only firing the
   // POST once it holds still keeps a drag from queuing dozens of full
@@ -270,7 +276,7 @@ function GroupRiskGraph({ trades }: { trades: Trade[] }) {
   const selectedTrades = tradesById(trades, graphTradeIds)
   // The model rides along so the header P&L and the what-if baseline describe
   // the same position as the curves and the greek strip.
-  const remoteStats = usePortfolio(graphTradeIds, drawnModel)
+  const remoteStats = usePortfolio(graphTradeIds, drawnModel, drawnUnits)
   const stats: PortfolioStats = remoteStats.data ?? aggregateTrades(selectedTrades)
 
   // The server's date, as the base response's T+0 line states it — the New
@@ -299,7 +305,9 @@ function GroupRiskGraph({ trades }: { trades: Trade[] }) {
   // the drawn position holds any, so an XSP strike is never typed as a price.
   const holdsXsp =
     selectedTrades.some((trade) => trade.legs.some((leg) => leg.qty !== 0 && leg.contract.underlying === 'XSP')) ||
-    drawnModel.some((leg) => leg.contract.underlying === 'XSP')
+    drawnModel.some((leg) => leg.contract.underlying === 'XSP') ||
+    selectedTrades.some((trade) => (trade.units ?? []).some((unit) => unit.underlying === 'XSP')) ||
+    drawnUnits.some((unit) => unit.underlying === 'XSP')
 
   // Read once, clamped: a corrupted persisted blob (xZoom 0, or a negative) —
   // or one written by 0.2.6, whose scale ran to 16× — must not reach the
@@ -359,7 +367,9 @@ function GroupRiskGraph({ trades }: { trades: Trade[] }) {
   const comparing = model.comparePosition && hasModel && !modelOnly
   const compareRequest = useMemo(() => {
     if (!comparing) return null
-    const drawn = viewRequest ?? request
+    // The model comes off whole, shares and units included.
+    const drawn = { ...(viewRequest ?? request) }
+    delete drawn.model_units
     if (drawn.dates !== null) return { ...drawn, model_legs: [] }
     // No request before there are lines to pin to: one sent on `dates: null`
     // would be re-sent the moment the base answer lands. The last base
@@ -568,7 +578,7 @@ function GroupRiskGraph({ trades }: { trades: Trade[] }) {
       <div className="ws-card flex min-h-0 flex-col">
         <header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-2.5 py-1">
           <h2 className="ws-label m-0 font-semibold">Risk graph</h2>
-          {model.legs.length > 0 ? <ModelPill legs={model.legs.length} include={model.include} /> : null}
+          {modelSize > 0 ? <ModelPill legs={modelSize} include={model.include} /> : null}
           {/* Every readout here is the BASE response's, never the panned or
               zoomed view's: a number that wandered as the trader dragged
               would be unreadable, and "max loss" is a claim about a price
@@ -687,7 +697,7 @@ function GroupRiskGraph({ trades }: { trades: Trade[] }) {
             the panel scrolls instead. */}
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
           {!drawing ? (
-            <EmptyGraph onModelTab={onModelTab} hiddenModel={model.legs.length > 0 && !model.include} />
+            <EmptyGraph onModelTab={onModelTab} hiddenModel={modelSize > 0 && !model.include} />
           ) : option && data ? (
             <>
               {/* A transient background-refetch failure keeps the last-drawn
@@ -775,6 +785,7 @@ function GroupRiskGraph({ trades }: { trades: Trade[] }) {
           selected={graphTradeIds}
           holdsXsp={holdsXsp}
           modelLegs={drawnModel}
+          modelUnits={drawnUnits}
           compare={compareLines}
           theme={theme}
           baseline={{

@@ -10,7 +10,7 @@ export function GroupSelect() {
   const data = useUnderlyings().data
   const group = useAppStore((s) => s.group)
   const parked = useAppStore((s) => s.parked)
-  const activeLegs = useAppStore((s) => s.model.legs.length)
+  const activeLegs = useAppStore((s) => s.model.legs.length + s.model.units.length)
   const set = useSetUnderlying()
 
   const modeled = new Set([...parkedModelGroups(parked), ...(activeLegs > 0 ? [group] : [])])

@@ -1,6 +1,6 @@
 /** Every control on the risk graph, in one scrollable column. */
 
-import type { Greeks, IsoDate, ModelLeg, RiskGraphResponse, Trade } from '../../api/types'
+import type { Greeks, IsoDate, ModelLeg, ModelUnit, RiskGraphResponse, Trade } from '../../api/types'
 import {
   compareLabel,
   lineLabel,
@@ -41,6 +41,7 @@ export function GraphControls({
   spot,
   selected,
   modelLegs = [],
+  modelUnits = [],
   compare = null,
   theme,
   baseline,
@@ -62,6 +63,8 @@ export function GraphControls({
   selected: string[]
   /** The modeled legs the graph draws, `[]` when the model is hidden. */
   modelLegs?: ModelLeg[]
+  /** The modeled shares / units drawn with them. */
+  modelUnits?: ModelUnit[]
   /** The ghost family the chart is drawing — the position without the
    *  model — or null while there is none. */
   compare?: CompareLines | null
@@ -77,7 +80,7 @@ export function GraphControls({
   const clearExpiryVolShifts = useAppStore((s) => s.clearExpiryVolShifts)
   const toggleLine = useAppStore((s) => s.toggleLine)
   const resetGraph = useAppStore((s) => s.resetGraph)
-  const modelLegCount = useAppStore((s) => s.model.legs.length)
+  const modelLegCount = useAppStore((s) => s.model.legs.length + s.model.units.length)
   const comparePosition = useAppStore((s) => s.model.comparePosition)
   const setModelComparePosition = useAppStore((s) => s.setModelComparePosition)
   const palette = chartPalette(theme)
@@ -330,9 +333,9 @@ export function GraphControls({
             <ToggleButton
               pressed={comparePosition}
               onClick={() => setModelComparePosition(!comparePosition)}
-              disabled={modelLegs.length === 0 || nothingToCompare}
+              disabled={modelLegs.length + modelUnits.length === 0 || nothingToCompare}
               title={
-                modelLegs.length === 0
+                modelLegs.length + modelUnits.length === 0
                   ? 'The model is hidden from the graph — show it to compare'
                   : nothingToCompare
                     ? 'Select trades to compare against'
@@ -386,6 +389,7 @@ export function GraphControls({
         <WhatIfPanel
           selected={selected}
           modelLegs={modelLegs}
+          modelUnits={modelUnits}
           spot={spot}
           baseline={baseline}
           today={today}

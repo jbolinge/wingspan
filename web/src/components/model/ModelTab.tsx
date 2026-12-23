@@ -3,6 +3,9 @@
  * where a quantity typed into a Model cell becomes a modeled leg drawn on the
  * risk graph — the Positions tab's, and this tab's own.
  *
+ * Under the toolbar, in both views, the underlying's own row (`UnderlyingRow`)
+ * takes a quantity of shares or index units the same way.
+ *
  * Top to bottom: a toolbar (the Chain / Risk graph switch, the SPX | XSP
  * pills and the symbol box, whose trades the Pos column counts, the
  * strike window, refresh, and the model's summary and actions), then one of two views, with the model ticket beside it on a wide
@@ -53,6 +56,7 @@ import {
   centredScrollTop,
   chainMarks,
   closingLegs,
+  closingUnits,
   effectiveTradeIds,
   expiryKey,
   fmtNetCost,
@@ -73,6 +77,8 @@ import { ChainSection } from './ChainTable'
 import { ExpiryStrip } from './ExpiryStrip'
 import { ModelTicket } from './ModelTicket'
 import { SetupsPanel } from './SetupsPanel'
+import { UnderlyingRow } from './UnderlyingRow'
+import { unitMarksOf } from './unitMarks'
 
 const STRIKE_CHOICES: readonly StrikeCount[] = [16, 32, 64, null]
 
@@ -215,6 +221,7 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
   // model account a held contract that has expired is closed too (at its
   // settlement, by Commit); on any other account nothing could book it.
   const closing = closingLegs(trades, selectedIds, valuationDateOf(snapshot.data?.as_of), writable)
+  const closingShares = closingUnits(trades, selectedIds)
   const positionsKey = JSON.stringify([...positionByContract(trades, ids)])
   const positions = useMemo(
     () => new Map<string, number>(JSON.parse(positionsKey) as [string, number][]),
@@ -415,8 +422,9 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
       : selectedCount > 0
         ? `${selectedCount} selected trade${selectedCount === 1 ? '' : 's'}`
         : `all ${trades.length} open trade${trades.length === 1 ? '' : 's'}`
-  const net = modelNetCost(model.legs, marks)
-  const legCount = model.legs.length
+  const net = modelNetCost(model.legs, marks, model.units, unitMarksOf(snapshot.data, model.units))
+  // Shares and units count beside the option legs.
+  const legCount = model.legs.length + model.units.length
   const fetching = chainQueries.some((query) => query.isFetching) || listing.isFetching
 
   // The ticket rail: always there, empty state included, so the first
@@ -435,9 +443,10 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
         scope={showChain && model.strikeCount === null ? 'all' : 'near'}
         ready={listing.data !== undefined}
         closing={closing}
+        closingUnits={closingShares}
         position={`${selectedCount} selected trade${selectedCount === 1 ? '' : 's'}`}
       />
-      <ModelTicket legs={model.legs} marks={marks} include={model.include} selectedIds={selectedIds} />
+      <ModelTicket legs={model.legs} units={model.units} marks={marks} include={model.include} selectedIds={selectedIds} />
     </div>
   )
 
@@ -580,6 +589,8 @@ export function ModelTab({ trades }: { trades: Trade[] }) {
       </div>
 
       <GroupNote />
+
+      <UnderlyingRow underlying={underlying} trades={trades} />
 
       {showChain ? (
         listing.isError && !listing.data ? (

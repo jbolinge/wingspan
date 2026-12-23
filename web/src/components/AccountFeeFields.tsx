@@ -1,6 +1,10 @@
-/** The three per-contract fee inputs shared by New account and Edit fees. */
+/** The three per-contract fee inputs, and the per-share one, shared by New
+ *  account and Edit fees. */
 
-import { parseFees, type FeeDraft, type FeeParse } from '../lib/accountFees'
+import { parseFees, parseShareFee, type FeeDraft, type FeeParse } from '../lib/accountFees'
+
+/** The fee inputs' text, per share included. */
+export type AccountFeeDraft = FeeDraft & { share: string }
 
 export function AccountFeeFields({
   draft,
@@ -8,8 +12,8 @@ export function AccountFeeFields({
   disabled = false,
   onEnter,
 }: {
-  draft: FeeDraft
-  onChange: (draft: FeeDraft) => void
+  draft: AccountFeeDraft
+  onChange: (draft: AccountFeeDraft) => void
   disabled?: boolean
   onEnter?: () => void
 }) {
@@ -17,7 +21,7 @@ export function AccountFeeFields({
   const field = (
     label: string,
     hint: string,
-    key: keyof FeeDraft,
+    key: keyof AccountFeeDraft,
     result: FeeParse,
   ) => (
     <label className="flex flex-col gap-0.5">
@@ -48,6 +52,7 @@ export function AccountFeeFields({
       {field('Fee per contract', 'SPX / SPXW, per side', 'spx', parsed.spx)}
       {field('Fee per contract (XSP)', 'XSP, per side', 'xsp', parsed.xsp)}
       {field('Fee per contract (other)', 'Stocks, NDX, RUT', 'other', parsed.other)}
+      {field('Fee per share', 'Stock shares, per side', 'share', parseShareFee(draft.share))}
     </div>
   )
 }
