@@ -25,6 +25,8 @@ use crate::error::{MarketDataError, Result};
 pub const LIST_CHAINS: &str = "list option chains";
 /// What [`OptionQuoteSource::chain`] says it cannot do, by default.
 pub const QUOTE_CHAINS: &str = "quote an option chain";
+/// What [`SpotSource::day_range`] says it cannot do, by default.
+pub const DAY_RANGE: &str = "report a day range";
 
 /// How the exchange schedules an expiration. Display only: nothing prices off
 /// it, and settlement/root still come from the provider's own symbols, never
@@ -94,6 +96,20 @@ impl ChainExpiry {
     }
 }
 
+/// The open, high and low of one session, and which session it is. A side the
+/// provider did not give is `None`; a range with none of the three is not a
+/// `DayRange` but [`MarketDataError::NoData`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DayRange {
+    pub open: Option<Decimal>,
+    pub high: Option<Decimal>,
+    pub low: Option<Decimal>,
+    /// The session's date in market time. Before a session's first print a
+    /// provider still answers with the previous one, so a caller compares
+    /// this with today.
+    pub session: NaiveDate,
+}
+
 /// A source of the underlying's price.
 #[async_trait]
 pub trait SpotSource: std::fmt::Debug + Send + Sync {
@@ -102,6 +118,16 @@ pub trait SpotSource: std::fmt::Debug + Send + Sync {
     fn name(&self) -> &'static str;
 
     async fn spot(&self, underlying: &str) -> Result<UnderlyingQuote>;
+
+    /// The latest session's open, high and low. Display only, so a failure
+    /// must not touch [`SpotSource::health`]. Default: unsupported.
+    async fn day_range(&self, underlying: &str) -> Result<DayRange> {
+        let _ = underlying;
+        Err(MarketDataError::Unsupported {
+            provider: self.name(),
+            what: DAY_RANGE,
+        })
+    }
 
     /// Never does I/O: reports what the last attempt (and the configuration)
     /// tell us right now.
@@ -329,6 +355,35 @@ mod tests {
         assert_eq!(err.to_string(), "quotes-only: cannot quote an option chain");
         // Not a configuration problem either: the UI words those differently.
         assert!(!err.is_not_configured());
+    }
+
+    /// A source of a price and nothing more.
+    #[derive(Debug)]
+    struct PriceOnly;
+
+    #[async_trait]
+    impl SpotSource for PriceOnly {
+        fn name(&self) -> &'static str {
+            "price-only"
+        }
+
+        async fn spot(&self, underlying: &str) -> Result<UnderlyingQuote> {
+            Err(MarketDataError::NoData {
+                provider: "price-only",
+                detail: underlying.to_string(),
+            })
+        }
+
+        fn health(&self) -> Health {
+            Health::Ready
+        }
+    }
+
+    #[tokio::test]
+    async fn a_day_range_is_unsupported_unless_a_provider_says_otherwise() {
+        let err = PriceOnly.day_range("SPX").await.unwrap_err();
+        assert!(err.is_unsupported());
+        assert_eq!(err.to_string(), "price-only: cannot report a day range");
     }
 
     #[test]

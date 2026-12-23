@@ -22,6 +22,8 @@ pub enum Endpoint {
     MddsStatus,
     /// `/index/snapshot/price`
     IndexSnapshotPrice,
+    /// `/index/snapshot/ohlc`
+    IndexSnapshotOhlc,
     /// `/index/history/eod`
     IndexHistoryEod,
     /// `/index/at_time/price`
@@ -58,9 +60,10 @@ pub enum Endpoint {
 
 impl Endpoint {
     /// Every endpoint, in declaration order.
-    pub const ALL: [Endpoint; 18] = [
+    pub const ALL: [Endpoint; 19] = [
         Endpoint::MddsStatus,
         Endpoint::IndexSnapshotPrice,
+        Endpoint::IndexSnapshotOhlc,
         Endpoint::IndexHistoryEod,
         Endpoint::IndexAtTimePrice,
         Endpoint::StockSnapshotQuote,
@@ -86,6 +89,7 @@ impl Endpoint {
         match self {
             Endpoint::MddsStatus => "/terminal/mdds/status",
             Endpoint::IndexSnapshotPrice => "/index/snapshot/price",
+            Endpoint::IndexSnapshotOhlc => "/index/snapshot/ohlc",
             Endpoint::IndexHistoryEod => "/index/history/eod",
             Endpoint::IndexAtTimePrice => "/index/at_time/price",
             Endpoint::StockSnapshotQuote => "/stock/snapshot/quote",
@@ -118,6 +122,7 @@ impl Endpoint {
         match self {
             Endpoint::MddsStatus => "terminal status",
             Endpoint::IndexSnapshotPrice => "index snapshot price",
+            Endpoint::IndexSnapshotOhlc => "index snapshot day range",
             Endpoint::IndexHistoryEod => "index end-of-day",
             Endpoint::IndexAtTimePrice => "index price at a time",
             Endpoint::StockSnapshotQuote => "stock snapshot quote",
@@ -175,7 +180,9 @@ impl Endpoint {
     pub const fn subscription_need(self) -> &'static str {
         match self {
             Endpoint::MddsStatus => "the terminal status",
-            Endpoint::IndexSnapshotPrice => "real-time index data (Indices Standard or Pro)",
+            Endpoint::IndexSnapshotPrice | Endpoint::IndexSnapshotOhlc => {
+                "real-time index data (Indices Standard or Pro)"
+            }
             Endpoint::IndexHistoryEod => "index end-of-day data",
             Endpoint::IndexAtTimePrice => "historical index data (Indices Value or better)",
             Endpoint::StockSnapshotQuote => "stock quotes (Stocks Value or better)",
@@ -314,7 +321,7 @@ mod tests {
 
     #[test]
     fn the_stock_paths_are_the_four_a_value_plan_covers() {
-        assert_eq!(Endpoint::ALL.len(), 18);
+        assert_eq!(Endpoint::ALL.len(), 19);
         for (endpoint, path, need) in [
             (
                 Endpoint::StockSnapshotQuote,
@@ -344,6 +351,17 @@ mod tests {
         // Both need Stocks Standard: never asked for.
         assert_eq!(Endpoint::from_path("/stock/snapshot/trade"), None);
         assert_eq!(Endpoint::from_path("/stock/snapshot/market_value"), None);
+    }
+
+    #[test]
+    fn the_index_day_range_is_a_live_flat_endpoint_needing_what_the_price_needs() {
+        let ohlc = Endpoint::IndexSnapshotOhlc;
+        assert_eq!(ohlc.path(), "/index/snapshot/ohlc");
+        assert_eq!(
+            ohlc.subscription_need(),
+            Endpoint::IndexSnapshotPrice.subscription_need()
+        );
+        assert!(!ohlc.is_history() && !ohlc.is_per_contract());
     }
 
     #[test]

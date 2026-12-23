@@ -57,7 +57,7 @@ use crate::clock::{system_clock, Clock, MarketCalendar};
 use crate::error::{MarketDataError, Result};
 use crate::history::HistorySource;
 use crate::provider;
-use crate::source::{ChainExpiry, ExpiryKind, OptionQuoteSource, SpotSource};
+use crate::source::{ChainExpiry, DayRange, ExpiryKind, OptionQuoteSource, SpotSource};
 
 /// The daily (PM) expirations run this many calendar days out.
 const DAILY_HORIZON_DAYS: i64 = 35;
@@ -732,6 +732,29 @@ impl SpotSource for FixtureSource {
             last: f64_to_decimal(round_to_cent(config.spot)).unwrap_or_default(),
             change: f64_to_decimal(round_to_cent(config.change)),
             as_of: self.clock.now(),
+        })
+    }
+
+    /// Made up from the configuration alone: the open a quarter of the way
+    /// from the previous close to the spot, the high and low 0.4 % of the spot
+    /// beyond the two. The session is today's, or the last one there was.
+    async fn day_range(&self, underlying: &str) -> Result<DayRange> {
+        let config = self.require(underlying)?;
+        let spot = config.spot;
+        let open = spot - config.change + 0.25 * config.change;
+        let cents = |v: f64| f64_to_decimal(round_to_cent(v));
+        let now = self.clock.now();
+        let today = market_date(&self.calendar, now);
+        let session = if self.calendar.is_open(now) {
+            today
+        } else {
+            self.calendar.prior_close_date(now).unwrap_or(today)
+        };
+        Ok(DayRange {
+            open: cents(open),
+            high: cents(open.max(spot) + 0.004 * spot),
+            low: cents(open.min(spot) - 0.004 * spot),
+            session,
         })
     }
 
@@ -1703,6 +1726,39 @@ mod tests {
         assert!(src.spot_at("SPX", earliest).await.is_ok());
         assert!(matches!(HistorySource::health(&src), Health::Degraded(_)));
         assert_eq!(HistorySource::name(&src), provider::FIXTURE);
+    }
+
+    #[tokio::test]
+    async fn the_day_range_brackets_the_spot_and_names_the_last_session() {
+        let range = |at: DateTime<Utc>, symbol: &'static str| async move {
+            let source = FixtureSource::demo().with_clock(Arc::new(crate::FixedClock(at)));
+            source.day_range(symbol).await
+        };
+        let monday = day(2026, 8, 31);
+        let spx = range(ny(2026, 8, 31, 12, 0), "SPX").await.unwrap();
+        // Previous close 7762.50, spot 7750.
+        assert_eq!(
+            spx,
+            DayRange {
+                open: Some(dec!(7759.38)),
+                high: Some(dec!(7790.38)),
+                low: Some(dec!(7719)),
+                session: monday,
+            }
+        );
+        let acme = range(ny(2026, 8, 31, 12, 0), "ACME").await.unwrap();
+        assert_eq!(
+            (acme.open, acme.high, acme.low),
+            (Some(dec!(186.11)), Some(dec!(188.25)), Some(dec!(185.36)))
+        );
+        for (at, session) in [
+            (ny(2026, 8, 31, 18, 0), monday),
+            (ny(2026, 8, 31, 8, 0), day(2026, 8, 28)),
+            (ny(2026, 8, 30, 12, 0), day(2026, 8, 28)),
+        ] {
+            assert_eq!(range(at, "XSP").await.unwrap().session, session, "{at}");
+        }
+        assert!(range(ny(2026, 8, 31, 12, 0), "ZZZZ").await.is_err());
     }
 
     #[tokio::test]

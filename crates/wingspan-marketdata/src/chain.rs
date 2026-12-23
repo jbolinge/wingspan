@@ -25,7 +25,7 @@ use crate::clock::{system_clock, Clock, FixedClock, MarketCalendar};
 use crate::error::{MarketDataError, Result};
 use crate::history::{HistoryAt, HistorySource};
 use crate::source::{
-    health_reason, Capability, ChainExpiry, OptionQuoteSource, ProviderHealth, SpotSource,
+    health_reason, Capability, ChainExpiry, DayRange, OptionQuoteSource, ProviderHealth, SpotSource,
 };
 
 /// SPX lists strikes on a 25-point grid around the money.
@@ -606,6 +606,20 @@ impl FallbackChain {
             Err(err) => tracing::debug!("no {product} level: {}", describe(from, &err)),
         }
         None
+    }
+
+    /// The day range of `product`, asked of the spot rung named `from` (the
+    /// one the price beside it came from) and of no other. `None`, with a
+    /// debug line, for every reason there is none.
+    pub async fn day_range(&self, product: &str, from: &str) -> Option<DayRange> {
+        let source = self.spot.iter().find(|s| s.name() == from)?;
+        match source.day_range(product).await {
+            Ok(range) => Some(range),
+            Err(err) => {
+                tracing::debug!("no {product} day range: {}", describe(from, &err));
+                None
+            }
+        }
     }
 
     /// Resolve both capabilities into one coherent snapshot.

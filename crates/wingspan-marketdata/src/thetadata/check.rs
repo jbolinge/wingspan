@@ -35,12 +35,13 @@
 //! two single-contract history requests whose point is their *time* (a
 //! whole expiry at a past minute takes a real terminal about nine seconds —
 //! whether one contract is quicker decides how time travel should ask).
-//! Nine more optional ones ask about the symbols beside SPX: XSP's own index
+//! Eleven more optional ones ask about the symbols beside SPX: XSP's own index
 //! level, expirations and option quotes; and AAPL, for any stock — its quote
 //! on both venues (recorded, with the row's age: whether a Stocks Value
 //! terminal refuses the real-time venue or answers it late is not known), its
 //! close and its noon quote on `P`, its option quotes, and its last trade on
-//! the delayed venue (what the provider prices from off hours). Every
+//! the delayed venue (what the provider prices from off hours); and the day
+//! range (open, high, low) of SPX and of XSP. Every
 //! answer that is not a 2xx carries the terminal's own words — status,
 //! content type and body — and a passing check says what its rows look like
 //! (contracts, data rows per contract, `0 x 0` quotes, the index print).
@@ -59,7 +60,7 @@ use wingspan_pricing::{Market, PositionLeg};
 
 use super::stock::{CONSOLIDATED_VENUE, REAL_TIME_VENUE};
 use super::wire::{
-    self, ContractRows, ExpirationRow, GreeksRow, ListContractRow, PriceRow, QuoteRow,
+    self, ContractRows, ExpirationRow, GreeksRow, ListContractRow, OhlcRow, PriceRow, QuoteRow,
 };
 use super::{Endpoint, MddsStatus, Query, ThetaData, VEGA_DIVISOR};
 use crate::http::truncate;
@@ -188,7 +189,7 @@ impl SelfCheckReport {
     }
 }
 
-/// The dates and expirations checks 19–38 are asked about.
+/// The dates and expirations checks 19–40 are asked about.
 struct Session {
     /// The session the check is about (the latest SPX print's date).
     today: NaiveDate,
@@ -268,9 +269,9 @@ fn terminal_said(status: u16, content_type: Option<&str>, body: &str) -> String 
 }
 
 /// What the rows of a passing check look like, for the known unknowns: the
-/// index print (price and stamp), the stock quote (and, for a live one, how old
-/// it is at `now`), or how many contracts came back, how many
-/// data rows each had, and — for quotes — how many were `0 x 0`.
+/// index print (price and stamp), the index's day range, the stock quote (and,
+/// for a live one, how old it is at `now`), or how many contracts came back,
+/// how many data rows each had, and — for quotes — how many were `0 x 0`.
 fn pass_note(endpoint: Endpoint, rows: &[Value], now: DateTime<Utc>) -> Option<String> {
     match endpoint {
         Endpoint::StockSnapshotQuote | Endpoint::StockAtTimeQuote => {
@@ -300,6 +301,19 @@ fn pass_note(endpoint: Endpoint, rows: &[Value], now: DateTime<Utc>) -> Option<S
                 "the row says price {} stamped {}",
                 row.price
                     .map_or_else(|| "(none)".to_string(), |p| p.to_string()),
+                row.timestamp
+                    .map_or_else(|| "(no timestamp)".to_string(), |t| t.to_string())
+            ))
+        }
+        Endpoint::IndexSnapshotOhlc => {
+            let row = wire::flat_rows::<OhlcRow>(rows).into_iter().next()?;
+            let price =
+                |v: Option<Decimal>| v.map_or_else(|| "(none)".to_string(), |p| p.to_string());
+            Some(format!(
+                "the row says open {}, high {}, low {} stamped {}",
+                price(row.open),
+                price(row.high),
+                price(row.low),
                 row.timestamp
                     .map_or_else(|| "(no timestamp)".to_string(), |t| t.to_string())
             ))
@@ -650,7 +664,7 @@ impl ThetaData {
             ));
         }
 
-        // 19–38: optional — the rest of what the provider sends, and the
+        // 19–40: optional — the rest of what the provider sends, and the
         // known unknowns a pasted report can settle.
         let monthly_then = listed
             .iter()
@@ -693,7 +707,7 @@ impl ThetaData {
         report
     }
 
-    /// The names of checks 2–38 (for a terminal that did not answer).
+    /// The names of checks 2–40 (for a terminal that did not answer).
     fn remaining_names() -> Vec<(&'static str, Endpoint, bool)> {
         let mut names = vec![
             ("SPX live price", Endpoint::IndexSnapshotPrice, true),
@@ -814,8 +828,8 @@ impl ThetaData {
         ]
     }
 
-    /// Checks 30–38, generically named (for a terminal that did not answer).
-    fn other_symbol_names() -> [(&'static str, Endpoint, bool); 9] {
+    /// Checks 30–40, generically named (for a terminal that did not answer).
+    fn other_symbol_names() -> [(&'static str, Endpoint, bool); 11] {
         [
             ("XSP live price", Endpoint::IndexSnapshotPrice, false),
             ("XSP expirations", Endpoint::OptionListExpirations, false),
@@ -846,10 +860,13 @@ impl ThetaData {
                 Endpoint::StockSnapshotOhlc,
                 false,
             ),
+            ("SPX day range", Endpoint::IndexSnapshotOhlc, false),
+            ("XSP day range", Endpoint::IndexSnapshotOhlc, false),
         ]
     }
 
-    /// Checks 30–38: XSP on its own, and a stock. All optional. `session` is
+    /// Checks 30–40: XSP on its own, a stock, and the two day ranges. All
+    /// optional. `session` is
     /// the check's day, the one before it, and the SPX monthly expiration a
     /// week out (every optionable stock lists that date too).
     async fn check_other_symbols(
@@ -949,6 +966,20 @@ impl ThetaData {
             .await
             .check,
         );
+
+        // 39–40. The Model tab's open, high and low.
+        for symbol in [INDEX, MINI] {
+            report.checks.push(
+                self.ask(
+                    format!("{symbol} day range"),
+                    Endpoint::IndexSnapshotOhlc,
+                    Query::new().symbol(symbol),
+                    false,
+                )
+                .await
+                .check,
+            );
+        }
     }
 
     /// The live quotes of `root`'s whole `expiry`, optional; `reason` says why

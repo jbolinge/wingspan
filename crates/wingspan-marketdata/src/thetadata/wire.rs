@@ -34,6 +34,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use wingspan_core::contract::Right;
 
+use crate::source::DayRange;
+
 /// Which contract one `{contract, data}` entry is about.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct ContractKey {
@@ -70,16 +72,39 @@ pub(crate) struct QuoteRow {
     pub ask_size: Option<u64>,
 }
 
-/// Trade-based day bar (`close` = the day's last trade).
+/// Day bar of an option or a stock (`close` = the day's last trade) or of an
+/// index (its prints).
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub(crate) struct OhlcRow {
     #[serde(deserialize_with = "de_ts")]
     pub timestamp: Option<NaiveDateTime>,
     #[serde(deserialize_with = "de_decimal")]
+    pub open: Option<Decimal>,
+    #[serde(deserialize_with = "de_decimal")]
+    pub high: Option<Decimal>,
+    #[serde(deserialize_with = "de_decimal")]
+    pub low: Option<Decimal>,
+    #[serde(deserialize_with = "de_decimal")]
     pub close: Option<Decimal>,
     #[serde(deserialize_with = "de_u64")]
     pub volume: Option<u64>,
+}
+
+impl OhlcRow {
+    /// The bar as a day range, of the session its timestamp is in. A price of
+    /// zero is no price; a row with none, or that does not say when it is
+    /// from, is no range.
+    pub(crate) fn day_range(&self) -> Option<DayRange> {
+        let price = |v: Option<Decimal>| v.filter(|p| *p > Decimal::ZERO);
+        let range = DayRange {
+            open: price(self.open),
+            high: price(self.high),
+            low: price(self.low),
+            session: self.timestamp?.date(),
+        };
+        (range.open.is_some() || range.high.is_some() || range.low.is_some()).then_some(range)
+    }
 }
 
 /// Open interest as reported ~06:30 ET (the previous day's).
@@ -470,6 +495,9 @@ mod tests {
             vec![OhlcRow {
                 // Two fractional digits.
                 timestamp: Some(ts("2025-08-20T15:25:31.03")),
+                open: Some(dec!(1.78)),
+                high: Some(dec!(1.78)),
+                low: Some(dec!(1.51)),
                 close: Some(dec!(1.51)),
                 volume: Some(202),
             }]
@@ -503,6 +531,20 @@ mod tests {
             }]
         );
 
+        let rows = response_array(fixture!("index_snapshot_ohlc.json")).unwrap();
+        let bars = flat_rows::<OhlcRow>(&rows);
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].close, Some(dec!(6395.78)));
+        assert_eq!(
+            bars[0].day_range(),
+            Some(DayRange {
+                open: Some(dec!(6406.62)),
+                high: Some(dec!(6408.40)),
+                low: Some(dec!(6343.86)),
+                session: day(2025, 8, 20),
+            })
+        );
+
         let rows = response_array(fixture!("index_at_time_price.json")).unwrap();
         let prices = flat_rows::<PriceRow>(&rows);
         assert_eq!(prices.len(), 5);
@@ -516,6 +558,31 @@ mod tests {
         assert_eq!(eod[0].date(), Some(day(2024, 11, 4)));
         assert_eq!(eod[0].created, Some(ts("2024-11-04T17:19:50.198")));
         assert_eq!(eod[4].date(), Some(day(2024, 11, 8)));
+    }
+
+    #[test]
+    fn a_bar_without_a_price_or_a_time_is_no_day_range() {
+        let bar = OhlcRow {
+            timestamp: Some(ts("2026-09-01T09:31:00")),
+            open: Some(dec!(0)),
+            high: Some(dec!(12)),
+            ..OhlcRow::default()
+        };
+        let range = bar.day_range().unwrap();
+        assert_eq!(
+            (range.open, range.high, range.low),
+            (None, Some(dec!(12)), None)
+        );
+        let zero = OhlcRow {
+            high: Some(dec!(0)),
+            ..bar.clone()
+        };
+        assert_eq!(zero.day_range(), None);
+        let undated = OhlcRow {
+            timestamp: None,
+            ..bar
+        };
+        assert_eq!(undated.day_range(), None);
     }
 
     #[test]

@@ -254,7 +254,7 @@ async fn an_options_pro_terminal_also_gives_gamma() {
     );
     assert!(text.contains("Result: PASS — "), "{text}");
     assert!(
-        text.trim_end().ends_with("0 of 23 optional checks failed"),
+        text.trim_end().ends_with("0 of 25 optional checks failed"),
         "{text}"
     );
     let contract = text
