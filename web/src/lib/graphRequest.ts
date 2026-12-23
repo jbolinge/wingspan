@@ -1,6 +1,6 @@
 /** Translates the persisted graph settings into the frozen request shapes. */
 
-import type { IsoDate, ModelLeg, RiskGraphRequest, RiskLine, WhatIfRequest } from '../api/types'
+import type { IsoDate, ModelLeg, ModelUnit, RiskGraphRequest, RiskLine, WhatIfRequest } from '../api/types'
 import type { GraphSettings } from '../store/appStore'
 import { todayIso } from './dates'
 
@@ -8,11 +8,14 @@ import { todayIso } from './dates'
  * `modelLegs` is the request shape (`toModelLegs`), already filtered by the
  * caller to what should be drawn — `[]` when the model is off or empty. It is
  * always present, so a graph without a model has one stable key shape.
+ * `modelUnits` (`toModelUnits`) is the same for shares and index units, but
+ * omitted when empty.
  */
 export function buildRiskGraphRequest(
   tradeIds: readonly string[],
   graph: GraphSettings,
   modelLegs: readonly ModelLeg[] = [],
+  modelUnits: readonly ModelUnit[] = [],
 ): RiskGraphRequest {
   let priceRange: RiskGraphRequest['price_range'] = null
   if (graph.rangeMode === 'abs' && graph.rangeMin !== null && graph.rangeMax !== null) {
@@ -30,6 +33,7 @@ export function buildRiskGraphRequest(
     spot_override: graph.spotOverride,
     include_realized: graph.includeRealized,
     model_legs: [...modelLegs],
+    ...(modelUnits.length > 0 ? { model_units: [...modelUnits] } : {}),
   }
 }
 
@@ -81,8 +85,9 @@ export function buildWhatIfRequest(
   spot: number | null,
   modelLegs: readonly ModelLeg[] = [],
   today: IsoDate = todayIso(),
+  modelUnits: readonly ModelUnit[] = [],
 ): WhatIfRequest | null {
-  if (tradeIds.length === 0 && modelLegs.length === 0) return null
+  if (tradeIds.length === 0 && modelLegs.length === 0 && modelUnits.length === 0) return null
   const price = graph.whatIf.price ?? graph.spotOverride ?? spot
   if (price === null || !Number.isFinite(price)) return null
   const byExpiry = nonZeroShifts(graph.volShiftByExpiry)
@@ -100,6 +105,7 @@ export function buildWhatIfRequest(
     include_realized: graph.includeRealized,
     // …and the same model, or the answer describes a different position.
     model_legs: [...modelLegs],
+    ...(modelUnits.length > 0 ? { model_units: [...modelUnits] } : {}),
   }
 }
 

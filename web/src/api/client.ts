@@ -191,7 +191,10 @@ function commandToRequest(command: string, args?: Record<string, unknown>): [str
     // Always the POST form: it carries `model_legs`, and one code path in the
     // browser beats choosing between it and `GET /portfolio?ids=` per call.
     case 'portfolio':
-      return ['/portfolio', post({ ids: request.ids ?? [], model_legs: request.model_legs ?? [] })]
+      return [
+        '/portfolio',
+        post({ ids: request.ids ?? [], model_legs: request.model_legs ?? [], model_units: request.model_units }),
+      ]
     case 'chain_expirations':
       return [
         typeof request.underlying === 'string'
@@ -208,7 +211,15 @@ function commandToRequest(command: string, args?: Record<string, unknown>): [str
     case 'set_model_contracts':
       return ['/model/contracts', { method: 'PUT', body: JSON.stringify(request) }]
     case 'model_orders':
-      return ['/model/orders', post({ model_legs: request.model_legs ?? [] })]
+      // An absent `model_units` is dropped by `JSON.stringify`.
+      return ['/model/orders', post({ model_legs: request.model_legs ?? [], model_units: request.model_units })]
+    case 'underlying_stats':
+      return [
+        typeof request.underlying === 'string'
+          ? `/underlying/stats?underlying=${encodeURIComponent(request.underlying)}`
+          : '/underlying/stats',
+        get,
+      ]
     case 'risk_graph':
       return ['/risk-graph', post(request)]
     case 'what_if':

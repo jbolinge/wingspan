@@ -77,15 +77,19 @@ export function liveExpiries(
 
 /**
  * What the live front of a risk-graph request depends on: which trades and
- * which modeled legs it draws. A vol, date or range change keeps the key;
+ * which modeled legs and units it draws. A vol, date or range change keeps the key;
  * a selection change does not.
  */
 export function selectionKey(
-  request: Pick<RiskGraphRequest, 'trade_ids' | 'model_legs'> | null,
+  request: Pick<RiskGraphRequest, 'trade_ids' | 'model_legs' | 'model_units'> | null,
 ): string | null {
   return request === null
     ? null
-    : JSON.stringify({ trade_ids: [...request.trade_ids].sort(), model_legs: request.model_legs })
+    : JSON.stringify({
+        trade_ids: [...request.trade_ids].sort(),
+        model_legs: request.model_legs,
+        model_units: request.model_units,
+      })
 }
 
 /**

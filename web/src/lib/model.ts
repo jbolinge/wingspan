@@ -13,6 +13,8 @@ import type {
   ChainRow,
   ChainUnderlying,
   IsoDate,
+  MarketSnapshot,
+  ModelUnit,
   OptionChainResponse,
   ModelContract,
   ModelLeg as ModelLegDto,
@@ -23,7 +25,9 @@ import type {
 import type { ModelLeg } from '../store/appStore'
 import { formatExpiry, parseIsoDate } from './dates'
 import { fmtMoney } from './format'
-import { underlyingOfRoot } from './symbols'
+import { groupOf, productsOf, underlyingOfRoot, unitNoun, unitRatio } from './symbols'
+
+export { unitNoun, unitRatio }
 
 /** U+2212: a real minus sign, the width of the `+` it pairs with in a mono
  *  column — a hyphen reads as a dash beside a `+2`. */
@@ -127,12 +131,66 @@ export function closingLegs(
   return [...net.values()].filter((leg) => leg.qty !== 0)
 }
 
+/** A product's price for shares / units, as the server values them: its own
+ *  level when the snapshot has one (`product_spots`), else the group's spot
+ *  ÷ the ratio (XSP = SPX ÷ 10). The change comes from the same quote. Null
+ *  without a snapshot, or for a product of another group. */
+export function unitQuote(
+  snapshot: MarketSnapshot | null | undefined,
+  product: string,
+): { last: number; change: number } | null {
+  if (!snapshot) return null
+  const own = snapshot.product_spots?.find((quote) => quote.symbol === product)
+  if (own) return { last: own.last, change: own.change }
+  const spot = snapshot.spot
+  if (!spot || groupOf(product) !== groupOf(spot.symbol)) return null
+  const ratio = unitRatio(product)
+  return { last: spot.last / ratio, change: spot.change / ratio }
+}
+
+/** `unitQuote`'s price: the row's Last and a modeled unit's mark. */
+export function unitLevel(snapshot: MarketSnapshot | null | undefined, product: string): number | null {
+  return unitQuote(snapshot, product)?.last ?? null
+}
+
+/** Net held shares / units per product across `ids`; zero nets are dropped. */
+export function positionUnits(trades: readonly Trade[], ids: readonly string[]): Map<string, number> {
+  const wanted = new Set(ids)
+  const out = new Map<string, number>()
+  for (const trade of trades) {
+    if (!wanted.has(trade.id)) continue
+    for (const unit of trade.units ?? []) out.set(unit.underlying, (out.get(unit.underlying) ?? 0) + unit.qty)
+  }
+  for (const [product, qty] of out) if (qty === 0) out.delete(product)
+  return out
+}
+
+/** The units that close the position: minus the net held quantity per
+ *  product, in `productsOf` order. */
+export function closingUnits(trades: readonly Trade[], ids: readonly string[]): ModelUnit[] {
+  const held = [...positionUnits(trades, ids)]
+  const rank = (product: string): number => productsOf(groupOf(product)).indexOf(product)
+  return held
+    .sort(([a], [b]) => rank(a) - rank(b))
+    .map(([underlying, qty]) => ({ underlying, qty: -qty }))
+}
+
+/** `model_units` for a request, sorted by product so the query key depends on
+ *  what is modeled, not on the order it was typed in. */
+export function toModelUnits(units: readonly ModelUnit[]): ModelUnit[] {
+  return units
+    .filter((unit) => unit.qty !== 0)
+    .map((unit) => ({ underlying: unit.underlying, qty: unit.qty }))
+    .sort((a, b) => (a.underlying < b.underlying ? -1 : a.underlying > b.underlying ? 1 : 0))
+}
+
 /**
  * Closing legs in one line per expiration — `16 Oct 2026 · SPX: +1 8200C /
  * +1 7200P` — the status under the Setups buttons, in the form a fit's
- * lines take.
+ * lines take. Closing shares follow as `Shares: −100 AAPL` (`Units:` for an
+ * index).
  */
-export function closingLines(legs: readonly ModelLeg[]): string[] {
+export function closingLines(legs: readonly ModelLeg[], units: readonly ModelUnit[] = []): string[] {
   const sections = new Map<string, { title: string; legs: string[] }>()
   for (const leg of legs) {
     const key = `${leg.contract.expiry}|${leg.contract.root}`
@@ -147,7 +205,16 @@ export function closingLines(legs: readonly ModelLeg[]): string[] {
     )
     sections.set(key, section)
   }
-  return [...sections.values()].map((section) => `${section.title}: ${section.legs.join(' / ')}`)
+  const lines = [...sections.values()].map((section) => `${section.title}: ${section.legs.join(' / ')}`)
+  const byNoun = new Map<string, string[]>()
+  for (const unit of units) {
+    if (unit.qty === 0) continue
+    const noun = unitNoun(unit.underlying, 2)
+    const title = `${noun.charAt(0).toUpperCase()}${noun.slice(1)}`
+    byNoun.set(title, [...(byNoun.get(title) ?? []), `${fmtSignedQty(unit.qty)} ${unit.underlying}`])
+  }
+  for (const [title, parts] of byNoun) lines.push(`${title}: ${parts.join(' / ')}`)
+  return lines
 }
 
 /** The `trade_id` the server gives the model position's `per_trade` curve. */
@@ -365,8 +432,10 @@ export function parseModelQty(text: string): number | null {
 }
 
 /**
- * The model's net premium in dollars: Σ qty × mark × multiplier, so a debit
- * (buying) is positive and a credit negative. Null while any leg has no mark
+ * The model's net premium in dollars: Σ qty × mark × multiplier over the legs
+ * plus Σ qty × price over the shares / units (`unitMarks`, by product), so a
+ * debit (buying) is positive and a credit negative. Null while anything
+ * modeled has no mark
  * — a partial sum would be a number that is simply wrong.
  *
  * An `expiredClose` leg has no chain and no mark: it is booked at its
@@ -376,10 +445,17 @@ export function parseModelQty(text: string): number | null {
 export function modelNetCost(
   legs: readonly ModelLeg[],
   marksByTosCode: ReadonlyMap<string, number | null>,
+  units: readonly ModelUnit[] = [],
+  unitMarks: ReadonlyMap<string, number | null> = new Map(),
 ): number | null {
   const priced = legs.filter((leg) => leg.expiredClose !== true)
-  if (priced.length === 0 && legs.length > 0) return null
+  if (priced.length === 0 && legs.length > 0 && units.length === 0) return null
   let total = 0
+  for (const unit of units) {
+    const mark = unitMarks.get(unit.underlying)
+    if (mark === null || mark === undefined || !Number.isFinite(mark)) return null
+    total += unit.qty * mark
+  }
   for (const leg of priced) {
     const mark = marksByTosCode.get(contractKey(leg.contract))
     if (mark === null || mark === undefined || !Number.isFinite(mark)) return null

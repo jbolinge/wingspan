@@ -26,6 +26,18 @@ export function productsOf(group: string): string[] {
   return group === 'SPX' ? ['SPX', 'XSP'] : [group]
 }
 
+/** How many of a product's units make one point of its group's axis: 10 for
+ *  XSP (SPX ÷ 10), else 1. */
+export function unitRatio(product: string): number {
+  return product === 'XSP' ? 10 : 1
+}
+
+/** `share`/`shares` for a stock, `unit`/`units` for an index. */
+export function unitNoun(underlying: string, qty: number): string {
+  const noun = isIndexSymbol(underlying) ? 'unit' : 'share'
+  return Math.abs(qty) === 1 ? noun : `${noun}s`
+}
+
 /** SPX, XSP, NDX and RUT are indexes (priced in points); the rest stocks. */
 export function isIndexSymbol(underlying: string): boolean {
   return INDEXES.has(underlying)
