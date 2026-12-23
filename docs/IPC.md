@@ -118,7 +118,7 @@ What is about the active group, and what about the whole book:
 
 | the active group only | the whole book |
 |---|---|
-| `market_snapshot`, `trades`, `trades_closed` and their totals, `portfolio`, `risk_graph`, `what_if`, `chain_expirations`, `option_chain`, `set_model_contracts`, `model_orders`, the legs a `commit_model` takes | `trade_source`, `reload` and `probe_trade_source` counts, `reconciliation`, `warnings` and `warning_count`, `accounts`, the file `commit_model` writes |
+| `market_snapshot`, `trades`, `trades_closed` and their totals, `portfolio`, `risk_graph`, `what_if`, `chain_expirations`, `option_chain`, `set_model_contracts`, `model_orders`, `underlying_stats`, the legs and units a `commit_model` takes | `trade_source`, `reload` and `probe_trade_source` counts, `reconciliation`, `warnings` and `warning_count`, `accounts`, the file `commit_model` writes |
 
 A trade id of another group in `portfolio`, `risk_graph` or `what_if` is 404
 `not-found`: `trade "x" is on AAPL; switch to AAPL to see it`.
@@ -148,6 +148,42 @@ A refusal leaves the book, the market and the remembered symbol as they were:
 | 400 | `bad-request` | not a symbol, or one whose options Wingspan does not support ("VIX options are not supported: …") |
 | 422 | `underlying-unavailable` | live, no provider priced it, and there is no snapshot of it on disk — which is what a mistyped symbol looks like: `No price for ZZZZ: <every provider's sentence, joined with "; ">` |
 | 422 | `no-history` | travelling, and the history provider could not serve it: `Option data is not available for ZZZZ at <instant>: <reasons>` |
+
+### `underlying_stats`
+Additive since 0.10.0. What the Model tab's underlying row shows beside the
+price: the day's range, and a 30-day at-the-money implied vol.
+`{ "request": { "underlying": "XSP" } }`, both optional as for
+`chain_expirations`: the active underlying or a product of it. →
+```jsonc
+{
+  "underlying": "AAPL",
+  "as_of": "2026-12-23T15:04:00Z",      // the market snapshot's
+  "open": 344.1, "high": 346.0, "low": 342.8,
+  "session": "2026-12-23",              // the New York date of the range; these four are null together
+  "iv": 0.274,                          // OUR ATM vol at iv_days; null when there is none
+  "iv_days": 30,                        // always 30
+  "iv_expiries": ["2027-01-15", "2027-01-29"],   // the one or two expirations it was read from; [] when iv is null
+  "iv_source": "thetadata"              // the provider that quoted them; null when iv is null
+}
+```
+The range comes from the provider the snapshot's spot came from and no other
+(Theta Data, or the demo's), so it never sits beside another feed's price. It
+is `null` when that provider has none or refuses it, under time travel (the
+day's high would be hindsight), and while the market is open until the day's
+first print; when the market is closed it is the last session's, with its
+date.
+
+`iv` is interpolated in total variance between the last listed expiration at
+or before 30 calendar days and the first after it, at least 7 days out; one
+exactly 30 days out is used alone, and with one side only its vol is taken
+flat. The quotes are asked for on demand and are not the snapshot's. It is
+not VIX. Under time travel it is that instant's.
+
+Both are kept for one market refresh interval. A missing one is `null`, never
+an error, a provider health change or a `degraded` sentence. Errors: 400
+`bad-request` for an `underlying` that is not the active one or its product
+("a quote must be on SPX or XSP, not AAPL"), then 503 `no-market-data` with no
+snapshot.
 
 ### `trades`
 No request body. The active underlying's open trades + portfolio stats.
@@ -186,6 +222,7 @@ No request body. The active underlying's open trades + portfolio stats.
   "staleness_partial": false,          // additive since 0.5.1: some unexpired leg has no quote at all
   "warnings": [ Warning, ... ],
   "legs": [ Leg, ... ],
+  // "units": [ UnitHolding, ... ],    // additive since 0.10.0: units of the underlying held; ABSENT when there are none
   "expired_legs": [ ExpiredLeg, ... ], // additive since 0.6.1: held contracts that expired before the valuation date
   "quarantined": [ QuarantinedOrder, ... ]
 }
@@ -289,6 +326,24 @@ Legs sheet; with no level at all the leg is worth 0 and the warning says so.
 price axis on every `include_realized: true` line, absent from every
 `include_realized: false` one.
 
+#### UnitHolding
+Additive since 0.10.0. Net units of an underlying itself: shares of a stock,
+or index units (1 delta) of SPX, XSP, NDX or RUT.
+```jsonc
+{
+  "underlying": "AAPL",                // the product
+  "qty": 100,                          // signed
+  "avg_cost": 343.5,                   // per unit; nullable
+  "mark": 345.1,                       // per unit: the active spot; XSP's own level when the snapshot has one, else SPX ÷ 10
+  "greeks": { "delta": 1.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0 }   // per unit, in the group's points (XSP: delta 0.1)
+}
+```
+Units count in every total of the trade at a multiplier of 1 (`value`, P&L,
+`greeks`), and in `portfolio`; they never expire and have no vol, so
+`greeks_source`, `weighted_vega` and `staleness_*` are the option legs' alone.
+A trade holding units alone has `dte: null`, `legs: []` and `staleness_secs:
+null`. One whose options have all expired stays open while it holds units.
+
 #### ExpiredLeg
 Additive since 0.6.1.
 ```jsonc
@@ -372,7 +427,7 @@ rounded to cents so they add up as shown.
 A closed trade's P&L is banked, so this command answers on a first run with
 **no market snapshot at all**: `legs: []`, zero greeks, `staleness_secs:
 null`. The `no-market-data` error is for the commands a valuation is genuinely
-required by — and for the rare closed trade that still holds an open leg
+required by — and for the rare closed trade that still holds an open leg or units
 (`closed_trade_has_open_legs`).
 
 ### `portfolio`
@@ -411,6 +466,7 @@ model, so empty `trade_ids` then means the whole book again).
   "spot_override": null,
   "include_realized": true,
   "model_legs": []                      // optional; see "Model legs" below
+  // "model_units": []                  // optional, additive since 0.10.0; see "Model units" below
 }
 // response
 {
@@ -441,8 +497,8 @@ model, so empty `trade_ids` then means the whole book again).
   "pop": 0.61,                          // P(profit) on the terminal line, lognormal, range-independent; NULLABLE
   "sigma_bands": { "one": [6380.0, 6625.0], "two": [6260.0, 6750.0] },
   "front_atm_iv": 0.1585,               // NULLABLE: null with no vol at all, or a settled terminal
-  "front_expiry": "2027-02-19",          // additive since 0.5.1: the engine's live front (see "Dates"); null only with no legs
-  "terminal": {                          // additive since 0.5.1: the line the readouts above describe; null only with no legs
+  "front_expiry": "2027-02-19",          // additive since 0.5.1: the engine's live front (see "Dates"); null only with no option legs
+  "terminal": {                          // additive since 0.5.1: the line the readouts above describe; null only with no option legs
     "key": "expiry", "date": "2027-02-19", "kind": "expiry",
     "drawn": true,                       // false: not in `lines`, priced for the readouts only
     "analysis_breakevens": [6120.5, 6893.0]  // its breakevens on the PoP's analysis axis, any range
@@ -465,6 +521,12 @@ per line, keyed by that line's `key` — not just `"expiry"`. `t0_greeks` is
 the T+0 line's greeks per price, in the same units and under the same
 per-leg vol shift as the curve above it; at spot they equal the dashboard's
 position greeks and weighted vega.
+
+**Units alone** (since 0.10.0): a book of nothing but units of the underlying
+has no front expiry. `dates: null` draws T+0 only (a `+Nd` line coincides with
+it), `front_expiry`, `terminal`, `pop` and `front_atm_iv` are `null`, the sigma
+bands collapse to spot, and `max_profit_on_range`/`max_loss_on_range` are the
+last drawn line's.
 
 **The price grid.** `prices` is sorted strictly ascending but is **not**
 uniformly spaced: it is `points` uniform samples over the range plus, as
@@ -993,8 +1055,8 @@ order spelling itself is still unverified against a real TOS paste.) It is
 a starting limit, not advice: the trader
 sets their own in TOS.
 
-No model (an empty list, or legs that net to zero) is `{ "orders": [],
-"text": "" }` and needs no market. Any leg needs a snapshot: 503
+No model (an empty list, or legs and units that net to zero) is `{ "orders": [],
+"text": "" }` and needs no market. Any leg or unit needs a snapshot: 503
 `no-market-data` when there is none, as `portfolio` answers. Every line
 round-trips through the test-only order parser
 (`docs/DATA-FORMATS.md` §"Writing orders").
@@ -1051,6 +1113,39 @@ A fractional `qty`, an unknown `right` or `settlement`, or a missing required
 field never reaches the engine at all: Tauri rejects the call with its own
 bare string, and the dev server with `invalid-request-body` (see Errors).
 
+### Model units
+Additive since 0.10.0. The same four commands accept an optional
+```jsonc
+"model_units": [ { "underlying": "AAPL", "qty": 100 }, ... ]     // default []
+```
+units of the underlying itself: `underlying` (required) is a product of the
+active group, `qty` a signed whole number of shares or index units.
+`set_model_contracts` is not told about them; they need no quote.
+
+They follow the rules of model legs: entries on one product are summed, a zero
+total is dropped, and what remains joins the `"model"` position beside the
+legs. "A model" is legs **or** units that survive netting. A unit is entered at
+its level now (the active spot; XSP's own level when the snapshot has one, else
+SPX ÷ 10), so it too is worth nothing today at spot. Its value is a straight
+line, the same at every date and vol shift: one dollar per point, a tenth of an
+SPX point for an XSP unit; its delta is 1 (XSP 0.1) and it has no other greek.
+
+| status | slug | when |
+|---|---|---|
+| 422 | `out-of-range` | a `qty` of 0 or past ±100000 ("a modeled quantity of 0 is not a whole number of shares between 1 and 100000 either way"; "units" for an index); more than 64 entries ("65 modeled units is more than the 64 a model holds") |
+| 400 | `bad-request` | an `underlying` that is not a product of the active group ("a modeled unit must be on SPX or XSP, not AAPL") |
+
+In `model_orders`, shares are orders of their own and index units, which
+cannot be traded, are notes. Both fields are absent when empty:
+```jsonc
+"stock_orders": [ { "side": "buy", "qty": 100, "symbol": "AAPL",
+                    "price": 343.5,                      // the level to the cent; null = no `@… LMT`
+                    "line": "BUY +100 AAPL @343.50 LMT" } ],
+"notes": [ "SPX units are not tradable: no order line for +5 SPX." ]
+```
+`text` is the option lines, then the stock lines; never the notes. The stock
+line is unverified against a real TOS paste.
+
 ### `commit_model`
 Additive since 0.6.0. Book the model legs into the **active model account**
 as if they had been traded right now: closing rows are marked closed, new
@@ -1105,6 +1200,22 @@ the one it will have (`Trade.id` rule: name slug + the valuation date).
 `qty` is unsigned. `price` and `fees` are per line, `price` per contract in
 the contract's own dollars (an XSP leg's are XSP's). Every money field is
 rounded to the cent except `price`, which is exactly what is written.
+
+**Units of the underlying** (additive since 0.10.0) go in an optional `units`
+beside `legs`, which may then be `[]`:
+```jsonc
+"units": [ { "underlying": "AAPL", "qty": 100, "price": 343.5 } ]    // price optional / null = the level now, to the cent
+```
+and come back, when there are any, as `"units": [ { "underlying", "qty",
+"price", "price_source" } ]` (`"given"` or `"mark"`). They are checked as
+[Model units](#model-units) and then exactly as legs are: the same `price`
+limits, conflicting prices refused, "nothing to commit" judged over legs and
+units together, the same closing-first rule per product. Their `lines` have the
+bare symbol as `tos_code`; their money is `qty × price`, with no ×100; they
+never expire; and their fee is the account's `fee_per_share` for a stock and
+nothing for an index. SPX and XSP units are different products and never close
+each other, but may share a trade with each other and with SPX and XSP options.
+
 `date` on a line (additive since 0.6.1) is the date the row is written
 with: the response's `date` (the valuation date), or the contract's expiry
 for the close of an expired contract (below).
@@ -1486,7 +1597,7 @@ No request body. Every account the menu offers. →
       "label": "accounts/iron-fly-lab.csv",
       "tab": null,
       "active": false, "writable": true,
-      "fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26, "fee_per_contract_other": 0.65 },
+      "fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26, "fee_per_contract_other": 0.65, "fee_per_share": 0 },
       "created_at": "2026-12-11T15:04:00Z" },
     { "id": "csv:7b21e04c9a10", "kind": "import",
       "name": "legs.csv",                               // the file's basename
@@ -1496,7 +1607,7 @@ No request body. Every account the menu offers. →
       "fees": null, "created_at": null }
   ],
   "active_id": "sheet:3f9a0c1b2d4e",   // null under the demo book or with nothing loaded
-  "default_fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26, "fee_per_contract_other": 0.65 }   // what New account prefills
+  "default_fees": { "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26, "fee_per_contract_other": 0.65, "fee_per_share": 0 }   // what New account prefills
 }
 ```
 The list is built from four places, de-duplicated by `id`: the active
@@ -1532,6 +1643,7 @@ import whose file has gone, or a model account whose file has gone), 500
                "fee_per_contract": 1.26,       // optional; default 1.26 — SPX/SPXW, $ per contract per side
                "fee_per_contract_xsp": 1.26,   // optional; default 1.26 — XSP (since 0.6.1; was 0.70)
                "fee_per_contract_other": 0.65, // optional; default 0.65 — every other underlying (since 0.9.0)
+               "fee_per_share": 0.005,         // optional; default 0 — a share of a stock or ETF, $ per side (since 0.10.0)
                "select": true } }              // optional; default true — switch to it at once
 // response
 { "account": Account,             // its `accounts` row (`active` as it now is)
@@ -1541,7 +1653,8 @@ An omitted fee is the built-in default above — an omitted
 `fee_per_contract_xsp` is 1.26 even when `fee_per_contract` is given
 (it never follows the SPX fee). Accounts created before 0.6.1 keep the
 fees `accounts.json` stores, and one created before 0.9.0 charges 0.65 for
-the underlyings it has no fee for.
+the underlyings it has no fee for; one created before 0.10.0 charges nothing
+per share.
 
 Creates a **model account**: Rust derives the slug from `name` (lowercase;
 every run of characters that are not ASCII letters or digits becomes one
@@ -1558,7 +1671,7 @@ Refusals, before anything is written:
 | status | slug | when |
 |---|---|---|
 | 422 | `invalid-account-name` | `name`, trimmed, is empty, longer than 64 characters, or holds a control character; it has no ASCII letter or digit to make a slug from; its slug is already a registered account's; a `<slug>.csv` is already in the accounts folder though the registry does not list it (it is never overwritten) |
-| 422 | `out-of-range` | a fee below 0, above 100, or with more than 2 decimals; a 65th model account (at most 64) |
+| 422 | `out-of-range` | a fee below 0, above 100, or with more than 2 decimals; a `fee_per_share` below 0, above 1, or with more than 4; a 65th model account (at most 64) |
 | 500 | `internal` | `accounts.json` exists but cannot be read or parsed (it is never overwritten by a create), or the directory or a file cannot be written |
 
 A registry write that fails after the CSV was created removes that new,
@@ -1571,7 +1684,8 @@ one it created in the same call.
                "name": "Iron fly lab II",       // optional: the display name only
                "fee_per_contract": 1.10,         // optional
                "fee_per_contract_xsp": 0.65,     // optional
-               "fee_per_contract_other": 0.50 } } // optional
+               "fee_per_contract_other": 0.50,   // optional
+               "fee_per_share": 0.005 } }        // optional
 ```
 → the account's `accounts` row. Changes the registry only: the slug, the
 id and the file stay as they are, and fees apply to **future** commits —
@@ -1924,7 +2038,7 @@ understand the error. The slugs, beyond the per-command notes above:
 | 422 | `sheet-tab-not-found` | the fetch answered 200 with gviz's own error payload — no tab of that name in that spreadsheet |
 | 422 | `sheet-unreachable` | a network error, a timeout, a 5xx, or a response past the size limit; the previous book stays on screen |
 | 422 | `invalid-trade-source` | a URL or path Wingspan will not use (bad shape, a host that is not `docs.google.com`, a CSV path that did not come from the picker), a spreadsheet id `docs.google.com` answers `404` for, a CSV it cannot parse, or a required column the header does not carry |
-| 422 | `out-of-range` | `risk_graph` with `points` > 2001 or more than 32 `dates`; `what_if` with a `date` before the valuation date; `risk_graph`/`what_if` with a date more than 20000 days from today (a graph nothing could draw, and an offset chrono would overflow on) — a past `expiry:<date>` is not refused but dropped, with `stale_graph_date`; more than 64 `model_legs` or model contracts, a modeled `qty` of 0 or past ±999, a modeled strike ≤ 0 or > 100000, a modeled expiry before the valuation date or more than 20000 days out; a `commit_model` `price` below 0, above 100000 or with more than 4 decimals, more than 64 `trade_ids`, or a result past the 8 MiB Legs-file limit; an account fee below 0, above 100 or with more than 2 decimals; a 65th model account; a `set_time_travel` target after the present or on a day the market was closed |
+| 422 | `out-of-range` | `risk_graph` with `points` > 2001 or more than 32 `dates`; `what_if` with a `date` before the valuation date; `risk_graph`/`what_if` with a date more than 20000 days from today (a graph nothing could draw, and an offset chrono would overflow on) — a past `expiry:<date>` is not refused but dropped, with `stale_graph_date`; more than 64 `model_legs` or model contracts, a modeled `qty` of 0 or past ±999, a modeled strike ≤ 0 or > 100000, a modeled expiry before the valuation date or more than 20000 days out; a `commit_model` `price` below 0, above 100000 or with more than 4 decimals, more than 64 `trade_ids`, or a result past the 8 MiB Legs-file limit; an account fee below 0, above 100 or with more than 2 decimals, or a `fee_per_share` below 0, above 1 or with more than 4; a `model_units` `qty` of 0 or past ±100000, or more than 64 of them; a 65th model account; a `set_time_travel` target after the present or on a day the market was closed |
 | 422 | `underlying-unavailable` | `set_underlying` to a symbol no provider could price and with no snapshot on disk, a mistyped one included (since 0.9.0) |
 | 422 | `history-unavailable` | `set_time_travel` with no history provider configured (since 0.7.0) |
 | 422 | `no-history` | `set_time_travel` to an instant the history provider cannot serve, or `set_underlying` to a symbol it cannot serve at the current one (since 0.9.0): before its `earliest`, or its fetch failed (since 0.7.0). With Theta Data (since 0.8.0) `earliest` is unknown, so the provider's own sentence says what was asked in New York time — "no SPX index level at 2021-06-01 10:00 New York time", or that the subscription does not include that history |
@@ -1989,9 +2103,10 @@ pickers, shell) have none.
 | `market_snapshot` | `GET /api/v1/market/snapshot` |
 | `underlyings` | `GET /api/v1/underlyings` |
 | `set_underlying` | `PUT /api/v1/underlyings/active` (the body is the command's `request`) |
+| `underlying_stats` | `GET /api/v1/underlying/stats` (`?underlying=XSP` for the request's one field) |
 | `trades` | `GET /api/v1/trades` |
 | `trades_closed` | `GET /api/v1/trades/closed` |
-| `portfolio` | `GET /api/v1/portfolio?ids=...` **or** `POST /api/v1/portfolio` (the body is the command's `request`; the only way to send `model_legs`) |
+| `portfolio` | `GET /api/v1/portfolio?ids=...` **or** `POST /api/v1/portfolio` (the body is the command's `request`; the only way to send `model_legs` and `model_units`) |
 | `risk_graph` | `POST /api/v1/risk-graph` |
 | `what_if` | `POST /api/v1/what-if` |
 | `reconciliation` | `GET /api/v1/reconciliation` |

@@ -51,6 +51,7 @@ const COMMANDS: &[(&str, &str)] = &[
     // The Model tab.
     ("underlyings", "{}"),
     ("set_underlying", r#"{"request": {"symbol": "SPX"}}"#),
+    ("underlying_stats", "{}"),
     ("chain_expirations", "{}"),
     (
         "option_chain",
@@ -591,7 +592,13 @@ fn the_underlying_commands_round_trip_through_the_request_envelope() {
     let listing = invoke(&window, "chain_expirations", xsp.clone()).expect("an XSP listing");
     assert_eq!(listing["underlying"], "XSP", "{listing}");
 
+    let stats = invoke(&window, "underlying_stats", xsp.clone()).expect("XSP's stats");
+    assert_eq!(stats["underlying"], "XSP", "{stats}");
+    assert_eq!(stats["iv_days"], 30, "{stats}");
+
     let after = set("ACME").expect("the demo market prices ACME");
+    let stats = invoke(&window, "underlying_stats", json("{}")).expect("ACME's stats");
+    assert_eq!(stats["underlying"], "ACME", "{stats}");
     assert_eq!(after["active"], "ACME", "{after}");
     let listing = invoke(&window, "chain_expirations", json("{}")).expect("a listing");
     assert_eq!(listing["underlying"], "ACME", "{listing}");

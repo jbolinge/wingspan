@@ -33,6 +33,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/market/snapshot", get(market_snapshot))
         .route("/underlyings", get(underlyings))
         .route("/underlyings/active", put(set_underlying))
+        .route("/underlying/stats", get(underlying_stats))
         .route("/trades", get(trades))
         .route("/trades/closed", get(trades_closed))
         .route(
@@ -123,6 +124,17 @@ async fn set_underlying(
 ) -> ApiResult<Json<dto::UnderlyingsResponse>> {
     Ok(Json(
         wingspan_app::service::set_underlying(&state, request).await?,
+    ))
+}
+
+/// `GET /underlying/stats[?underlying=XSP]` — the day range and 30-day vol of
+/// the active underlying or a product of it.
+async fn underlying_stats(
+    State(state): State<Arc<AppState>>,
+    Query(request): Query<dto::UnderlyingStatsRequest>,
+) -> ApiResult<Json<dto::UnderlyingStats>> {
+    Ok(Json(
+        wingspan_app::service::underlying_stats(&state, request).await?,
     ))
 }
 

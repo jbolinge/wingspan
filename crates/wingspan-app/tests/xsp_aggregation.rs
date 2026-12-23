@@ -542,8 +542,8 @@ async fn an_xsp_model_leg_is_its_spxw_twin_on_the_model_tab() {
         service::portfolio_for(
             &state,
             &PortfolioRequest {
-                ids: Vec::new(),
                 model_legs: legs.to_vec(),
+                ..PortfolioRequest::default()
             },
         )
         .unwrap()
@@ -570,6 +570,7 @@ async fn an_xsp_model_leg_is_its_spxw_twin_on_the_model_tab() {
                 vol_shift_by_expiry: std::collections::BTreeMap::new(),
                 include_realized: true,
                 model_legs: legs.to_vec(),
+                model_units: Vec::new(),
             },
         )
         .unwrap()
@@ -598,6 +599,7 @@ async fn an_xsp_model_leg_is_its_spxw_twin_on_the_model_tab() {
             &state,
             &dto::ModelOrdersRequest {
                 model_legs: legs.to_vec(),
+                ..dto::ModelOrdersRequest::default()
             },
         )
         .unwrap()

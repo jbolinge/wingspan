@@ -185,6 +185,19 @@ mod tests {
         assert_eq!(generated, committed);
     }
 
+    /// A unit row: the bare symbol, no expiry, and it reads back as itself.
+    #[test]
+    fn a_unit_row_exports_as_its_bare_symbol() {
+        let text = format!(
+            "{}\n3,Covered,,BUY,100,2026-08-24,187.50,,,,Open,0.00,,ACME,,\
+             Covered 2026-08-24||2026-08-24 10:04:00\n",
+            HEADER.join(",")
+        );
+        let (rows, summary, warnings) = sheet::parse_csv(&text, RowOrigin::Csv);
+        assert_eq!((rows.len(), summary.rows_skipped), (1, 0), "{warnings:?}");
+        assert_eq!(to_csv(&rows), text);
+    }
+
     #[test]
     fn the_exported_csv_parses_back_into_the_same_book() {
         let folder_book =

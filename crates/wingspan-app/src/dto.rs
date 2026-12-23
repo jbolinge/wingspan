@@ -28,7 +28,8 @@ use wingspan_core::warning::{Severity, WarningView};
 use wingspan_core::{AssembledTrade, TradeStatus};
 use wingspan_marketdata::{provider, ChainExpiry, ChainScope, ExpiryKind, GreeksMode};
 use wingspan_pricing::displayed;
-use wingspan_pricing::position::Position;
+use wingspan_pricing::greeks::unit_greeks;
+use wingspan_pricing::position::{Position, UnitLeg};
 use wingspan_pricing::risk_graph::SigmaBands;
 use wingspan_pricing::{
     weighted_vega, ContractAnalytics, GreekFlags, GreekOrigin, GreekOrigins, Greeks,
@@ -433,6 +434,20 @@ pub struct ExpiredLegDto {
     pub settlement: Option<f64>,
 }
 
+/// Net units of an underlying a trade holds: shares, or index units.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnitHoldingDto {
+    /// The product: `AAPL`, `SPX`, `XSP`.
+    pub underlying: String,
+    pub qty: i32,
+    /// Per unit, like `mark`.
+    pub avg_cost: Option<f64>,
+    pub mark: Option<f64>,
+    /// Per unit — **not** multiplied by qty — in the group's points: delta 1,
+    /// or 0.1 for an XSP unit, and nothing else.
+    pub greeks: Greeks,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct QuarantinedOrderDto {
     pub raw: String,
@@ -473,6 +488,9 @@ pub struct TradeDto {
     pub staleness_partial: bool,
     pub warnings: Vec<WarningView>,
     pub legs: Vec<LegDto>,
+    /// The units of the underlying the trade holds. Additive since 0.10.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<UnitHoldingDto>,
     /// Additive since 0.6.1: the held contracts that expired before the
     /// valuation date — see [`ExpiredLegDto`]. Empty for most trades.
     pub expired_legs: Vec<ExpiredLegDto>,
@@ -652,6 +670,8 @@ pub struct AccountFeesDto {
     pub fee_per_contract_xsp: f64,
     /// Everything but SPX and XSP. Additive since 0.9.0.
     pub fee_per_contract_other: f64,
+    /// One share of a stock or ETF. Additive since 0.10.0.
+    pub fee_per_share: f64,
 }
 
 impl AccountFeesDto {
@@ -661,6 +681,7 @@ impl AccountFeesDto {
             fee_per_contract: money(fees.fee_per_contract),
             fee_per_contract_xsp: money(fees.fee_per_contract_xsp),
             fee_per_contract_other: money(fees.fee_per_contract_other),
+            fee_per_share: money(fees.fee_per_share),
         }
     }
 }
@@ -726,6 +747,8 @@ pub struct CreateAccountRequest {
     pub fee_per_contract_xsp: Option<f64>,
     #[serde(default)]
     pub fee_per_contract_other: Option<f64>,
+    #[serde(default)]
+    pub fee_per_share: Option<f64>,
     #[serde(default = "yes")]
     pub select: bool,
 }
@@ -750,6 +773,8 @@ pub struct UpdateAccountRequest {
     pub fee_per_contract_xsp: Option<f64>,
     #[serde(default)]
     pub fee_per_contract_other: Option<f64>,
+    #[serde(default)]
+    pub fee_per_share: Option<f64>,
 }
 
 /// `delete_account`'s request (since 0.6.1).
@@ -786,10 +811,24 @@ pub struct CommitLegDto {
     pub price: Option<f64>,
 }
 
+/// Units of the underlying in `commit_model`, and the price they book at.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct CommitUnitDto {
+    pub underlying: String,
+    pub qty: i32,
+    /// Absent or `null` = the current level, to the cent.
+    #[serde(default)]
+    pub price: Option<f64>,
+}
+
 /// `commit_model`'s request.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct CommitModelRequest {
+    /// May be empty when `units` is not.
     pub legs: Vec<CommitLegDto>,
+    /// Additive since 0.10.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<CommitUnitDto>,
     #[serde(default)]
     pub trade_ids: Vec<String>,
     #[serde(default)]
@@ -830,6 +869,15 @@ pub struct CommitPricedLegDto {
     pub price_source: CommitPriceSource,
 }
 
+/// Netted units of the underlying and the price they are booked at.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CommitPricedUnitDto {
+    pub underlying: String,
+    pub qty: i32,
+    pub price: f64,
+    pub price_source: CommitPriceSource,
+}
+
 /// One row closed or added.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CommitLineDto {
@@ -837,6 +885,8 @@ pub struct CommitLineDto {
     pub trade_id: String,
     pub side: &'static str,
     pub qty: u32,
+    /// The row's `OCC Symbol`: a TOS option code, or the bare symbol of a
+    /// unit row.
     pub tos_code: String,
     pub price: f64,
     pub fees: f64,
@@ -854,6 +904,9 @@ pub struct CommitModelResponse {
     pub date: NaiveDate,
     pub trade: Option<CommitTradeDto>,
     pub legs: Vec<CommitPricedLegDto>,
+    /// Additive since 0.10.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub units: Vec<CommitPricedUnitDto>,
     pub lines: Vec<CommitLineDto>,
     pub rows_closed: usize,
     pub rows_split: usize,
@@ -971,6 +1024,10 @@ pub struct RiskGraphRequest {
     /// response is byte-for-byte the one this request drew before the field
     /// existed.
     pub model_legs: Vec<ModelLegDto>,
+    /// The Model tab's units of the underlying, in the same `"model"`
+    /// position — see [`ModelUnitDto`]. Additive since 0.10.0.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub model_units: Vec<ModelUnitDto>,
 }
 
 impl Default for RiskGraphRequest {
@@ -985,6 +1042,7 @@ impl Default for RiskGraphRequest {
             spot_override: None,
             include_realized: true,
             model_legs: Vec::new(),
+            model_units: Vec::new(),
         }
     }
 }
@@ -1157,6 +1215,9 @@ pub struct WhatIfRequest {
     /// [`ModelLegDto`]. Absent means none.
     #[serde(default)]
     pub model_legs: Vec<ModelLegDto>,
+    /// Additive since 0.10.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_units: Vec<ModelUnitDto>,
     /// Per-expiry vol shifts added on top of `vol_shift` for the legs on
     /// that expiry — exactly [`RiskGraphRequest::vol_shift_by_expiry`]'s
     /// shape and meaning (additive since 0.5.1). Absent or `null` means
@@ -1201,6 +1262,9 @@ pub struct PortfolioRequest {
     pub ids: Vec<String>,
     #[serde(default)]
     pub model_legs: Vec<ModelLegDto>,
+    /// Additive since 0.10.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_units: Vec<ModelUnitDto>,
 }
 
 // ------------------------------------------------------------------- model
@@ -1278,6 +1342,15 @@ pub struct ModelLegDto {
     pub qty: i32,
 }
 
+/// Modeled units of the underlying itself: shares of a stock, or index
+/// units (1 delta). Entered at the current level, as a leg is at its mark.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ModelUnitDto {
+    /// A product of the active group: `AAPL`; `SPX` or `XSP`.
+    pub underlying: String,
+    pub qty: i32,
+}
+
 /// `set_model_contracts`'s request: the **complete** set of contracts the
 /// Model tab holds legs in. An empty list clears the extras.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -1308,6 +1381,9 @@ pub struct SetModelContractsResponse {
 pub struct ModelOrdersRequest {
     #[serde(default)]
     pub model_legs: Vec<ModelLegDto>,
+    /// Additive since 0.10.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_units: Vec<ModelUnitDto>,
 }
 
 /// One leg of a [`TosOrderDto`]: the *whole order's* signed quantity (the
@@ -1343,11 +1419,33 @@ pub struct TosOrderDto {
     pub unquoted: Vec<String>,
 }
 
-/// `model_orders`'s answer. `text` is every `line`, each newline-terminated
-/// — what "Copy all" puts on the clipboard; `""` when there are no orders.
+/// An order for modeled shares, as a line to paste into thinkorswim.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StockOrderDto {
+    pub side: Side,
+    /// Shares, `> 0`.
+    pub qty: u32,
+    pub symbol: String,
+    /// The limit written after `@`; `None` with no finite level, and then the
+    /// line carries no `@… LMT`.
+    pub price: Option<f64>,
+    /// `BUY +100 AAPL @343.50 LMT`
+    pub line: String,
+}
+
+/// `model_orders`'s answer. `text` is every `line`, options then shares, each
+/// newline-terminated — what "Copy all" puts on the clipboard; `""` when
+/// there are no orders.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ModelOrdersResponse {
     pub orders: Vec<TosOrderDto>,
+    /// Additive since 0.10.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stock_orders: Vec<StockOrderDto>,
+    /// What has no order line, one sentence each (index units); never in
+    /// `text`. Additive since 0.10.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub text: String,
 }
 
@@ -1575,6 +1673,41 @@ pub fn chain_rows(quotes: &[OptionQuote], analytics: &[ContractAnalytics]) -> Ve
     rows.into_values().collect()
 }
 
+// -------------------------------------------------------- underlying stats
+
+/// `underlying_stats`' optional request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UnderlyingStatsRequest {
+    /// The active underlying or a product of it (`XSP`); absent ⇒ the active
+    /// underlying.
+    #[serde(default)]
+    pub underlying: Option<String>,
+}
+
+/// `underlying_stats` — `GET /api/v1/underlying/stats[?underlying=XSP]`: what
+/// the Model tab's underlying row shows beside the price. Whatever is not
+/// available is `null`. Additive since 0.10.0.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnderlyingStats {
+    pub underlying: String,
+    /// The market snapshot's instant.
+    pub as_of: DateTime<Utc>,
+    /// `null` together with `high`, `low` and `session`.
+    pub open: Option<f64>,
+    pub high: Option<f64>,
+    pub low: Option<f64>,
+    /// The New York date the range is of; not today's when the market is
+    /// closed.
+    pub session: Option<NaiveDate>,
+    /// Our at-the-money implied vol at `iv_days` calendar days. Not VIX.
+    pub iv: Option<f64>,
+    pub iv_days: u32,
+    /// The one or two expirations `iv` was read or interpolated from; empty
+    /// when it is `null`.
+    pub iv_expiries: Vec<NaiveDate>,
+    pub iv_source: Option<String>,
+}
+
 // ------------------------------------------------------------- assembly
 
 /// A model warning in the API's flat warning shape.
@@ -1632,7 +1765,10 @@ pub fn trade_dto(
     let provider = priced.provider_greeks.as_ref();
     // The displayed greeks: Theta Data's where `provider` carries them,
     // otherwise exactly the model's (`None` is bit-for-bit the old path).
-    let (greeks, origins) = priced.market.position_greeks_with(&position.legs, provider);
+    let (mut greeks, origins) = priced.market.position_greeks_with(&position.legs, provider);
+    if !position.units.is_empty() {
+        greeks += unit_greeks(&position.units);
+    }
     let (weighted_vega, _) = displayed::displayed_weighted_vega_with_reference(
         &valuation,
         &position.legs,
@@ -1731,11 +1867,29 @@ pub fn trade_dto(
         staleness_partial,
         warnings,
         legs,
+        units: unit_dtos(position, &marks),
         expired_legs: expired_leg_dtos(assembled, |contract| {
             priced.settlement(contract).and_then(|s| s.price.to_f64())
         }),
         quarantined: quarantined_dtos(assembled),
     }
+}
+
+fn unit_dtos(position: &Position, marks: &dyn MarkSource) -> Vec<UnitHoldingDto> {
+    position
+        .units
+        .iter()
+        .map(|unit| UnitHoldingDto {
+            underlying: unit.underlying.clone(),
+            qty: unit.qty,
+            avg_cost: money_opt(unit.avg_cost),
+            mark: money_opt(marks.unit_mark(&unit.underlying)),
+            greeks: unit_greeks(&[UnitLeg {
+                qty: 1,
+                ..unit.clone()
+            }]),
+        })
+        .collect()
 }
 
 /// The trade's expired, unrecorded holdings, each with the settlement
@@ -1773,7 +1927,8 @@ impl MarkSource for NoMarks {
 
 /// One trade's API object built with **no market at all**.
 ///
-/// Only sound for a trade whose netted position holds no open legs: its P&L is
+/// Only sound for a trade whose netted position holds no open leg and no
+/// units of the underlying: its P&L is
 /// banked, and the greeks of nothing are zero, so every field below is the same
 /// number a live snapshot would have produced. `GET /api/v1/trades/closed` uses
 /// it so a banked history is not withheld behind a 503 that only a quote could
@@ -1819,6 +1974,7 @@ pub fn banked_trade_dto(assembled: &AssembledTrade) -> TradeDto {
             .map(wingspan_core::Warning::view)
             .collect(),
         legs: Vec::new(),
+        units: Vec::new(),
         // No market, so no settlement evidence: each is counted at 0 (and
         // warned about), which `settlement: null` says.
         expired_legs: expired_leg_dtos(assembled, |_| None),
@@ -2044,7 +2200,10 @@ pub fn portfolio_stats(
     let provider = priced.provider_greeks.as_ref();
     let (wv, _) =
         displayed::displayed_weighted_vega(&valuation, &legs, &params.weighted_vega, provider);
-    let (greeks, origins) = priced.market.position_greeks_with(&legs, provider);
+    let (mut greeks, origins) = priced.market.position_greeks_with(&legs, provider);
+    for position in positions.iter().filter(|p| !p.units.is_empty()) {
+        greeks += unit_greeks(&position.units);
+    }
     PortfolioStats {
         count: positions.len(),
         pnl_open: money(total.open),

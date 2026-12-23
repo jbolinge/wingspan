@@ -849,7 +849,7 @@ async fn the_xsp_fee_defaults_to_the_spx_default_not_to_a_given_spx_fee() {
         defaults,
         json!({
             "fee_per_contract": 1.26, "fee_per_contract_xsp": 1.26,
-            "fee_per_contract_other": 0.65
+            "fee_per_contract_other": 0.65, "fee_per_share": 0.0
         })
     );
     let created = wire(

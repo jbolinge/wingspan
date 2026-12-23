@@ -319,8 +319,22 @@ fn legs(book: &Book, marks: &dyn MarkSource) {
     println!("Netted legs");
     for assembled in &book.trades {
         println!("  {} ({})", assembled.trade.name, assembled.trade.id);
-        if assembled.position.legs.is_empty() && assembled.position.expired_legs.is_empty() {
+        if assembled.position.legs.is_empty()
+            && assembled.position.expired_legs.is_empty()
+            && assembled.position.units.is_empty()
+        {
             println!("    (flat)");
+        }
+        for unit in &assembled.position.units {
+            let mark = marks.unit_mark(&unit.underlying);
+            println!(
+                "    {:>+4} {:<18} avg {:>10} mark {:>10} value {:>12}",
+                unit.qty,
+                unit.underlying,
+                unit.avg_cost.map_or_else(|| "—".to_string(), money),
+                mark.map_or_else(|| "—".to_string(), money),
+                money(mark.unwrap_or_default() * Decimal::from(unit.qty)),
+            );
         }
         for leg in &assembled.position.legs {
             println!(
