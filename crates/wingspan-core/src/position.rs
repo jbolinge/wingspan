@@ -92,7 +92,8 @@ pub struct LegEvent {
     pub price: Option<Decimal>,
     pub date: NaiveDate,
     pub phase: Phase,
-    /// Clock time within the date, when the source carries one.
+    /// Clock time within the date, when the source carries one. A close with
+    /// none of its own may carry its row's opening time.
     pub at: Option<NaiveDateTime>,
     /// Source row number, the last tiebreak in the replay order.
     pub row: u64,
@@ -211,9 +212,8 @@ impl TradePosition {
 
     /// Net a trade's leg events into a position as of `valuation_date`.
     ///
-    /// Events are replayed in `(date, phase, at, row)` order, so opens come
-    /// before closes **within a date regardless of clock time** — a same-day
-    /// open-and-close otherwise replays close-first and halves `cost_basis`.
+    /// Events are replayed by date, and within a date by [`replay_order`]:
+    /// the clock where both sides have one, else opens before closes.
     #[must_use]
     pub fn from_events(
         trade: &Trade,
@@ -222,7 +222,15 @@ impl TradePosition {
         valuation_date: NaiveDate,
     ) -> (Self, Vec<Warning>) {
         let mut ordered: Vec<&LegEvent> = events.iter().collect();
-        ordered.sort_by_key(|e| (e.date, e.phase, e.at, e.row));
+        let opened_at: BTreeMap<u64, Option<NaiveDateTime>> = events
+            .iter()
+            .filter(|e| e.phase == Phase::Open)
+            .map(|e| (e.row, e.at))
+            .collect();
+        ordered.sort_by_key(|e| {
+            let own_open = opened_at.get(&e.row).copied().flatten();
+            (e.date, replay_order(e, own_open), e.at, e.phase, e.row)
+        });
 
         let mut book = CostBook::default();
         let mut net_cash_flow = Decimal::ZERO;
@@ -344,6 +352,24 @@ impl TradePosition {
             unpriced,
             warnings,
         }
+    }
+}
+
+/// Where an event falls within its date: 0 for an open with no clock time, 1
+/// for whatever has one (replayed by the clock), 2 for a close with none.
+///
+/// So a close at 10:00 comes before a re-open at 12:00, while a date-only
+/// event keeps the old rule, opens before closes. A close that is not after
+/// its own row's open says nothing usable about the clock and counts as
+/// date-only: replayed first it would net against nothing and halve
+/// `cost_basis`. A clock time of another date is no time on this one.
+fn replay_order(event: &LegEvent, own_open: Option<NaiveDateTime>) -> u8 {
+    let at = event.at.filter(|at| at.date() == event.date);
+    match (event.phase, at) {
+        (Phase::Open, None) => 0,
+        (Phase::Close, Some(at)) if own_open.is_none_or(|open| at > open) => 1,
+        (Phase::Close, _) => 2,
+        (Phase::Open, Some(_)) => 1,
     }
 }
 
@@ -1182,8 +1208,8 @@ mod tests {
         assert_eq!(abbrev(Strategy::Single), "");
     }
 
-    /// The bug the phase-before-clock ordering exists to prevent: a same-day
-    /// open-and-close must replay open first regardless of clock time, or the
+    /// A row's own open replays before its own close whatever their clock
+    /// times say, or the
     /// close is netted against nothing and `cost_basis` is halved.
     #[test]
     fn a_same_date_open_and_close_replays_open_first() {
@@ -1213,6 +1239,42 @@ mod tests {
         assert_eq!(pos.cost_basis, dec!(450));
         assert_eq!(pos.realized, dec!(150));
         assert!(pos.legs.is_empty());
+    }
+
+    /// Long 100 closed at 10:00, 50 sold short at 12:00 the same day: the
+    /// clock decides, so the short is held at its own price.
+    #[test]
+    fn a_same_day_reopen_after_a_timed_close_keeps_its_own_price() {
+        let bought = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let d = NaiveDate::from_ymd_opt(2026, 12, 23).unwrap();
+        let at = |h| d.and_hms_opt(h, 0, 0);
+        let event = |qty, price, date, phase, at, row| LegEvent {
+            contract: Instrument::units("AAPL").unwrap(),
+            qty,
+            price: Some(price),
+            date,
+            phase,
+            at,
+            row,
+        };
+        let held = |close_at, reopen_at| {
+            let events = [
+                event(100, dec!(340), bought, Phase::Open, None, 1),
+                event(-100, dec!(345), d, Phase::Close, close_at, 1),
+                event(-50, dec!(350), d, Phase::Open, reopen_at, 2),
+            ];
+            let trade = trade_fixture("CC", bought, TradeStatus::Open, None);
+            let (pos, _) = TradePosition::from_events(&trade, &events, Fees::default(), d);
+            (pos.units[0].qty, pos.units[0].avg_cost, pos.realized)
+        };
+        let by_the_clock = (-50, Some(dec!(350)), dec!(500));
+        assert_eq!(held(at(10), at(12)), by_the_clock);
+        // The short sold before the long was closed, or either one date-only:
+        // opens first, as ever.
+        let opens_first = (-50, Some(dec!(345)), dec!(750));
+        assert_eq!(held(at(14), at(12)), opens_first);
+        assert_eq!(held(None, at(12)), opens_first);
+        assert_eq!(held(at(10), None), opens_first);
     }
 
     #[test]
