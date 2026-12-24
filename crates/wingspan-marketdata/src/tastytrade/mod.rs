@@ -446,11 +446,17 @@ impl Tastytrade {
     }
 
     fn record_error(&self, message: &str) {
+        if crate::unrecorded::is_on() {
+            return;
+        }
         let message = message.to_string();
         self.update_status(|s| s.last_error = Some(message));
     }
 
     fn record_success(&self, halted: usize) {
+        if crate::unrecorded::is_on() {
+            return;
+        }
         let now = self.clock.now();
         self.update_status(|s| {
             s.last_error = None;

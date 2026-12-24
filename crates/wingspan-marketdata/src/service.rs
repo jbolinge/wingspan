@@ -1027,7 +1027,8 @@ impl MarketService {
     /// The strikes are [`calibration_candidates`], which may not all be
     /// listed, and their greeks are shown nowhere; both are said to the
     /// ladder, so a missing one is not reported and none costs a greeks
-    /// request. Kept for one [`MarketService::refresh_interval`] per product
+    /// request. How the request went is not recorded in any provider's health
+    /// either. Kept for one [`MarketService::refresh_interval`] per product
     /// and set of expirations.
     ///
     /// Errors when there is no level to centre the strikes on (no snapshot, or
@@ -1076,9 +1077,10 @@ impl MarketService {
         let asked: BTreeSet<OptionContract> = candidates.iter().cloned().collect();
         // No spot is passed on: the statement source reprices from the last
         // one it was told, which must stay the index's own.
-        let (result, _) = ladder
-            .resolve_quotes(&candidates, &asked, &asked, None)
-            .await;
+        // An extra beside the market: how it went is not the providers' health.
+        let (result, _) =
+            crate::unrecorded::scope(ladder.resolve_quotes(&candidates, &asked, &asked, None))
+                .await;
         let (source, mut quotes) = result?;
         quotes.retain(|q| asked.contains(&q.contract));
         let fetched = AtmQuotes {

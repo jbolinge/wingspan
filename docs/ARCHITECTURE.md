@@ -347,7 +347,9 @@ rest — the day's open/high/low and the 30-day ATM vol — from
 no other; `atm_quotes` asks the option ladder for a few strikes of one or two
 expirations. Both are cached for one refresh interval, dropped on a symbol
 switch or a time-travel move, and never touch the snapshot, its cache or a
-provider's spot health: a missing one is a dash.
+provider's health (`atm_quotes` runs in `unrecorded::scope`, which every
+provider's outcome recording checks): a missing one is a dash. The SPA keys the
+answer on the travelled-to instant and drops it when the clock is set.
 
 ### The ticket as thinkorswim orders
 

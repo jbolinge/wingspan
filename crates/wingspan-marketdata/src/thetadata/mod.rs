@@ -810,6 +810,9 @@ impl ThetaData {
 
     /// An options attempt (quotes, listing, chain, history) finished.
     pub(crate) fn record_options(&self, outcome: std::result::Result<(), &MarketDataError>) {
+        if crate::unrecorded::is_on() {
+            return;
+        }
         let now = self.clock.now();
         self.update_status(|s| match outcome {
             Ok(()) => {

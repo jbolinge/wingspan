@@ -86,6 +86,7 @@ pub mod tastytrade;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod thetadata;
+mod unrecorded;
 pub mod yfinance;
 
 pub use cache::CachedSnapshot;

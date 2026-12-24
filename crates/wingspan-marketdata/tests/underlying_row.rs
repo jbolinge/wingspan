@@ -581,3 +581,46 @@ async fn atm_quotes_spend_one_quote_request_an_expiry_and_no_greeks() {
     let after = service.refresh_once().await.unwrap();
     assert_eq!(after.degraded, before.degraded);
 }
+
+/// The 30-day IV is an extra: failing (or working) it says nothing about the
+/// provider, live or travelling, so a healthy book's next snapshot is clean.
+#[tokio::test]
+async fn a_failed_iv_request_leaves_the_provider_as_healthy_as_it_was() {
+    let fake = FakeThetaTerminal::start().await;
+    let td = theta(&fake, GreeksMode::Computed);
+    let service = theta_service(&td, "SPX");
+    service.set_universe(vec![c("SPX261016P7500")]);
+    let before = service.refresh_once().await.unwrap();
+    let expiries = [expiry("SPXW", day(9, 25))];
+
+    for failure in [Failure::Status(500), Failure::EmptyResponse] {
+        fake.fail(Endpoint::OptionSnapshotQuote, failure);
+        let status = td.status();
+        assert!(service.atm_quotes("SPX", &expiries).await.is_err());
+        assert_eq!(*td.status(), *status);
+        fake.clear_failures();
+        let after = service.refresh_once().await.unwrap();
+        assert_eq!(after.degraded, before.degraded);
+    }
+
+    // The other way round: a fault of the book's own quotes is not cleared.
+    fake.fail_times(Endpoint::OptionSnapshotQuote, Failure::Status(500), 1);
+    assert!(td.quotes(&[c("SPX261016P7500")]).await.is_err());
+    let faulty = OptionQuoteSource::health(&*td);
+    assert!(matches!(faulty, Health::Degraded(_)), "{faulty:?}");
+    service.atm_quotes("SPX", &expiries).await.unwrap();
+    assert_eq!(OptionQuoteSource::health(&*td), faulty);
+    service.refresh_once().await.unwrap();
+
+    // And travelling, through the history endpoints.
+    let mut registry = ProviderRegistry::new();
+    registry.history(td.clone());
+    let chain = Arc::new(registry.history_chain_at(ny(8, 27, 11, 0)).unwrap());
+    let snapshot = service.preview(&chain, Vec::new()).await.unwrap();
+    service.enter_history(chain, snapshot, Vec::new());
+    fake.fail(Endpoint::OptionAtTimeQuote, Failure::Status(500));
+    let status = td.status();
+    assert!(service.atm_quotes("SPX", &expiries).await.is_err());
+    assert!(!fake.requests_to(Endpoint::OptionAtTimeQuote).is_empty());
+    assert_eq!(*td.status(), *status);
+}
