@@ -532,8 +532,11 @@ when there is none. The option legs beside them keep their own lines: Wingspan
 writes no combined `COVERED` order. `tos_order::parse_stock` reads the line
 back for the round-trip test; `parse` does not, so a stock line in a trade file
 is still an error. **Index units have no order line** — nothing trades — and
-the ticket says so instead. The stock line is unverified against a real TOS
-paste.
+the ticket says so instead. The stock line pastes into a real thinkorswim on
+both sides (`BUY +100 AAPL …`, `SELL -100 AAPL …`; tried 2026-12-24). A share
+class is written with a slash, `BRK/B`, in stock and option lines alike
+(`tos_format::tos_symbol`): thinkorswim refuses the joined `BRKB`. Both
+parsers read `BRK/B` back as `BRKB`.
 
 `STRADDLE`, `STRANGLE`, `CONDOR` and `IRON CONDOR` — the **Documented**
 rows of the strategy registry — are now exercised by the formatter's
@@ -548,8 +551,9 @@ order string (the Model tab's XSP chain lists whole-dollar strikes only, so
 one comes only from a sheet leg that holds it). The price tick is Cboe's
 listed one: an XSP single is written to the cent ($0.01 minimum increment
 for every premium); a positive price never rounds to `0.00`, it becomes
-`0.01`. The stock, ETF, NDX and RUT spellings are unverified too, and so is a
-share class: Wingspan writes `BRKB`, where TOS may want `BRK/B`.
+`0.01`. The NDX and RUT spellings paste into a real thinkorswim (tried
+2026-12-24). A share class is written `BRK/B`; that spelling is what
+thinkorswim asks for, but the paste of a `BRK/B` line is itself untried.
 
 ## Account statements (test-only)
 

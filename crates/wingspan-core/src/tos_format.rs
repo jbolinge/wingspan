@@ -104,7 +104,7 @@ use chrono::NaiveDate;
 use rust_decimal::{Decimal, RoundingStrategy};
 
 use crate::contract::{
-    has_single_pm_root, is_index, weekly_root, OptionContract, Right, Settlement,
+    has_single_pm_root, is_index, share_class, weekly_root, OptionContract, Right, Settlement,
 };
 use crate::dates::is_monthly_expiry;
 use crate::order::Side;
@@ -134,6 +134,17 @@ pub struct StockOrder {
     pub symbol: String,
 }
 
+/// How thinkorswim spells `underlying` in an order line: a share class with a
+/// slash (`BRKB` -> `BRK/B`; the joined form is refused when pasted, seen
+/// 2026-12-24), anything else as it is.
+#[must_use]
+pub fn tos_symbol(underlying: &str) -> String {
+    share_class(underlying).map_or_else(
+        || underlying.to_string(),
+        |(base, class)| format!("{base}/{class}"),
+    )
+}
+
 /// `BUY +100 AAPL @343.50 LMT`; without a price, no `@… LMT` clause.
 #[must_use]
 pub fn render_stock(order: &StockOrder, price: Option<Decimal>) -> String {
@@ -142,7 +153,11 @@ pub fn render_stock(order: &StockOrder, price: Option<Decimal>) -> String {
         Side::Sell => ("SELL", '-'),
     };
     let limit = price.map_or_else(String::new, |p| format!(" @{} LMT", fmt_price(p)));
-    format!("{side} {sign}{} {}{limit}", order.qty, order.symbol)
+    format!(
+        "{side} {sign}{} {}{limit}",
+        order.qty,
+        tos_symbol(&order.symbol)
+    )
 }
 
 /// The order [`group`] tries strategies in, highest priority first, and
@@ -331,7 +346,7 @@ pub fn render(order: &TosOrder, net_price: Option<Decimal>) -> String {
     if strategy != Strategy::Single {
         tokens.push(strategy.canonical_name().to_string());
     }
-    tokens.push(first.underlying.clone());
+    tokens.push(tos_symbol(&first.underlying));
     tokens.push(first.multiplier.to_string());
     if weeklys {
         tokens.push("(Weeklys)".to_string());
@@ -1793,6 +1808,28 @@ mod tests {
             );
             any(&code)
         })
+    }
+
+    #[test]
+    fn a_share_class_is_spelled_with_a_slash_and_read_back() {
+        use crate::tos_order::{parse, parse_stock};
+        let order = StockOrder {
+            side: Side::Sell,
+            qty: 10,
+            symbol: "BRKB".into(),
+        };
+        let line = render_stock(&order, Some(Decimal::new(48_050, 2)));
+        assert_eq!(line, "SELL -10 BRK/B @480.50 LMT");
+        assert_eq!(parse_stock(&line).unwrap().0, order);
+        assert!(parse_stock("BUY +1 AAP/L").is_err());
+
+        let leg = any("BRKB270115C480");
+        let orders = group(&[(leg.clone(), 1)]);
+        let line = render(&orders[0], Some(Decimal::new(1250, 2)));
+        assert!(line.starts_with("BUY +1 BRK/B 100 "), "{line}");
+        let parsed = parse(&line).unwrap();
+        assert_eq!(parsed.underlying, "BRKB");
+        assert_eq!(parsed.legs[0].0, leg);
     }
 
     #[test]

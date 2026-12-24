@@ -23,8 +23,8 @@
 use rust_decimal::Decimal;
 
 use crate::contract::{
-    has_single_pm_root, inferred_settlement, weekly_root, Instrument, OptionContract, Right,
-    Settlement,
+    has_single_pm_root, inferred_settlement, share_class, weekly_root, Instrument, OptionContract,
+    Right, Settlement,
 };
 use crate::dates::{parse_expiry, parse_us_datetime, ExpirySpec};
 use crate::error::ParseError;
@@ -94,9 +94,12 @@ pub fn parse_stock(line: &str) -> Result<(StockOrder, Option<Decimal>), ParseErr
         .and_then(|digits| digits.parse::<u32>().ok())
         .filter(|n| *n > 0)
         .ok_or_else(|| bad("a buy is written +n and a sell -n", qty))?;
-    if !matches!(Instrument::units(symbol), Ok(Instrument::Units(s)) if s == symbol) {
+    // The joined symbol, or a share class as TOS writes it (`BRK/B`).
+    let joined = from_tos_symbol(symbol);
+    if !matches!(Instrument::units(&joined), Ok(Instrument::Units(s)) if s == joined) {
         return Err(bad("not a stock symbol", symbol));
     }
+    let symbol = joined.as_str();
     let price = match tail {
         [] => None,
         [limit, "LMT"] => Some(
@@ -114,6 +117,22 @@ pub fn parse_stock(line: &str) -> Result<(StockOrder, Option<Decimal>), ParseErr
         symbol: symbol.to_string(),
     };
     Ok((order, price))
+}
+
+/// The symbol a TOS order token names: `BRK/B` -> `BRKB` for a share class
+/// the app knows, anything else unchanged.
+fn from_tos_symbol(token: &str) -> String {
+    match token.split_once('/') {
+        Some((base, class)) => {
+            let joined = format!("{base}{class}");
+            if share_class(&joined) == Some((base, class)) {
+                joined
+            } else {
+                token.to_string()
+            }
+        }
+        None => token.to_string(),
+    }
 }
 
 /// Parse one TOS order string, keeping the warnings raised on the way.
@@ -203,6 +222,8 @@ pub fn parse_with_warnings(line: &str) -> Result<(Order, Vec<Warning>), ParseErr
         // be read as a symbol) — but a leading digit means the shape is wrong.
         return Err(ParseError::new("expected an underlying symbol").with_token(symbol));
     }
+    let symbol_owned = from_tos_symbol(symbol);
+    let symbol = symbol_owned.as_str();
     i += 1;
 
     // A word we do not recognise sits where the symbol goes, so a failure to
