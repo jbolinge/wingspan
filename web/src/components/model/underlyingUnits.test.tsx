@@ -5,8 +5,9 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { call } from '../../api/client'
-import { mockRequest, resetMockTradeSource, setMockTradeUnits } from '../../api/mock'
-import type { CommitModelRequest, RiskGraphRequest, TradesResponse } from '../../api/types'
+import { mockRequest, mockSnapshot, resetMockTradeSource, setMockTradeUnits } from '../../api/mock'
+import { queryKeys, useSetTimeTravel } from '../../api/queries'
+import type { CommitModelRequest, RiskGraphRequest, TradesResponse, UnderlyingStats } from '../../api/types'
 import { MINUS } from '../../lib/model'
 import { useAppStore } from '../../store/appStore'
 import { renderWithClient, resetAppStore } from '../../test/utils'
@@ -102,6 +103,76 @@ describe('the underlying row', () => {
     expect(useAppStore.getState().model.units[0]?.qty).toBe(1501)
     await typeUnits(user, 'Model quantity, ACME shares', '-200000')
     expect(useAppStore.getState().model.units[0]?.qty).toBe(-100000)
+  })
+
+  it('never shows the range or IV of another instant beside a past price', async () => {
+    const statsOf = (as_of: string, iv: number): UnderlyingStats => ({
+      ...(mockRequest('/underlying/stats?underlying=SPX') as UnderlyingStats),
+      as_of,
+      iv,
+      ...(iv === 0.9 ? {} : { open: null, high: null, low: null, session: null }),
+    })
+    const original = vi.mocked(call).getMockImplementation()!
+    let answer: () => Promise<UnderlyingStats> = () => Promise.resolve(statsOf('2026-08-31T16:00:00Z', 0.9))
+    vi.mocked(call).mockImplementation(((command: string, args?: never) =>
+      command === 'underlying_stats' ? answer() : original(command as never, args)) as typeof call)
+    try {
+      const { client } = renderWithClient(<ModelTab trades={trades()} />)
+      await waitFor(() => expect(cellOf('iv')).toHaveTextContent('90.0%'))
+      expect(cellOf('high')).not.toHaveTextContent('—')
+      const blank = (): void => {
+        for (const col of ['open', 'high', 'low', 'iv']) expect(cellOf(col)).toHaveTextContent('—')
+      }
+      const travelTo = (as_of: string): void => {
+        act(() => {
+          client.setQueryData(queryKeys.snapshot('SPX'), { ...mockSnapshot(), historical: true, as_of })
+        })
+      }
+
+      // The past answer is still on its way: dashes, not today's figures.
+      let deliver: (stats: UnderlyingStats) => void = () => undefined
+      answer = () => new Promise((resolve) => (deliver = resolve))
+      travelTo('2026-08-25T14:00:00Z')
+      await waitFor(blank)
+      act(() => deliver(statsOf('2026-08-25T14:00:00Z', 0.2)))
+      await waitFor(() => expect(cellOf('iv')).toHaveTextContent('20.0%'))
+
+      // Another past instant, and a server that answers for the one before.
+      answer = () => Promise.resolve(statsOf('2026-08-25T14:00:00Z', 0.2))
+      travelTo('2026-08-26T14:00:00Z')
+      await waitFor(blank)
+      await waitFor(() => expect(client.isFetching({ queryKey: ['underlying-stats'] })).toBe(0))
+      blank()
+    } finally {
+      vi.mocked(call).mockImplementation(original)
+    }
+  })
+
+  it('drops every kept range and IV when the clock is set', async () => {
+    const original = vi.mocked(call).getMockImplementation()!
+    vi.mocked(call).mockImplementation(((command: string, args?: never) =>
+      command === 'set_time_travel'
+        ? Promise.resolve(mockRequest('/time'))
+        : original(command as never, args)) as typeof call)
+    function Travel() {
+      const set = useSetTimeTravel()
+      return (
+        <button type="button" onClick={() => set.mutate({ at: '2026-08-25T14:00:00Z' } as never)}>
+          travel
+        </button>
+      )
+    }
+    try {
+      const user = userEvent.setup({ delay: null })
+      const { client } = renderWithClient(<Travel />)
+      const key = queryKeys.underlyingStats('SPX', null, 'SPX')
+      client.setQueryDefaults(key, { gcTime: Infinity })
+      client.setQueryData(key, { iv: 0.2 })
+      await user.click(screen.getByRole('button', { name: 'travel' }))
+      await waitFor(() => expect(client.getQueryData(key)).toBeUndefined())
+    } finally {
+      vi.mocked(call).mockImplementation(original)
+    }
   })
 
   it('counts what the drawn trades hold in Position', async () => {

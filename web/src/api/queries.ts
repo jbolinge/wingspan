@@ -27,6 +27,7 @@ import type {
   ClosedTradesResponse,
   ConfigResponse,
   DiagnosticsResponse,
+  Instant,
   MarketSnapshot,
   ModelContract,
   ModelLeg,
@@ -97,7 +98,9 @@ export const queryKeys = {
     modelUnits.length === 0
       ? (['model-orders', modelLegs, group] as const)
       : (['model-orders', modelLegs, modelUnits, group] as const),
-  underlyingStats: (product: string, group: string) => ['underlying-stats', product, group] as const,
+  /** `at` is the instant on screen while travelling, null while live. */
+  underlyingStats: (product: string, at: Instant | null, group: string) =>
+    ['underlying-stats', product, at, group] as const,
   riskGraph: (request: RiskGraphRequest, group: string) => ['risk-graph', request, group] as const,
   whatIf: (request: WhatIfRequest, group: string) => ['what-if', request, group] as const,
   reconciliation: ['reconciliation'] as const,
@@ -334,7 +337,14 @@ export function useSetTimeTravel(): UseMutationResult<TimeTravel, Error, TimeTra
     mutationFn: (request: TimeTravelRequest) => call<TimeTravel>('set_time_travel', { request }),
     onSuccess: async (data) => {
       client.setQueryData(queryKeys.time, data)
-      await client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== queryKeys.time[0] })
+      await Promise.all([
+        client.invalidateQueries({
+          predicate: ({ queryKey: [head] }) => head !== queryKeys.time[0] && head !== 'underlying-stats',
+        }),
+        // Dropped, not merely stale: an IV of another instant must not stay
+        // on screen while its replacement loads.
+        client.resetQueries({ queryKey: ['underlying-stats'] }),
+      ])
     },
   })
 }
@@ -446,13 +456,23 @@ export function useModelOrders(
  * `underlying_stats` — a product's day range and 30-day ATM IV. Ask only
  * while the Model tab is shown (`enabled`); refetched with the chain
  * (`CHAIN_KEYS`).
+ *
+ * The answer belongs to the snapshot on screen: while travelling the instant
+ * is part of the key, and an answer of any other instant (the server had
+ * moved on) is blank — today's high beside a past price would be hindsight.
  */
 export function useUnderlyingStats(product: string, enabled = true): UseQueryResult<UnderlyingStats> {
   const group = useGroup()
   const ready = useGroupNotDisputed()
+  const snapshot = useSnapshot().data
+  const at = snapshot?.historical === true ? snapshot.as_of : null
   return useQuery({
-    queryKey: queryKeys.underlyingStats(product, group),
+    queryKey: queryKeys.underlyingStats(product, at, group),
     queryFn: () => call<UnderlyingStats>('underlying_stats', { request: { underlying: product } }),
+    select: (stats) =>
+      at === null || Date.parse(stats.as_of) === Date.parse(at)
+        ? stats
+        : { ...stats, open: null, high: null, low: null, session: null, iv: null, iv_expiries: [], iv_source: null },
     enabled: ready && enabled,
     staleTime: 60_000,
   })
