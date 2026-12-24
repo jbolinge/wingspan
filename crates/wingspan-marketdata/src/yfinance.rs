@@ -415,6 +415,9 @@ impl YFinance {
     }
 
     fn record(&self, error: Option<String>) {
+        if crate::unrecorded::is_on() {
+            return;
+        }
         self.last_error.store(Arc::new(error));
     }
 

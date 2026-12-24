@@ -782,7 +782,7 @@ async fn a_quote_with_no_mark_is_a_missing_quote_too() {
     };
 
     let (position, warnings) =
-        service::model_position(&priced, today, "SPX", &legs).expect("priced");
+        service::model_position(&priced, today, "SPX", &legs, &[]).expect("priced");
     assert_eq!(position.expect("a model").legs.len(), 2);
     let missing: Vec<String> = warnings
         .iter()

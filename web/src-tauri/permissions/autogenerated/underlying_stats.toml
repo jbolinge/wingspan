@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-underlying-stats"
+description = "Enables the underlying_stats command without any pre-configured scope."
+commands.allow = ["underlying_stats"]
+
+[[permission]]
+identifier = "deny-underlying-stats"
+description = "Denies the underlying_stats command without any pre-configured scope."
+commands.deny = ["underlying_stats"]

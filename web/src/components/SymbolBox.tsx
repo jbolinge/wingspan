@@ -46,7 +46,7 @@ export function SymbolBox({
   const data = useUnderlyings().data
   const group = useAppStore((s) => s.group)
   const parked = useAppStore((s) => s.parked)
-  const activeLegs = useAppStore((s) => s.model.legs.length)
+  const activeLegs = useAppStore((s) => s.model.legs.length + s.model.units.length)
   const setModelUnderlying = useAppStore((s) => s.setModelUnderlying)
   const current = group === DEFAULT_GROUP ? '' : group
   /** What the trader is typing; `null` = show the active symbol. */

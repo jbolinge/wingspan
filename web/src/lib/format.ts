@@ -51,9 +51,11 @@ export function fmtRatioPct(value: number | null | undefined, dp = 1): string {
   return `${group(value * 100, dp)}%`
 }
 
+/** A value that rounds to zero prints unsigned: the weighted vega of a position
+ *  with no option legs arrives as `-0`. */
 export function fmtNumber(value: number | null | undefined, dp = 2): string {
   if (!isFiniteNumber(value)) return EM_DASH
-  return group(value, dp)
+  return group(Number(value.toFixed(dp)) === 0 ? 0 : value, dp)
 }
 
 /** Option price points, e.g. a mark of `22.10`. */

@@ -25,14 +25,21 @@
  * On a model account a held contract that has already expired is closed
  * too — flagged `expiredClose`, so it is drawn and ordered nowhere, but
  * Commit books it at its settlement; elsewhere it is left out, as nothing
- * could book it (`closingLegs`).
+ * could book it (`closingLegs`). Shares and index units held by the selection
+ * are closed with them (`closingUnits`).
  */
 
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { errorDetail } from '../../api/client'
 import { optionChainQuery } from '../../api/queries'
-import type { ChainExpiry, ChainScope, ChainUnderlying, OptionChainResponse } from '../../api/types'
+import type {
+  ChainExpiry,
+  ChainScope,
+  ChainUnderlying,
+  ModelUnit,
+  OptionChainResponse,
+} from '../../api/types'
 import {
   SETUPS,
   fitLines,
@@ -53,7 +60,7 @@ type Status =
   | { state: 'done'; fit: SetupFit }
   | { state: 'failed'; setup: TradeSetup; reason: string }
   /** The closing trade was modeled: whose position, and its legs. */
-  | { state: 'closed'; position: string; legs: readonly ModelLeg[] }
+  | { state: 'closed'; position: string; legs: readonly ModelLeg[]; units: readonly ModelUnit[] }
 
 export interface SetupsPanelProps {
   /** The expirations the chain on screen offers: its product's listing. */
@@ -70,13 +77,26 @@ export interface SetupsPanelProps {
    *  account only. Empty — the button is disabled — when nothing is
    *  selected, or the selection holds nothing. */
   closing: readonly ModelLeg[]
+  /** The shares / units that close the selection's (`closingUnits`). */
+  closingUnits?: readonly ModelUnit[]
   /** Whose position that is: `2 selected trades`. */
   position: string
 }
 
-export function SetupsPanel({ expirations, underlying, scope, ready, closing, position }: SetupsPanelProps) {
+const NO_UNITS: readonly ModelUnit[] = []
+
+export function SetupsPanel({
+  expirations,
+  underlying,
+  scope,
+  ready,
+  closing,
+  closingUnits = NO_UNITS,
+  position,
+}: SetupsPanelProps) {
   const client = useQueryClient()
   const setModelLegs = useAppStore((s) => s.setModelLegs)
+  const setModel = useAppStore((s) => s.setModel)
   const setModelExpiry = useAppStore((s) => s.setModelExpiry)
   const group = useAppStore((s) => s.group)
   const elsewhere = setupDisabledReason(group)
@@ -143,14 +163,15 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
   // modeled at once. The first leg's expiration opens, as after a fit —
   // where the product on screen does not list that section (an SPX monthly
   // under XSP), the tab opens the same date's.
+  const nothingToClose = closing.length === 0 && closingUnits.length === 0
   const close = (): void => {
-    if (closing.length === 0) return
-    setModelLegs(closing)
+    if (nothingToClose) return
+    setModel(closing, closingUnits)
     // The first leg a chain still lists: an expired close has no chain to
     // open (with only those, the chain stays where it was).
     const first = closing.find((leg) => leg.expiredClose !== true)
     if (first) setModelExpiry(expiryKey(first.contract))
-    setStatus({ state: 'closed', position, legs: closing })
+    setStatus({ state: 'closed', position, legs: closing, units: closingUnits })
   }
 
   const busy = status.state === 'fitting'
@@ -174,15 +195,15 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
           type="button"
           className="ws-btn"
           title={
-            closing.length === 0
+            nothingToClose
               ? 'Select trades on the Positions tab to model the trade that closes them'
-              : `Model the trade that closes the position (${position}): every held contract at minus its quantity${
+              : `Model the trade that closes the position (${position}): every held contract${closingUnits.length > 0 ? ', share and unit' : ''} at minus its quantity${
                   closing.some((leg) => leg.expiredClose === true)
                     ? ' — expired ones too, which Commit books at their settlement'
                     : ''
                 }`
           }
-          disabled={!ready || busy || closing.length === 0}
+          disabled={!ready || busy || nothingToClose}
           onClick={close}
         >
           Close
@@ -222,7 +243,7 @@ export function SetupsPanel({ expirations, underlying, scope, ready, closing, po
       ) : status.state === 'closed' ? (
         <div role="status" className="num mt-1 max-h-24 space-y-0.5 overflow-y-auto text-[10px] text-muted">
           <div className="font-semibold text-fg">Close · {status.position}</div>
-          {closingLines(status.legs).map((line) => (
+          {closingLines(status.legs, status.units).map((line) => (
             <div key={line} className="break-words">
               {line}
             </div>

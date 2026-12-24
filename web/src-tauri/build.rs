@@ -28,6 +28,8 @@ fn main() {
         // is shown. Neither takes a path.
         "underlyings",
         "set_underlying",
+        // Its day range and 30-day vol, for the Model tab's underlying row.
+        "underlying_stats",
         // The Model tab: two chain reads, the extra quote universe and the
         // ticket as thinkorswim orders — plus the clipboard those orders are
         // copied to.

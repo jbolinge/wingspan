@@ -7,13 +7,15 @@
  * becomes a `BUTTERFLY` plus a `VERTICAL`, …) and every line's text and limit
  * come from the server (`model_orders`), where each line is round-trip
  * tested through the same TOS parser the trade files go through. Nothing
- * here re-spells the grammar: this block lists, labels and copies.
+ * here re-spells the grammar: this block lists, labels and copies. Modeled
+ * shares come back as stock order lines of their own; index units are not
+ * tradable and come back as a note instead.
  */
 
 import { useEffect, useId, useRef, useState } from 'react'
 import { errorDetail } from '../../api/client'
 import { useModelOrders } from '../../api/queries'
-import type { ModelLeg, TosOrderDto, TosStrategy } from '../../api/types'
+import type { ModelLeg, ModelUnit, TosOrderDto, TosStrategy } from '../../api/types'
 import { copyText } from '../../lib/clipboard'
 import { Pill } from '../ui'
 
@@ -54,13 +56,21 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`
 }
 
+const NO_UNITS: readonly ModelUnit[] = []
+
 /**
  * `legs` is the ticket's live, sorted `toModelLegs` output — every modeled
  * leg, whether or not the model is drawn on the graph: the orders are the
  * ticket, not the graph.
  */
-export function ModelOrders({ legs }: { legs: readonly ModelLeg[] }) {
-  const query = useModelOrders(legs)
+export function ModelOrders({
+  legs,
+  units = NO_UNITS,
+}: {
+  legs: readonly ModelLeg[]
+  units?: readonly ModelUnit[]
+}) {
+  const query = useModelOrders(legs, units)
   const labelId = useId()
   const [copied, setCopied] = useState<Copied | null>(null)
   const [copyError, setCopyError] = useState<string | null>(null)
@@ -74,10 +84,13 @@ export function ModelOrders({ legs }: { legs: readonly ModelLeg[] }) {
 
   const data = query.data
   const orders = data?.orders ?? []
+  const stockOrders = data?.stock_orders ?? []
+  const notes = data?.notes ?? []
+  const lineCount = orders.length + stockOrders.length
   // A refetch behind lines already on screen keeps them copyable; a failed
   // one does not — the lines may no longer be what the model is.
   const stale = query.isError
-  const canCopyAll = data !== undefined && orders.length > 0 && !stale
+  const canCopyAll = data !== undefined && lineCount > 0 && !stale
 
   const copy = async (target: Copied['target'], text: string, count: number): Promise<void> => {
     setCopyError(null)
@@ -107,7 +120,7 @@ export function ModelOrders({ legs }: { legs: readonly ModelLeg[] }) {
           Orders
         </span>
         {data !== undefined ? (
-          <span className="num text-[10px] text-muted">{plural(orders.length, 'order')}</span>
+          <span className="num text-[10px] text-muted">{plural(lineCount, 'order')}</span>
         ) : null}
         <button
           type="button"
@@ -117,7 +130,7 @@ export function ModelOrders({ legs }: { legs: readonly ModelLeg[] }) {
           // status line is what announces the copy.
           aria-label="Copy all orders"
           title="Copy every order line, one per line, to paste into thinkorswim"
-          onClick={() => void copy('all', data?.text ?? '', orders.length)}
+          onClick={() => void copy('all', data?.text ?? '', lineCount)}
         >
           {copied?.target === 'all' ? 'Copied' : 'Copy all'}
         </button>
@@ -131,8 +144,10 @@ export function ModelOrders({ legs }: { legs: readonly ModelLeg[] }) {
         ) : (
           <p className="num m-0 text-[11px] text-muted">…</p>
         )
-      ) : orders.length === 0 ? (
-        <p className="m-0 text-[10px] text-muted">No orders — the modeled legs net to nothing.</p>
+      ) : lineCount === 0 ? (
+        notes.length === 0 ? (
+          <p className="m-0 text-[10px] text-muted">No orders — the modeled legs net to nothing.</p>
+        ) : null
       ) : (
         // Three lines' worth above the chain, where the ticket is short of
         // height; the rail can afford a longer list.
@@ -169,8 +184,43 @@ export function ModelOrders({ legs }: { legs: readonly ModelLeg[] }) {
               </button>
             </li>
           ))}
+          {stockOrders.map((order, j) => {
+            const i = orders.length + j
+            return (
+              <li
+                key={`stock-${order.symbol}-${order.side}-${order.qty}`}
+                className="flex min-w-0 items-center gap-1.5 min-[1400px]:flex-wrap"
+              >
+                <Pill tone={order.side === 'buy' ? 'pos' : 'neg'} className="shrink-0 leading-4">
+                  Stock
+                </Pill>
+                <span
+                  className="num min-w-0 flex-1 truncate text-[11px] text-fg-strong select-all min-[1400px]:order-last min-[1400px]:basis-full min-[1400px]:break-words min-[1400px]:whitespace-normal"
+                  title={order.line}
+                >
+                  {order.line}
+                </span>
+                <button
+                  type="button"
+                  className="ws-btn ml-auto shrink-0 px-1.5 py-0 text-[10px] leading-4"
+                  aria-label={`Copy order ${i + 1}: ${order.line}`}
+                  disabled={stale}
+                  title="Copy this order line to paste into thinkorswim"
+                  onClick={() => void copy(i, order.line, 1)}
+                >
+                  {copied?.target === i ? 'Copied' : 'Copy'}
+                </button>
+              </li>
+            )
+          })}
         </ol>
       )}
+
+      {notes.map((note) => (
+        <p key={note} className="m-0 text-[10px] text-muted">
+          {note}
+        </p>
+      ))}
 
       {data !== undefined && stale ? (
         <p className="m-0 truncate text-[10px] text-neg" title={errorDetail(query.error)}>

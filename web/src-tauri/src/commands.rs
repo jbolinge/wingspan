@@ -304,6 +304,18 @@ pub async fn set_underlying(
     off_runtime_async(async move { service::set_underlying(&rt.state, request).await }).await
 }
 
+/// The Model tab's underlying row. `async` in the service layer: at most a
+/// day range and two expirations' quotes over the network.
+#[tauri::command]
+pub async fn underlying_stats(
+    slot: State<'_, AppSlot>,
+    request: Option<dto::UnderlyingStatsRequest>,
+) -> Answer<dto::UnderlyingStats> {
+    let rt = slot.ready().await?;
+    let request = request.unwrap_or_default();
+    off_runtime_async(async move { service::underlying_stats(&rt.state, request).await }).await
+}
+
 // The Model tab's four. None takes a path or a secret, and none changes what
 // the app executes: two read a provider's option chain, one adds contracts to
 // the quote universe the refresh loop already fetches, and `model_orders`

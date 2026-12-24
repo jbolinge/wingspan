@@ -1,0 +1,38 @@
+{
+  "orders": [
+    {
+      "legs": [
+        {
+          "contract": {
+            "expiry": "2026-10-16",
+            "multiplier": 100,
+            "osi": "ACME  261016C00200000",
+            "right": "call",
+            "root": "ACME",
+            "settlement": "pm",
+            "strike": 200.0,
+            "tos_code": "ACME261016C200",
+            "underlying": "ACME"
+          },
+          "qty": -1
+        }
+      ],
+      "line": "SELL -1 ACME 100 16 OCT 26 200 CALL @6.00 LMT",
+      "net_price": 6.0,
+      "qty": 1,
+      "side": "sell",
+      "strategy": "single",
+      "unquoted": []
+    }
+  ],
+  "stock_orders": [
+    {
+      "line": "BUY +100 ACME @187.50 LMT",
+      "price": 187.5,
+      "qty": 100,
+      "side": "buy",
+      "symbol": "ACME"
+    }
+  ],
+  "text": "SELL -1 ACME 100 16 OCT 26 200 CALL @6.00 LMT\nBUY +100 ACME @187.50 LMT\n"
+}

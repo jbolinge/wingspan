@@ -665,8 +665,11 @@ impl FakeState {
             // The vendor's Index Data access table: VALUE has "Price" (the
             // at-time/history endpoint) but not "Price Snapshot", and the
             // spec marks /index/snapshot/price `x-min-subscription:
-            // standard`. So on Indices Value the live spot is refused.
-            Endpoint::IndexSnapshotPrice => indices >= IndicesTier::Standard,
+            // standard`, /index/snapshot/ohlc likewise. So on Indices Value
+            // the live spot and the day range are refused.
+            Endpoint::IndexSnapshotPrice | Endpoint::IndexSnapshotOhlc => {
+                indices >= IndicesTier::Standard
+            }
             Endpoint::IndexAtTimePrice => indices >= IndicesTier::Value,
             Endpoint::StockSnapshotQuote
             | Endpoint::StockSnapshotOhlc
@@ -688,7 +691,9 @@ impl FakeState {
             (inner.options_tier, inner.indices_tier, inner.stocks_tier)
         };
         let (family, need, have) = match endpoint {
-            Endpoint::IndexSnapshotPrice => ("index", "standard", indices.as_str()),
+            Endpoint::IndexSnapshotPrice | Endpoint::IndexSnapshotOhlc => {
+                ("index", "standard", indices.as_str())
+            }
             Endpoint::IndexAtTimePrice | Endpoint::IndexHistoryEod => {
                 ("index", "value", indices.as_str())
             }
@@ -804,6 +809,7 @@ impl FakeState {
         }
         let answer = match endpoint {
             Endpoint::IndexSnapshotPrice => self.index_price(params),
+            Endpoint::IndexSnapshotOhlc => self.index_ohlc(params),
             Endpoint::IndexHistoryEod => self.eod(params, true),
             Endpoint::StockHistoryEod => self.eod(params, false),
             Endpoint::StockSnapshotQuote | Endpoint::StockSnapshotOhlc => {
@@ -849,6 +855,31 @@ impl FakeState {
         })])
     }
 
+    /// `/index/snapshot/ohlc`: the session's bar so far, or the last one's.
+    fn index_ohlc(&self, params: &Params) -> Result<Vec<Value>, ResponseTemplate> {
+        let symbol = params.symbol()?;
+        if !self.has_symbol(&symbol, true) {
+            return Err(no_data());
+        }
+        let (at, _) = snapshot_instant(self.now());
+        let mut row = self.day_bar(&symbol, at, (0, 0));
+        row["symbol"] = json!(symbol);
+        Ok(vec![row])
+    }
+
+    /// The bar of `at`'s session up to `at` (no `symbol`), with this `(volume,
+    /// count)`.
+    fn day_bar(&self, symbol: &str, at: DateTime<Utc>, traded: (u64, u64)) -> Value {
+        let price = round_cents(self.spot_of(symbol, at));
+        let open = open_instant(market_date(at)).with_timezone(&Utc);
+        let open = round_cents(self.spot_of(symbol, open));
+        json!({
+            "timestamp": ny(at),
+            "open": open, "high": open.max(price), "low": open.min(price), "close": price,
+            "volume": traded.0, "count": traded.1, "ext": 0,
+        })
+    }
+
     /// `/stock/snapshot/{quote,ohlc}`: a two-cent market around the price in
     /// the session, an absurd one after it; the day bar's close is the price
     /// either way.
@@ -874,13 +905,7 @@ impl FakeState {
         let (at, live) = snapshot_instant(seen);
         let price = round_cents(self.spot_of(&symbol, at));
         let mut row = if endpoint == Endpoint::StockSnapshotOhlc {
-            let open = open_instant(market_date(at)).with_timezone(&Utc);
-            let open = round_cents(self.spot_of(&symbol, open));
-            json!({
-                "timestamp": ny(at),
-                "open": open, "high": open.max(price), "low": open.min(price), "close": price,
-                "volume": 1_000_000, "count": 5_000, "ext": 0,
-            })
+            self.day_bar(&symbol, at, (1_000_000, 5_000))
         } else if live {
             stock_quote_row(price, at, true)
         } else {

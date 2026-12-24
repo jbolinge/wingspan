@@ -302,6 +302,103 @@ impl OptionContract {
     }
 }
 
+/// What a trade row or a fill is in: an option contract, or units of an
+/// underlying itself — one share of a stock or ETF, one index unit (1 delta)
+/// of SPX, XSP, NDX or RUT.
+///
+/// Untagged, so an option serialises exactly as its [`OptionContract`] does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Instrument {
+    Option(OptionContract),
+    /// The product symbol: `AAPL`, `SPX`, `XSP`.
+    Units(String),
+}
+
+impl Instrument {
+    /// Units of `symbol`: whatever [`normalize_symbol`] accepts (`BRK.B` ->
+    /// `BRKB`), except a weekly option root, which names no underlying.
+    pub fn units(symbol: &str) -> Result<Self, SymbolError> {
+        let product = normalize_symbol(symbol)?;
+        let upper = symbol.trim().to_ascii_uppercase();
+        let typed = upper.strip_prefix(['$', '^']).unwrap_or(&upper);
+        if ROOTS
+            .iter()
+            .any(|(underlying, root, _)| *root == typed && *underlying != typed)
+        {
+            return Err(SymbolError::Unsupported(format!(
+                "{typed} is an option root; write {product}"
+            )));
+        }
+        Ok(Self::Units(product))
+    }
+
+    #[must_use]
+    pub fn underlying(&self) -> &str {
+        match self {
+            Self::Option(contract) => &contract.underlying,
+            Self::Units(symbol) => symbol,
+        }
+    }
+
+    /// Dollars per point of price: the contract's own multiplier, 1 for units.
+    #[must_use]
+    pub fn multiplier(&self) -> u32 {
+        match self {
+            Self::Option(contract) => contract.multiplier,
+            Self::Units(_) => 1,
+        }
+    }
+
+    /// The `OCC Symbol` cell: the TOS option code, or the bare symbol.
+    #[must_use]
+    pub fn code(&self) -> String {
+        match self {
+            Self::Option(contract) => contract.to_tos_code(),
+            Self::Units(symbol) => symbol.clone(),
+        }
+    }
+
+    /// `None` for units, which never expire.
+    #[must_use]
+    pub fn expiry(&self) -> Option<NaiveDate> {
+        self.as_option().map(|contract| contract.expiry)
+    }
+
+    #[must_use]
+    pub fn as_option(&self) -> Option<&OptionContract> {
+        match self {
+            Self::Option(contract) => Some(contract),
+            Self::Units(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_units(&self) -> Option<&str> {
+        match self {
+            Self::Option(_) => None,
+            Self::Units(symbol) => Some(symbol),
+        }
+    }
+}
+
+impl From<OptionContract> for Instrument {
+    fn from(contract: OptionContract) -> Self {
+        Self::Option(contract)
+    }
+}
+
+/// `share`/`shares` for a stock or ETF, `unit`/`units` for an index.
+#[must_use]
+pub fn unit_noun(underlying: &str, qty: i64) -> &'static str {
+    match (is_index(underlying), qty.unsigned_abs() == 1) {
+        (true, true) => "unit",
+        (true, false) => "units",
+        (false, true) => "share",
+        (false, false) => "shares",
+    }
+}
+
 /// The underlying a fresh install opens on.
 pub const DEFAULT_UNDERLYING: &str = "SPX";
 
@@ -554,6 +651,40 @@ pub fn inferred_settlement(underlying: &str) -> Settlement {
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    #[test]
+    fn an_option_instrument_serialises_as_its_contract() {
+        let contract = c("SPX", Settlement::Am);
+        let instrument = Instrument::from(contract.clone());
+        let json = serde_json::to_string(&instrument).unwrap();
+        assert_eq!(json, serde_json::to_string(&contract).unwrap());
+        assert_eq!(
+            serde_json::from_str::<Instrument>(&json).unwrap(),
+            instrument
+        );
+        assert_eq!(instrument.multiplier(), 100);
+        assert_eq!(instrument.code(), contract.to_tos_code());
+        assert_eq!(instrument.expiry(), Some(contract.expiry));
+    }
+
+    #[test]
+    fn units_take_a_product_symbol_and_never_a_weekly_root() {
+        for (typed, symbol) in [("aapl", "AAPL"), ("$SPX", "SPX"), ("BRK.B", "BRKB")] {
+            let units = Instrument::units(typed).unwrap();
+            assert_eq!(units.as_units(), Some(symbol));
+            assert_eq!(units.code(), symbol);
+            assert_eq!((units.multiplier(), units.expiry()), (1, None));
+            let json = serde_json::to_string(&units).unwrap();
+            assert_eq!(serde_json::from_str::<Instrument>(&json).unwrap(), units);
+        }
+        assert_eq!(
+            Instrument::units("spxw").unwrap_err().to_string(),
+            "SPXW is an option root; write SPX"
+        );
+        assert!(Instrument::units("VIX").is_err());
+        assert_eq!(unit_noun("AAPL", -1), "share");
+        assert_eq!(unit_noun("XSP", 5), "units");
+    }
 
     fn c(root: &str, s: Settlement) -> OptionContract {
         OptionContract {

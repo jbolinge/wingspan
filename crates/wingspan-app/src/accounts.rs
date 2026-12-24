@@ -64,6 +64,8 @@ fn default_fee_other() -> Decimal {
 
 /// The largest fee, in dollars.
 pub const MAX_FEE: Decimal = Decimal::from_parts(100, 0, 0, false, 0);
+/// The largest fee per share, in dollars.
+pub const MAX_FEE_PER_SHARE: Decimal = Decimal::ONE;
 
 /// Serialises the registry's read-modify-write cycles.
 static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
@@ -77,13 +79,15 @@ pub enum AccountKind {
     Import,
 }
 
-/// A model account's fees: dollars per contract per side.
+/// A model account's fees: dollars per contract (or share) per side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fees {
     pub fee_per_contract: Decimal,
     pub fee_per_contract_xsp: Decimal,
     /// Every underlying but SPX and XSP.
     pub fee_per_contract_other: Decimal,
+    /// One share of a stock or ETF; an index unit costs nothing.
+    pub fee_per_share: Decimal,
 }
 
 impl Default for Fees {
@@ -92,6 +96,7 @@ impl Default for Fees {
             fee_per_contract: DEFAULT_FEE_PER_CONTRACT,
             fee_per_contract_xsp: DEFAULT_FEE_PER_CONTRACT_XSP,
             fee_per_contract_other: DEFAULT_FEE_PER_CONTRACT_OTHER,
+            fee_per_share: Decimal::ZERO,
         }
     }
 }
@@ -108,6 +113,9 @@ pub struct ModelAccount {
     /// Absent in a registry written before 0.9.0.
     #[serde(default = "default_fee_other")]
     pub fee_per_contract_other: Decimal,
+    /// Absent in a registry written before 0.10.0, which reads as free.
+    #[serde(default)]
+    pub fee_per_share: Decimal,
 }
 
 impl ModelAccount {
@@ -117,6 +125,7 @@ impl ModelAccount {
             fee_per_contract: self.fee_per_contract,
             fee_per_contract_xsp: self.fee_per_contract_xsp,
             fee_per_contract_other: self.fee_per_contract_other,
+            fee_per_share: self.fee_per_share,
         }
     }
 }
@@ -350,6 +359,21 @@ pub fn fee_from_f64(value: f64, what: &str) -> ApiResult<Decimal> {
     }
 }
 
+/// A request's fee per share: `0..=1` with at most four decimals (real ones
+/// are fractions of a cent).
+pub fn share_fee_from_f64(value: f64) -> ApiResult<Decimal> {
+    Decimal::from_f64(value)
+        .filter(|_| value.is_finite())
+        .map(|d| d.normalize())
+        .filter(|fee| *fee >= Decimal::ZERO && *fee <= MAX_FEE_PER_SHARE && fee.scale() <= 4)
+        .ok_or_else(|| {
+            out_of_range(format!(
+                "fee_per_share {value} is not between 0 and {MAX_FEE_PER_SHARE} dollars with at \
+                 most 4 decimals"
+            ))
+        })
+}
+
 fn internal(detail: impl Into<String>) -> ApiError {
     ApiError::internal(detail)
 }
@@ -409,6 +433,7 @@ pub fn create(
         fee_per_contract: fees.fee_per_contract,
         fee_per_contract_xsp: fees.fee_per_contract_xsp,
         fee_per_contract_other: fees.fee_per_contract_other,
+        fee_per_share: fees.fee_per_share,
     };
     registry.accounts.push(account.clone());
     if let Err(err) = write(state_dir, &registry) {
@@ -479,6 +504,7 @@ pub fn update(
         account.fee_per_contract = fees.fee_per_contract;
         account.fee_per_contract_xsp = fees.fee_per_contract_xsp;
         account.fee_per_contract_other = fees.fee_per_contract_other;
+        account.fee_per_share = fees.fee_per_share;
     }
     write(state_dir, &registry).map_err(|err| {
         internal(format!(

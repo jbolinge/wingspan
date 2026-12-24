@@ -54,7 +54,7 @@ use tokio::sync::broadcast;
 use wingspan_core::book::{self, AssembledTrade, Book, LoadOptions};
 use wingspan_core::contract::{
     group_of, index_proxy, is_index, normalize_symbol, settlement_for_root, weekly_root,
-    OptionContract, Right, Settlement, DEFAULT_UNDERLYING,
+    Instrument, OptionContract, Right, Settlement, DEFAULT_UNDERLYING,
 };
 use wingspan_core::dates::is_monthly_expiry;
 use wingspan_core::legs::LegSourceInfo;
@@ -70,7 +70,7 @@ use wingspan_marketdata::{
     MarketDataError, MarketService, ProviderRegistry, RefreshConfig, Schwab, Tastytrade, ThetaData,
     TravelClock, UnderlyingSwitch,
 };
-use wingspan_pricing::position::{Position, PositionLeg};
+use wingspan_pricing::position::{Position, PositionLeg, UnitLeg};
 use wingspan_pricing::{
     ContractAnalytics, ForwardCurve, Greeks, Market, PricingParams, PricingWarning, ProviderGreeks,
     Valuation,
@@ -237,7 +237,7 @@ pub struct GroupCounts {
 }
 
 /// The group of `assembled` as its own legs tell it: a held or expired leg,
-/// else an order's. `None` for a trade that kept no contract at all (a fully
+/// else an order's, else a held unit's. `None` for a trade that kept no contract at all (a fully
 /// closed one from a Legs table).
 fn group_from_legs(assembled: &AssembledTrade) -> Option<&str> {
     let position = &assembled.position;
@@ -253,8 +253,10 @@ fn group_from_legs(assembled: &AssembledTrade) -> Option<&str> {
                 .iter()
                 .flat_map(|order| order.legs.iter().map(|(contract, _)| contract)),
         )
+        .map(|contract| contract.underlying.as_str())
+        .chain(position.units.iter().map(|unit| unit.underlying.as_str()))
         .next()
-        .map(|contract| group_of(&contract.underlying))
+        .map(group_of)
 }
 
 impl BookState {
@@ -290,6 +292,16 @@ impl BookState {
                     legs,
                     net_cash_flow: assembled.position.net_cash_flow,
                     fees: assembled.position.fees_total(),
+                    units: assembled
+                        .position
+                        .units
+                        .iter()
+                        .map(|unit| UnitLeg {
+                            underlying: unit.underlying.clone(),
+                            qty: unit.qty,
+                            avg_cost: unit.avg_cost,
+                        })
+                        .collect(),
                 },
             );
         }
@@ -809,6 +821,18 @@ impl MarkSource for ModelMarks<'_> {
     fn settlement(&self, contract: &OptionContract) -> Option<Settled> {
         self.priced.settlement(contract)
     }
+
+    /// The level the risk graph's unit lines go through at spot.
+    fn unit_mark(&self, underlying: &str) -> Option<Decimal> {
+        // Another symbol's level says nothing about this one.
+        if self.priced.snapshot.spot.symbol != group_of(underlying) {
+            return None;
+        }
+        let value = self.valuation.unit_value_now(underlying);
+        Decimal::from_f64(value)
+            .filter(|_| value.is_finite())
+            .map(|d| d.round_dp(6))
+    }
 }
 
 /// What [`AppState::commit_model_legs`] is asked to do. The legs are already
@@ -831,7 +855,8 @@ pub struct CommitJob {
 /// against well enough to know the request itself is sound.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobLeg {
-    pub contract: OptionContract,
+    /// An option contract, or units of the underlying itself.
+    pub contract: Instrument,
     pub qty: i32,
     pub price: Option<Decimal>,
 }
@@ -1112,7 +1137,7 @@ fn trade_groups(options: &AppOptions, retained: Option<&Retained>) -> BTreeMap<S
     wingspan_core::legs::trade_ids(&rows, valuation_date_for(options, None))
         .into_iter()
         .zip(&rows)
-        .map(|(id, row)| (id, group_of(&row.contract.underlying).to_string()))
+        .map(|(id, row)| (id, group_of(row.contract.underlying()).to_string()))
         .collect()
 }
 
@@ -1665,9 +1690,7 @@ impl AppState {
         price_missing: F,
     ) -> Result<CommitDone, ApiError>
     where
-        F: FnOnce(
-            &[OptionContract],
-        ) -> Result<Vec<(Decimal, crate::dto::CommitPriceSource)>, ApiError>,
+        F: FnOnce(&[Instrument]) -> Result<Vec<(Decimal, crate::dto::CommitPriceSource)>, ApiError>,
     {
         let _guard = self.source_change.lock().await;
         // The legs were checked against the active underlying before this
@@ -1677,12 +1700,15 @@ impl AppState {
         if let Some(leg) = job
             .legs
             .iter()
-            .find(|leg| group_of(&leg.contract.underlying) != active)
+            .find(|leg| group_of(leg.contract.underlying()) != active)
         {
             return Err(crate::service::wrong_underlying(
-                "modeled contract",
+                match leg.contract {
+                    Instrument::Option(_) => "modeled contract",
+                    Instrument::Units(_) => "modeled unit",
+                },
                 &active,
-                &leg.contract.underlying,
+                leg.contract.underlying(),
             ));
         }
         let state_dir = self.state_dir();
@@ -1718,6 +1744,7 @@ impl AppState {
             per_contract: account.fee_per_contract,
             per_contract_xsp: account.fee_per_contract_xsp,
             per_contract_other: account.fee_per_contract_other,
+            per_share: account.fee_per_share,
         };
         let planned = |legs: Vec<wingspan_core::commit::CommitLeg>| {
             wingspan_core::commit::plan(&wingspan_core::commit::CommitInput {
@@ -1740,7 +1767,7 @@ impl AppState {
             qty: leg.qty,
             price,
         };
-        let missing: Vec<OptionContract> = job
+        let missing: Vec<Instrument> = job
             .legs
             .iter()
             .filter(|leg| leg.price.is_none())

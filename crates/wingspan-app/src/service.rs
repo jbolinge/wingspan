@@ -10,12 +10,15 @@ use rust_decimal::prelude::FromPrimitive;
 use rust_decimal::Decimal;
 use wingspan_core::contract::{
     group_of, index_proxy, is_index, products_of, settlement_for_root, underlying_of_root,
-    weekly_root, OptionContract, Right, Settlement,
+    unit_noun, weekly_root, Instrument, OptionContract, Right, Settlement,
 };
-use wingspan_core::tos_format;
+use wingspan_core::order::Side;
+use wingspan_core::tos_format::{self, StockOrder};
 use wingspan_core::warning::WarningView;
-use wingspan_pricing::position::{Position, PositionLeg};
+use wingspan_marketdata::ChainExpiry;
+use wingspan_pricing::position::{Position, PositionLeg, UnitLeg};
 use wingspan_pricing::risk_graph::{self, GraphDate, RiskGraphSpec};
+use wingspan_pricing::surface::constant_maturity_iv;
 use wingspan_pricing::{PricingWarning, Valuation};
 
 use crate::dto;
@@ -318,10 +321,12 @@ pub fn trades(state: &AppState) -> ApiResult<dto::TradesResponse> {
     })
 }
 
-/// A closed trade that still holds an open leg — the `closed_trade_has_open_legs`
+/// A closed trade that still holds an open leg or units — the `closed_trade_has_open_legs`
 /// warning — is the one closed trade whose numbers a quote can still move.
 fn still_holds_something(book: &BookState, id: &str) -> bool {
-    book.positions.get(id).is_some_and(|p| !p.legs.is_empty())
+    book.positions
+        .get(id)
+        .is_some_and(|p| !p.legs.is_empty() || !p.units.is_empty())
 }
 
 pub fn trades_closed(state: &AppState) -> ApiResult<dto::ClosedTradesResponse> {
@@ -389,7 +394,7 @@ pub fn portfolio(state: &AppState, ids: &[String]) -> ApiResult<dto::PortfolioSt
         state,
         &dto::PortfolioRequest {
             ids: ids.to_vec(),
-            model_legs: Vec::new(),
+            ..dto::PortfolioRequest::default()
         },
     )
 }
@@ -412,7 +417,13 @@ pub fn portfolio_for(
     let (book, priced) = state.view();
     let priced = priced?;
     let today = book.book.valuation_date;
-    let (model, _) = model_position(&priced, today, &book.underlying, &request.model_legs)?;
+    let (model, _) = model_position(
+        &priced,
+        today,
+        &book.underlying,
+        &request.model_legs,
+        &request.model_units,
+    )?;
     let has_model = model.is_some();
     let positions = positions_with_model(&book, &request.ids, model, EmptySelection::Nothing)?;
     let count = positions.len() - usize::from(has_model);
@@ -437,8 +448,13 @@ pub fn risk_graph(
     let (book, priced) = state.view();
     let priced = priced?;
     let today = book.book.valuation_date;
-    let (model, model_warnings) =
-        model_position(&priced, today, &book.underlying, &request.model_legs)?;
+    let (model, model_warnings) = model_position(
+        &priced,
+        today,
+        &book.underlying,
+        &request.model_legs,
+        &request.model_units,
+    )?;
     let positions = book.with_settlements(
         positions_with_model(&book, &request.trade_ids, model, EmptySelection::WholeBook)?,
         &priced.marks(today),
@@ -488,12 +504,13 @@ pub fn what_if(state: &AppState, request: dto::WhatIfRequest) -> ApiResult<dto::
         vol_shift,
         include_realized,
         model_legs,
+        model_units,
         vol_shift_by_expiry,
     } = request;
     let (book, priced) = state.view();
     let priced = priced?;
     let today = book.book.valuation_date;
-    let (model, _) = model_position(&priced, today, &book.underlying, &model_legs)?;
+    let (model, _) = model_position(&priced, today, &book.underlying, &model_legs, &model_units)?;
     let positions = book.with_settlements(
         positions_with_model(&book, &trade_ids, model, EmptySelection::WholeBook)?,
         &priced.marks(today),
@@ -658,6 +675,9 @@ pub const MODEL_POSITION_ID: &str = "model";
 pub const MAX_MODEL_LEGS: usize = 64;
 /// The largest |qty| one modeled leg may carry.
 pub const MAX_MODEL_QTY: i32 = 999;
+/// The largest |qty| of units (shares) one modeled entry may carry. A request
+/// holds at most [`MAX_MODEL_LEGS`] entries of them.
+pub const MAX_MODEL_UNITS: i32 = 100_000;
 /// The highest strike a modeled contract may name — far past any listed SPX
 /// strike, and nowhere near the end of an OSI symbol's eight digits.
 const MAX_MODEL_STRIKE: Decimal = Decimal::from_parts(100_000, 0, 0, false, 0);
@@ -841,16 +861,20 @@ const DEFAULT_MULTIPLIER: u32 = 100;
 ///
 /// Legs on the same contract are summed and a zero total dropped, so
 /// `Ok((None, _))` means "no model" whether the list was empty or cancelled
-/// itself out. The warnings are one `missing_quote` per modeled contract the
+/// itself out. Units of the underlying follow the same rules, entered at
+/// [`Valuation::unit_value_now`]; the position holds both, and there is none
+/// only when neither is left. The warnings are one `missing_quote` per modeled contract the
 /// snapshot does not quote — `set_model_contracts` is what clears them.
 pub fn model_position(
     priced: &PricedMarket,
     today: NaiveDate,
     underlying: &str,
     legs: &[dto::ModelLegDto],
+    units: &[dto::ModelUnitDto],
 ) -> ApiResult<(Option<Position>, Vec<PricingWarning>)> {
     let netted = netted_model_legs(legs, underlying, today, Expired::Refuse)?;
-    if netted.is_empty() {
+    let netted_units = netted_model_units(units, underlying)?;
+    if netted.is_empty() && netted_units.is_empty() {
         return Ok((None, Vec::new()));
     }
 
@@ -871,6 +895,20 @@ pub fn model_position(
         let leg = PositionLeg::with_cost(contract, qty, avg_cost);
         position.net_cash_flow -= avg_cost * Decimal::from(qty) * Decimal::from(leg.multiplier);
         position.legs.push(leg);
+    }
+    for (symbol, qty) in netted_units {
+        let level = valuation.unit_value_now(&symbol);
+        let Some(avg_cost) = Decimal::from_f64(level).filter(|_| level.is_finite()) else {
+            return Err(ApiError::bad_request(format!(
+                "{symbol} has no finite level to enter it at"
+            )));
+        };
+        position.net_cash_flow -= avg_cost * Decimal::from(qty);
+        position.units.push(UnitLeg {
+            underlying: symbol,
+            qty,
+            avg_cost: Some(avg_cost),
+        });
     }
     Ok((Some(position), warnings))
 }
@@ -910,6 +948,45 @@ fn netted_model_legs(
     Ok(netted)
 }
 
+/// [`netted_model_legs`] for units of the underlying: every limit checked,
+/// the same product summed, a zero total dropped.
+fn netted_model_units(
+    units: &[dto::ModelUnitDto],
+    underlying: &str,
+) -> ApiResult<BTreeMap<String, i32>> {
+    if units.len() > MAX_MODEL_LEGS {
+        return Err(out_of_range(format!(
+            "{} modeled units is more than the {MAX_MODEL_LEGS} a model holds",
+            units.len()
+        )));
+    }
+    let mut netted: BTreeMap<String, i32> = BTreeMap::new();
+    for unit in units {
+        let product = modeled_underlying(Some(&unit.underlying), underlying, "modeled unit")?;
+        if unit.qty == 0 || unit.qty.saturating_abs() > MAX_MODEL_UNITS {
+            return Err(out_of_range(format!(
+                "a modeled quantity of {} is not a whole number of {} between 1 and \
+                 {MAX_MODEL_UNITS} either way",
+                unit.qty,
+                unit_noun(product, 2)
+            )));
+        }
+        // At most 64 × 100,000 either way, so the sum cannot overflow an i32.
+        *netted.entry(product.to_string()).or_default() += unit.qty;
+    }
+    netted.retain(|_, qty| *qty != 0);
+    Ok(netted)
+}
+
+/// What one unit of `underlying` is worth now, to the cent (halves away from
+/// zero): the limit on its order line and the price a commit books it at.
+fn unit_price(valuation: &Valuation<'_>, underlying: &str) -> Option<Decimal> {
+    let level = valuation.unit_value_now(underlying);
+    Decimal::from_f64(level)
+        .filter(|_| level.is_finite())
+        .map(|d| d.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero))
+}
+
 /// Whether the snapshot prices `contract` off its own quote. The same rule
 /// `AppState::set_model_contracts` reports `missing` by: a quote with no mark
 /// solves no IV, so the leg is priced off a neighbour's vol exactly as if it
@@ -933,8 +1010,12 @@ fn is_quoted(priced: &PricedMarket, contract: &OptionContract) -> bool {
 /// opinion of it. A leg with no finite value leaves its order's price out
 /// (`net_price: None`, no `@… LMT`) rather than writing a made-up one.
 ///
+/// Modeled shares are a line of their own each, after the options'; index
+/// units cannot be traded, so each is a sentence in `notes` instead.
+///
 /// No model at all is `{ orders: [], text: "" }` and needs no market; any
-/// leg needs one, with the same 503 as `portfolio` when there is none yet.
+/// leg or unit needs one, with the same 503 as `portfolio` when there is none
+/// yet.
 pub fn model_orders(
     state: &AppState,
     request: &dto::ModelOrdersRequest,
@@ -946,9 +1027,12 @@ pub fn model_orders(
         book.book.valuation_date,
         Expired::Refuse,
     )?;
-    if netted.is_empty() {
+    let units = netted_model_units(&request.model_units, &book.underlying)?;
+    if netted.is_empty() && units.is_empty() {
         return Ok(dto::ModelOrdersResponse {
             orders: Vec::new(),
+            stock_orders: Vec::new(),
+            notes: Vec::new(),
             text: String::new(),
         });
     }
@@ -999,7 +1083,38 @@ pub fn model_orders(
             }
         })
         .collect();
-    Ok(dto::ModelOrdersResponse { orders, text })
+    let mut stock_orders = Vec::new();
+    let mut notes = Vec::new();
+    for (symbol, qty) in units {
+        if is_index(&symbol) {
+            notes.push(format!(
+                "{symbol} units are not tradable: no order line for {qty:+} {symbol}."
+            ));
+            continue;
+        }
+        let price = unit_price(&valuation, &symbol);
+        let order = StockOrder {
+            side: if qty > 0 { Side::Buy } else { Side::Sell },
+            qty: qty.unsigned_abs(),
+            symbol,
+        };
+        let line = tos_format::render_stock(&order, price);
+        text.push_str(&line);
+        text.push('\n');
+        stock_orders.push(dto::StockOrderDto {
+            side: order.side,
+            qty: order.qty,
+            symbol: order.symbol,
+            price: price.map(dto::money),
+            line,
+        });
+    }
+    Ok(dto::ModelOrdersResponse {
+        orders,
+        stock_orders,
+        notes,
+        text,
+    })
 }
 
 /// Register the Model tab's contracts with the quote universe and refresh
@@ -1123,6 +1238,116 @@ pub async fn option_chain(
     })
 }
 
+// -------------------------------------------------------- underlying stats
+
+/// The calendar days [`dto::UnderlyingStats::iv`] is quoted at.
+const STATS_IV_DAYS: u32 = 30;
+/// Expirations nearer than this are left out of it: their vol is mostly the
+/// next few sessions' news.
+const STATS_IV_MIN_DAYS: i64 = 7;
+
+/// `underlying_stats`: a product's day range and 30-day at-the-money vol.
+///
+/// 400 `bad-request` for a product that is not the active group's, 503
+/// `no-market-data` with no snapshot. Anything else that fails leaves its own
+/// fields `null`: the two are fetched side by side and neither waits on, or
+/// fails for, the other.
+pub async fn underlying_stats(
+    state: &AppState,
+    request: dto::UnderlyingStatsRequest,
+) -> ApiResult<dto::UnderlyingStats> {
+    let (book, priced) = state.view();
+    let product = modeled_underlying(request.underlying.as_deref(), &book.underlying, "quote")?;
+    let priced = priced?;
+    let (range, vol) = futures::join!(
+        state.market.day_range(product),
+        thirty_day_iv(state, &priced, product)
+    );
+    // All four or none: half a range beside dashes explains nothing.
+    let range = range.and_then(|r| Some((r.open?, r.high?, r.low?, r.session)));
+    let (iv, iv_expiries, iv_source) = match vol {
+        Some((iv, expiries, source)) => (Some(iv), expiries, Some(source)),
+        None => (None, Vec::new(), None),
+    };
+    Ok(dto::UnderlyingStats {
+        underlying: product.to_string(),
+        as_of: priced.snapshot.as_of,
+        open: range.map(|r| dto::money(r.0)),
+        high: range.map(|r| dto::money(r.1)),
+        low: range.map(|r| dto::money(r.2)),
+        session: range.map(|r| r.3),
+        iv,
+        iv_days: STATS_IV_DAYS,
+        iv_expiries,
+        iv_source,
+    })
+}
+
+/// `product`'s at-the-money vol at [`STATS_IV_DAYS`], the expirations behind
+/// it and the provider that quoted them. `None` for every reason there is
+/// none, with a `debug!` line saying which.
+async fn thirty_day_iv(
+    state: &AppState,
+    priced: &PricedMarket,
+    product: &str,
+) -> Option<(f64, Vec<NaiveDate>, String)> {
+    let instant = state.travelling_at();
+    let listing = state
+        .market
+        .expirations_of(product)
+        .await
+        .inspect_err(|err| tracing::debug!(product, "underlying_stats: no expirations: {err}"))
+        .ok()?;
+    let expiries = iv_expiries(&listing.expirations, state.market.market_date());
+    let quotes = state
+        .market
+        .atm_quotes(product, &expiries)
+        .await
+        .inspect_err(|err| tracing::debug!(product, "underlying_stats: no quotes: {err}"))
+        .ok()?;
+    if state.travelling_at() != instant {
+        // The quotes may be of another instant than the level is.
+        return None;
+    }
+    let vol = constant_maturity_iv(
+        quotes.as_of,
+        product,
+        priced.valuation().unit_value_now(product),
+        &quotes.quotes,
+        &state.params,
+        STATS_IV_DAYS,
+    )?;
+    Some((vol.iv, vol.expiries, quotes.source))
+}
+
+/// The listed expirations either side of [`STATS_IV_DAYS`] from `today`: one
+/// that is exactly there alone, else the last before and the first after,
+/// whichever exist. One entry a date, PM over AM.
+fn iv_expiries(listed: &[ChainExpiry], today: NaiveDate) -> Vec<ChainExpiry> {
+    let mut by_dte: BTreeMap<i64, &ChainExpiry> = BTreeMap::new();
+    for expiry in listed {
+        let dte = expiry.dte(today);
+        if dte < STATS_IV_MIN_DAYS {
+            continue;
+        }
+        let entry = by_dte.entry(dte).or_insert(expiry);
+        if entry.settlement == Settlement::Am && expiry.settlement == Settlement::Pm {
+            *entry = expiry;
+        }
+    }
+    let target = i64::from(STATS_IV_DAYS);
+    if let Some(exact) = by_dte.get(&target) {
+        return vec![(*exact).clone()];
+    }
+    let before = by_dte.range(..target).next_back();
+    let after = by_dte.range(target..).next();
+    before
+        .into_iter()
+        .chain(after)
+        .map(|(_, expiry)| (*expiry).clone())
+        .collect()
+}
+
 // ----------------------------------------------------------- trade source
 
 /// The one body every `/trades/source` verb answers with.
@@ -1194,6 +1419,7 @@ fn fees_from(
     standard: Option<f64>,
     xsp: Option<f64>,
     other: Option<f64>,
+    share: Option<f64>,
 ) -> ApiResult<crate::accounts::Fees> {
     Ok(crate::accounts::Fees {
         fee_per_contract: standard
@@ -1208,6 +1434,10 @@ fn fees_from(
             .map(|f| crate::accounts::fee_from_f64(f, "fee_per_contract_other"))
             .transpose()?
             .unwrap_or(base.fee_per_contract_other),
+        fee_per_share: share
+            .map(crate::accounts::share_fee_from_f64)
+            .transpose()?
+            .unwrap_or(base.fee_per_share),
     })
 }
 
@@ -1221,6 +1451,7 @@ pub async fn create_account(
         request.fee_per_contract,
         request.fee_per_contract_xsp,
         request.fee_per_contract_other,
+        request.fee_per_share,
     )?;
     // A persisted fact about the present, never the travelled-to instant.
     let created =
@@ -1266,6 +1497,7 @@ pub fn update_account(
         request.fee_per_contract,
         request.fee_per_contract_xsp,
         request.fee_per_contract_other,
+        request.fee_per_share,
     )?;
     crate::accounts::update(
         &state.state_dir(),
@@ -1348,7 +1580,21 @@ const MAX_COMMIT_TRADES: usize = 64;
 /// The largest price a commit will write.
 const MAX_COMMIT_PRICE: Decimal = Decimal::from_parts(100_000, 0, 0, false, 0);
 
-/// Book the model legs into the active model account as if they had been
+/// A commit's price as the file can hold it: 0 to [`MAX_COMMIT_PRICE`], at
+/// most 4 decimals.
+fn commit_price(raw: f64) -> ApiResult<Decimal> {
+    Decimal::from_f64(raw)
+        .filter(|_| raw.is_finite())
+        .map(|d| d.normalize())
+        .filter(|d| *d >= Decimal::ZERO && *d <= MAX_COMMIT_PRICE && d.scale() <= 4)
+        .ok_or_else(|| {
+            out_of_range(format!(
+                "a price of {raw} is not between 0 and {MAX_COMMIT_PRICE} with at most 4 decimals"
+            ))
+        })
+}
+
+/// Book the model legs and units into the active model account as if they had been
 /// traded now — `commit_model`. See `docs/IPC.md` for the order the checks
 /// run in, which this follows.
 ///
@@ -1380,11 +1626,21 @@ pub async fn commit_model(
             qty: leg.qty,
         })
         .collect();
-    let netted = netted_model_legs(&model_legs, &active, today, Expired::Allow)?;
-    let mut given: BTreeMap<OptionContract, Option<f64>> = BTreeMap::new();
+    let model_units: Vec<dto::ModelUnitDto> = request
+        .units
+        .iter()
+        .map(|unit| dto::ModelUnitDto {
+            underlying: unit.underlying.clone(),
+            qty: unit.qty,
+        })
+        .collect();
+    let netted_legs = netted_model_legs(&model_legs, &active, today, Expired::Allow)?;
+    let netted_units = netted_model_units(&model_units, &active)?;
+    // What the request asks a price for, in its own order.
+    let mut asked: Vec<(Instrument, Option<f64>)> = Vec::new();
     for leg in &request.legs {
         let contract = contract_of(&leg.contract, &active, today, Expired::Allow)?;
-        if !netted.contains_key(&contract) {
+        if !netted_legs.contains_key(&contract) {
             continue;
         }
         if contract.multiplier != 100 {
@@ -1394,43 +1650,57 @@ pub async fn commit_model(
                 contract.multiplier
             )));
         }
-        match given.get(&contract) {
+        asked.push((contract.into(), leg.price));
+    }
+    asked.extend(
+        request
+            .units
+            .iter()
+            .filter(|unit| netted_units.contains_key(&unit.underlying))
+            .map(|unit| (Instrument::Units(unit.underlying.clone()), unit.price)),
+    );
+    let mut given: BTreeMap<Instrument, Option<f64>> = BTreeMap::new();
+    for (instrument, price) in asked {
+        match given.get(&instrument) {
             None => {
-                given.insert(contract, leg.price);
+                given.insert(instrument, price);
             }
-            Some(first) if *first == leg.price => {}
+            Some(first) if *first == price => {}
             Some(_) => {
                 return Err(invalid_commit(format!(
                     "{} has two different prices; give it one",
-                    contract.to_tos_code()
+                    instrument.code()
                 )));
             }
         }
     }
+    let netted: Vec<(Instrument, i32)> = netted_legs
+        .into_iter()
+        .map(|(contract, qty)| (contract.into(), qty))
+        .chain(
+            netted_units
+                .into_iter()
+                .map(|(symbol, qty)| (Instrument::Units(symbol), qty)),
+        )
+        .collect();
     if netted.is_empty() {
-        return Err(invalid_commit("nothing to commit: the legs net to nothing"));
+        return Err(invalid_commit(if request.units.is_empty() {
+            "nothing to commit: the legs net to nothing"
+        } else {
+            "nothing to commit: the legs and units net to nothing"
+        }));
     }
     let mut legs: Vec<JobLeg> = Vec::with_capacity(netted.len());
-    for (contract, qty) in &netted {
-        let price = match given.get(contract).copied().flatten() {
-            None => None,
-            Some(raw) => {
-                let price = Decimal::from_f64(raw)
-                    .filter(|_| raw.is_finite())
-                    .map(|d| d.normalize())
-                    .filter(|d| *d >= Decimal::ZERO && *d <= MAX_COMMIT_PRICE && d.scale() <= 4)
-                    .ok_or_else(|| {
-                        out_of_range(format!(
-                            "a price of {raw} is not between 0 and {MAX_COMMIT_PRICE} with at \
-                             most 4 decimals"
-                        ))
-                    })?;
-                Some(price)
-            }
-        };
+    for (contract, qty) in netted {
+        let price = given
+            .get(&contract)
+            .copied()
+            .flatten()
+            .map(commit_price)
+            .transpose()?;
         legs.push(JobLeg {
-            contract: contract.clone(),
-            qty: *qty,
+            contract,
+            qty,
             price,
         });
     }
@@ -1486,17 +1756,29 @@ pub async fn commit_model(
 /// expiry, else against the current level), to at most 4 decimals (the
 /// most a given price may carry). When no level at all is known there is
 /// nothing to record and the leg is `commit-unpriced`.
+///
+/// Units of the underlying: their level now ([`unit_price`]).
 fn default_prices(
     state: &AppState,
-    contracts: &[OptionContract],
+    instruments: &[Instrument],
     today: NaiveDate,
 ) -> ApiResult<Vec<(Decimal, dto::CommitPriceSource)>> {
     let priced = state.priced()?;
     let valuation = priced.valuation();
     let mut unpriced: Vec<String> = Vec::new();
     let mut unsettled: Vec<String> = Vec::new();
-    let mut prices: Vec<(Decimal, dto::CommitPriceSource)> = Vec::with_capacity(contracts.len());
-    for contract in contracts {
+    let mut prices: Vec<(Decimal, dto::CommitPriceSource)> = Vec::with_capacity(instruments.len());
+    for instrument in instruments {
+        let contract = match instrument {
+            Instrument::Option(contract) => contract,
+            Instrument::Units(symbol) => {
+                match unit_price(&valuation, symbol) {
+                    Some(price) => prices.push((price, dto::CommitPriceSource::Mark)),
+                    None => unpriced.push(symbol.clone()),
+                }
+                continue;
+            }
+        };
         if wingspan_core::commit::is_expired(contract, today) {
             match priced.settlement(contract) {
                 Some(settled) => prices.push((
@@ -1527,9 +1809,9 @@ fn default_prices(
             None => unpriced.push(contract.to_tos_code()),
         }
     }
-    let active = contracts
+    let active = instruments
         .first()
-        .map_or("", |contract| group_of(&contract.underlying));
+        .map_or("", |instrument| group_of(instrument.underlying()));
     let mut problems: Vec<String> = Vec::new();
     if !unpriced.is_empty() {
         problems.push(format!(
@@ -1574,11 +1856,25 @@ fn commit_response(done: &CommitDone) -> dto::CommitModelResponse {
         legs: done
             .priced
             .iter()
-            .map(|(leg, source)| dto::CommitPricedLegDto {
-                contract: dto::ContractDto::of(&leg.contract),
-                qty: leg.qty,
-                price: dto::money(leg.price),
-                price_source: *source,
+            .filter_map(|(leg, source)| {
+                Some(dto::CommitPricedLegDto {
+                    contract: dto::ContractDto::of(leg.contract.as_option()?),
+                    qty: leg.qty,
+                    price: dto::money(leg.price),
+                    price_source: *source,
+                })
+            })
+            .collect(),
+        units: done
+            .priced
+            .iter()
+            .filter_map(|(leg, source)| {
+                Some(dto::CommitPricedUnitDto {
+                    underlying: leg.contract.as_units()?.to_string(),
+                    qty: leg.qty,
+                    price: dto::money(leg.price),
+                    price_source: *source,
+                })
             })
             .collect(),
         lines: plan
@@ -1696,6 +1992,58 @@ pub fn source_problem(err: &SourceError) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wingspan_marketdata::ExpiryKind;
+
+    #[test]
+    fn the_thirty_day_vol_is_read_from_the_expirations_either_side() {
+        let today = NaiveDate::from_ymd_opt(2026, 8, 31).unwrap();
+        let listed = |entries: &[(i64, &str)]| -> Vec<(i64, String)> {
+            let all: Vec<ChainExpiry> = entries
+                .iter()
+                .map(|(dte, root)| ChainExpiry {
+                    expiry: today + chrono::Duration::days(*dte),
+                    root: (*root).to_string(),
+                    settlement: if *root == "SPX" {
+                        Settlement::Am
+                    } else {
+                        Settlement::Pm
+                    },
+                    kind: ExpiryKind::Unknown,
+                })
+                .collect();
+            iv_expiries(&all, today)
+                .iter()
+                .map(|e| (e.dte(today), e.root.clone()))
+                .collect()
+        };
+        let want = |entries: &[(i64, &str)]| -> Vec<(i64, String)> {
+            entries
+                .iter()
+                .map(|(d, r)| (*d, (*r).to_string()))
+                .collect()
+        };
+        let weekly = [
+            (1, "SPXW"),
+            (18, "SPX"),
+            (25, "SPXW"),
+            (32, "SPXW"),
+            (39, "SPXW"),
+        ];
+        assert_eq!(listed(&weekly), want(&[(25, "SPXW"), (32, "SPXW")]));
+        // Exactly there: alone. PM over AM on one date, whichever is first.
+        assert_eq!(
+            listed(&[(25, "SPXW"), (30, "SPX"), (30, "SPXW"), (32, "SPXW")]),
+            want(&[(30, "SPXW")])
+        );
+        assert_eq!(
+            listed(&[(18, "SPXW"), (18, "SPX"), (46, "SPX")]),
+            want(&[(18, "SPXW"), (46, "SPX")])
+        );
+        // One side only, and nothing inside a week.
+        assert_eq!(listed(&[(3, "SPXW"), (46, "SPX")]), want(&[(46, "SPX")]));
+        assert_eq!(listed(&[(6, "SPXW")]), want(&[]));
+        assert_eq!(listed(&[(7, "SPXW")]), want(&[(7, "SPXW")]));
+    }
 
     #[test]
     fn a_graph_bigger_than_the_screen_is_refused_with_a_sentence() {

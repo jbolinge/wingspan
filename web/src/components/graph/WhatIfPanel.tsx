@@ -3,7 +3,7 @@
 
 import { useState } from 'react'
 import { useWhatIf } from '../../api/queries'
-import type { Greeks, IsoDate, ModelLeg } from '../../api/types'
+import type { Greeks, IsoDate, ModelLeg, ModelUnit } from '../../api/types'
 import { formatDate, todayIso } from '../../lib/dates'
 import { fmtGreek, fmtNumber, fmtPnl, pnlColorClass } from '../../lib/format'
 import { buildWhatIfRequest } from '../../lib/graphRequest'
@@ -52,6 +52,7 @@ export const WHAT_IF_TODAY_EXPIRY_NOTE =
 export function WhatIfPanel({
   selected,
   modelLegs = [],
+  modelUnits = [],
   spot,
   baseline,
   today: serverToday,
@@ -60,6 +61,8 @@ export function WhatIfPanel({
   selected: string[]
   /** The modeled legs the graph draws, so the answer is for the same position. */
   modelLegs?: ModelLeg[]
+  /** The modeled shares / units drawn with them. */
+  modelUnits?: ModelUnit[]
   spot: number | null
   baseline: { pnl: number; greeks: Greeks } | null
   /** The server's date (the T+0 line's); the browser's day only until a
@@ -81,7 +84,7 @@ export function WhatIfPanel({
   const sliderMax = spot ? (small ? Math.ceil(spot * 1.2) : spot * 1.2) : 100
   const today = serverToday ?? todayIso()
 
-  const request = buildWhatIfRequest(selected, graph, spot, modelLegs, today)
+  const request = buildWhatIfRequest(selected, graph, spot, modelLegs, today, modelUnits)
   const query = useWhatIf(request, whatIf.enabled)
   const price = whatIf.price ?? graph.spotOverride ?? spot
   const result = query.data ?? null
@@ -225,7 +228,9 @@ export function WhatIfPanel({
               </>
             ) : (
               <span className="text-muted">
-                {selected.length === 0 && modelLegs.length === 0 ? 'Select at least one trade.' : 'Computing…'}
+                {selected.length === 0 && modelLegs.length === 0 && modelUnits.length === 0
+                  ? 'Select at least one trade.'
+                  : 'Computing…'}
               </span>
             )}
           </div>

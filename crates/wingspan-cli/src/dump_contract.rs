@@ -51,9 +51,9 @@ use wingspan_pricing::PriceRange;
 
 use crate::cli::DumpContractArgs;
 use wingspan_app::dto::{
-    ChainExpirationsRequest, ModelContractDto, ModelLegDto, ModelOrdersRequest, OptionChainRequest,
-    PortfolioRequest, RightDto, RiskGraphRequest, SetModelContractsRequest, SetUnderlyingRequest,
-    SettlementDto, WhatIfRequest,
+    ChainExpirationsRequest, ModelContractDto, ModelLegDto, ModelOrdersRequest, ModelUnitDto,
+    OptionChainRequest, PortfolioRequest, RightDto, RiskGraphRequest, SetModelContractsRequest,
+    SetUnderlyingRequest, SettlementDto, UnderlyingStatsRequest, WhatIfRequest,
 };
 use wingspan_app::error::ApiResult;
 use wingspan_app::service;
@@ -138,7 +138,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
     }
 
     // Ownership is settled first, before the book is loaded and long before
-    // a byte lands in `--out`: this command rewrites twenty-eight fixed
+    // a byte lands in `--out`: this command rewrites thirty-three fixed
     // filenames and deletes the leftovers of a previous dump, and neither
     // may happen in a directory that is not ours.
     prepare_out_dir(&args.out)?;
@@ -194,6 +194,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
         spot_override: None,
         include_realized: true,
         model_legs: Vec::new(),
+        model_units: Vec::new(),
     };
     let risk_graph_whole_book = RiskGraphRequest {
         trade_ids: Vec::new(),
@@ -214,6 +215,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
         // The SPA's default (`dto::WhatIfRequest`'s serde default: `yes()`).
         include_realized: true,
         model_legs: Vec::new(),
+        model_units: Vec::new(),
         vol_shift_by_expiry: BTreeMap::new(),
     };
     // The Model tab's fixed ticket: a 7500/7400 bull put spread sold on the
@@ -261,6 +263,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
     let portfolio_model = PortfolioRequest {
         ids: Vec::new(),
         model_legs: model_legs(),
+        model_units: Vec::new(),
     };
     // The chain answers come first among the async calls, before `reload`:
     // they go straight through the providers (the CLI has no refresh loop to
@@ -398,6 +401,7 @@ pub async fn run(args: &DumpContractArgs) -> anyhow::Result<ExitCode> {
             &state,
             &ModelOrdersRequest {
                 model_legs: orders_legs(),
+                model_units: Vec::new(),
             },
         ))?,
     ));
@@ -489,6 +493,7 @@ async fn equity_entries(state: &AppState) -> anyhow::Result<Vec<(&'static str, V
                     spot_override: None,
                     include_realized: true,
                     model_legs: Vec::new(),
+                    model_units: Vec::new(),
                 },
             ))?,
         ),
@@ -512,10 +517,47 @@ async fn equity_entries(state: &AppState) -> anyhow::Result<Vec<(&'static str, V
         "model_orders_equity.json",
         dump(service::model_orders(
             state,
-            &ModelOrdersRequest { model_legs: ticket },
+            &ModelOrdersRequest {
+                model_legs: ticket,
+                model_units: Vec::new(),
+            },
         ))?,
     ));
+    entries.extend(units_entries(state).await?);
     Ok(entries)
+}
+
+/// The answers about units of the underlying, on [`EQUITY`]: its stats, and a
+/// covered call.
+async fn units_entries(state: &AppState) -> anyhow::Result<Vec<(&'static str, Value)>> {
+    let units = vec![ModelUnitDto {
+        underlying: EQUITY.to_string(),
+        qty: 100,
+    }];
+    let call = vec![pm_leg(EQUITY, MODEL_EXPIRY, 200.0, RightDto::Call, -1)];
+    register_model(state, call.iter().map(|leg| leg.contract.clone()).collect()).await?;
+    let stats = service::underlying_stats(state, UnderlyingStatsRequest::default()).await;
+    let graph = service::risk_graph(
+        state,
+        RiskGraphRequest {
+            points: Some(241),
+            model_legs: call.clone(),
+            model_units: units.clone(),
+            ..RiskGraphRequest::default()
+        },
+    );
+    let orders = service::model_orders(
+        state,
+        &ModelOrdersRequest {
+            model_legs: call,
+            model_units: units,
+        },
+    );
+    Ok(vec![
+        ("underlying_stats.json", dump(stats)?),
+        ("risk_graph_units.json", dump(graph)?),
+        ("model_orders_units.json", dump(orders)?),
+    ])
 }
 
 /// One modeled leg on an SPX monthly (AM) contract, in the request shape.
@@ -589,7 +631,7 @@ fn to_value<T: Serialize>(v: &T) -> anyhow::Result<Value> {
 /// Create `--out` if it is missing, prove it is ours, and only then mark it.
 ///
 /// `--out` is a path a human typed, and this command is destructive twice
-/// over: it overwrites twenty-eight fixed filenames — `config.json`,
+/// over: it overwrites thirty-three fixed filenames — `config.json`,
 /// `health.json`, `trades.json` are among the commonest names there are —
 /// and it deletes the `*.json` a previous dump left behind. R2's rule (never
 /// destroy a byte the user did not ask us to) covers both, so ownership is
@@ -757,7 +799,7 @@ mod tests {
 
     /// The gate is a precondition of *writing*, not merely of deleting. A
     /// directory whose only file is the user's own `config.json` — one of
-    /// the twenty-eight names this command writes — is refused with its bytes
+    /// the thirty-three names this command writes — is refused with its bytes
     /// intact, and no marker is planted, so the refusal cannot be undone by
     /// the very run it refused.
     #[test]

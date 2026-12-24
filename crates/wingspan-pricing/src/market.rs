@@ -102,6 +102,9 @@ pub struct Market {
     /// (`XSP`); empty when the snapshot has no quotes on one, and then every
     /// number is the proxy's.
     pub products: BTreeMap<String, ProductMarket>,
+    /// The snapshot's own levels of the proxied products (`XSP`), for valuing
+    /// units of them; empty when no provider gave one.
+    pub unit_levels: BTreeMap<String, f64>,
 }
 
 impl Market {
@@ -165,6 +168,15 @@ impl Market {
             products.insert(symbol.to_string(), product);
         }
 
+        let unit_levels = snapshot
+            .product_spots
+            .iter()
+            .filter_map(|quote| {
+                let level = quote.last.to_f64()?;
+                (level.is_finite() && level > 0.0).then(|| (quote.symbol.clone(), level))
+            })
+            .collect();
+
         Ok(Self {
             as_of: snapshot.as_of,
             spot,
@@ -174,6 +186,7 @@ impl Market {
             settled: SettledMarks::from_quotes(snapshot.as_of, &snapshot.quotes),
             warnings,
             products,
+            unit_levels,
         })
     }
 
@@ -189,6 +202,7 @@ impl Market {
         )
         .with_settlements(&self.settled)
         .with_products(&self.products)
+        .with_unit_levels(&self.unit_levels)
     }
 
     /// Everything the API's `Leg` object needs from the models.

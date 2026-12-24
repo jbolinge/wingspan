@@ -130,7 +130,7 @@ impl Row {
             trade: self.trade,
             instance_no: self.instance_no,
             instance: self.instance,
-            contract: self.contract,
+            contract: self.contract.into(),
             qty: self.qty,
             opened_on: self.opened_on,
             open_price: self.open_price,
@@ -710,4 +710,162 @@ fn a_split_name_that_is_taken_is_disambiguated() {
         ])
     );
     assert!(warnings.iter().any(|w| w.code() == "duplicate_trade_id"));
+}
+
+// ------------------------------------------------ units of the underlying
+
+/// Assemble the rows of a CSV as of `today`; nothing may be skipped.
+fn assemble_csv(
+    body: &str,
+    today: NaiveDate,
+) -> (Vec<AssembledTrade>, Vec<wingspan_core::Warning>) {
+    use wingspan_core::sheet::{parse_csv, RowOrigin};
+    let text = format!("{}\n{body}", wingspan_core::commit::CANONICAL_HEADER);
+    let (rows, summary, warnings) = parse_csv(&text, RowOrigin::Csv);
+    assert_eq!(summary.rows_skipped, 0, "{warnings:?}");
+    legs::assemble(rows, &info(), today)
+}
+
+fn table(marks: &[(&str, Decimal)]) -> MarkTable {
+    marks.iter().map(|(s, m)| ((*s).to_string(), *m)).collect()
+}
+
+const COVERED_CALL: &str = "\
+3,AAPL cc,,BUY,100,2026-12-23,343.50,,,,Open,0.00,,AAPL,,AAPL cc 2026-12-23\n\
+3,AAPL cc,,SELL,1,2026-12-23,4.20,,,,Open,0.65,2027-01-15,AAPL270115C360,,AAPL cc 2026-12-23\n";
+
+#[test]
+fn a_covered_call_is_one_trade_with_shares_beside_its_leg() {
+    let (trades, warnings) = assemble_csv(COVERED_CALL, d(2026, 12, 23));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(trades.len(), 1);
+    let p = &trades[0].position;
+    assert_eq!((p.legs.len(), p.units.len()), (1, 1));
+    assert_eq!(p.units[0].underlying, "AAPL");
+    assert_eq!(p.units[0].qty, 100);
+    assert_eq!(p.units[0].avg_cost, Some(dec!(343.50)));
+    assert_eq!(p.structure, "100x AAPL shares · -1x AAPL 360C JAN27");
+    assert_eq!(p.net_cash_flow, dec!(-33930));
+    assert_eq!(p.dte, Some(23), "the option's, not the shares'");
+
+    let pnl = p.pnl(&table(&[
+        ("AAPL", dec!(345.10)),
+        ("AAPL270115C360", dec!(4.00)),
+    ]));
+    assert_eq!(pnl.value, dec!(34110));
+    assert_eq!(pnl.open, dec!(180));
+    assert_eq!(pnl.total, dec!(179.35));
+    // With no mark a unit is worth what it cost, and says so.
+    let unmarked = p.pnl(&table(&[("AAPL270115C360", dec!(4.20))]));
+    assert_eq!(unmarked.open, Decimal::ZERO);
+    assert_eq!(unmarked.unpriced, vec!["AAPL"]);
+}
+
+#[test]
+fn a_covered_call_whose_call_expired_stays_open_on_its_shares() {
+    let (trades, _) = assemble_csv(COVERED_CALL, d(2027, 1, 19));
+    let t = &trades[0];
+    assert_eq!(t.trade.status, TradeStatus::Open);
+    assert_eq!(t.trade.closed_on, None);
+    assert!(t.position.legs.is_empty());
+    assert_eq!(t.position.expired_legs.len(), 1);
+    assert_eq!(t.position.units[0].qty, 100);
+    assert_eq!(t.position.dte, None);
+    assert_eq!(t.position.dit, 27, "still counting");
+}
+
+#[test]
+fn a_closed_share_trade_banks_its_result() {
+    let (trades, warnings) = assemble_csv(
+        "1,S,,BUY,100,2026-12-01,340,2026-12-10,343.50,,Closed,1.00,,AAPL,,S 2026-12-01\n",
+        d(2026, 12, 23),
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let p = &trades[0].position;
+    assert_eq!(trades[0].trade.status, TradeStatus::Closed);
+    assert!(p.units.is_empty() && p.legs.is_empty());
+    assert_eq!(p.realized, dec!(350));
+    assert_eq!(p.cost_basis, dec!(34000));
+    let pnl = p.pnl(&MarkTable::default());
+    assert_eq!((pnl.open, pnl.total), (Decimal::ZERO, dec!(349)));
+}
+
+#[test]
+fn units_average_their_cost_through_zero() {
+    use wingspan_core::contract::Instrument;
+    use wingspan_core::legs::{LegEvent, Phase};
+    use wingspan_core::order::Fees;
+    use wingspan_core::{Trade, TradePosition};
+    let event = |qty, price, day, phase| LegEvent {
+        contract: Instrument::units("AAPL").unwrap(),
+        qty,
+        price: Some(price),
+        date: d(2026, 12, day),
+        phase,
+        at: None,
+        row: 1,
+    };
+    let trade = Trade {
+        id: "s".into(),
+        name: "S".into(),
+        opened_on: d(2026, 12, 1),
+        closed_on: None,
+        status: TradeStatus::Open,
+        source_path: std::path::PathBuf::new(),
+        orders: Vec::new(),
+    };
+    let events = [
+        event(100, dec!(10), 1, Phase::Open),
+        event(100, dec!(14), 2, Phase::Open),
+        event(-250, dec!(15), 3, Phase::Close),
+    ];
+    let (p, _) = TradePosition::from_events(&trade, &events, Fees::default(), d(2026, 12, 5));
+    // 200 bought at an average of 12, all sold at 15; 50 short from 15.
+    assert_eq!(p.realized, dec!(600));
+    assert_eq!(p.units[0].qty, -50);
+    assert_eq!(p.units[0].avg_cost, Some(dec!(15)));
+    let pnl = p.pnl(&table(&[("AAPL", dec!(13))]));
+    assert_eq!((pnl.open, pnl.total), (dec!(100), dec!(700)));
+}
+
+#[test]
+fn a_closed_trade_still_holding_units_is_warned_about() {
+    use wingspan_core::order::Fees;
+    use wingspan_core::TradePosition;
+    let (trades, _) = assemble_csv(COVERED_CALL, d(2026, 12, 23));
+    let mut trade = trades[0].trade.clone();
+    trade.status = TradeStatus::Closed;
+    let event = wingspan_core::legs::LegEvent {
+        contract: wingspan_core::contract::Instrument::units("AAPL").unwrap(),
+        qty: 5,
+        price: Some(dec!(1)),
+        date: d(2026, 12, 23),
+        phase: wingspan_core::legs::Phase::Open,
+        at: None,
+        row: 1,
+    };
+    let (_, warnings) =
+        TradePosition::from_events(&trade, &[event], Fees::default(), d(2026, 12, 23));
+    assert!(matches!(
+        &warnings[..],
+        [wingspan_core::Warning::ClosedTradeHasOpenLegs { contracts, .. }] if contracts == &["AAPL"]
+    ));
+}
+
+#[test]
+fn xsp_units_join_an_spx_trade_and_shares_split_off() {
+    let (trades, _) = assemble_csv(
+        "1,H,,SELL,1,2026-12-01,10,,,,Open,0,2027-02-19,SPX270219P6000,,H 2026-12-01\n\
+         1,H,,BUY,5,2026-12-01,775,,,,Open,0,,XSP,,H 2026-12-01\n\
+         1,H,,BUY,10,2026-12-01,343,,,,Open,0,,AAPL,,H 2026-12-01\n",
+        d(2026, 12, 23),
+    );
+    let names: Vec<&str> = trades.iter().map(|t| t.trade.name.as_str()).collect();
+    assert_eq!(names, ["H", "H (AAPL)"]);
+    assert_eq!(trades[0].position.units[0].underlying, "XSP");
+    assert_eq!(
+        trades[0].position.structure,
+        "5x XSP units · -1x 6000P FEB27"
+    );
+    assert_eq!(trades[1].position.dte, None);
 }

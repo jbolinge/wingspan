@@ -50,7 +50,7 @@ fn row(trade: &str, n: u64, contract: OptionContract, qty: i32, opened: NaiveDat
         trade: trade.to_string(),
         instance_no: None,
         instance: Some(opened),
-        contract,
+        contract: contract.into(),
         qty,
         opened_on: Some(opened),
         open_price: Some(dec!(10)),

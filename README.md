@@ -25,7 +25,8 @@ your machine except the market-data and sheet requests you configure.
   symbol you hold on Positions, and the whole app moves to it: trades, chain,
   model, risk graph. One symbol at a time; each keeps its own model and graph
   window. Stock options are American-style and are priced as European: early
-  exercise, discrete dividends and assignment are not modeled. VIX, futures
+  exercise, discrete dividends and assignment are not modeled (an expired
+  covered call settles in cash and leaves the shares). VIX, futures
   options and adjusted contracts are not supported.
 - **Risk graph** — the expiration line plus a T+x ladder (one click adds
   T+60, on the nearest trading day), breakevens,
@@ -39,9 +40,12 @@ your machine except the market-data and sheet requests you configure.
   a quantity into any contract to add it to the risk graph at today's mark —
   or click its ask to buy one and its bid to sell one — drag it to another
   strike, and see the position as it stands ghosted
-  behind the model. The ticket shows Model / Position / Total greeks and
+  behind the model. A row for the **underlying** above the chain shows its
+  price, change, open/high/low and 30-day implied vol, and takes a quantity
+  too: shares of a stock, for a covered call or a stock hedge, or units of the
+  index, one delta each. The ticket shows Model / Position / Total greeks and
   writes the model out as thinkorswim order lines you can copy — an XSP
-  leg's line says `XSP`. **Setup** buttons (M200 CD, M200 CDS, STT; SPX and XSP only) build a
+  leg's line says `XSP`, shares get a line of their own. **Setup** buttons (M200 CD, M200 CDS, STT; SPX and XSP only) build a
   named trade from the chain in one click: each leg fitted to its target
   delta, a balanced butterfly's wings kept equal, the expirations nearest
   the plan's DTE and of the kind it allows — ready for the risk graph and
@@ -53,7 +57,7 @@ your machine except the market-data and sheet requests you configure.
   **live** account (tagged *live trades*): it tracks the real brokerage
   account and Wingspan never writes to it. **New account…** creates a
   **model** account — a CSV Wingspan keeps in its own state folder, with
-  its own per-contract fees — where you can trade ideas and track them
+  its own per-contract and per-share fees — where you can trade ideas and track them
   over time. On the Model tab, **Commit** books the modeled legs into the
   active model account as if they had been filled now (at the mark, or a
   price you type), closing against the selected trades first; it is

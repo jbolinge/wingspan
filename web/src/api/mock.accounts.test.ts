@@ -66,6 +66,7 @@ describe('mock accounts', () => {
       fee_per_contract: 1.26,
       fee_per_contract_xsp: 1.26,
       fee_per_contract_other: 0.65,
+      fee_per_share: 0,
     })
   })
 
@@ -74,7 +75,7 @@ describe('mock accounts', () => {
     expect(r.account.id).toBe('iron-fly-lab')
     // An omitted XSP fee is the built-in default — it does not follow the
     // SPX fee given beside it.
-    expect(r.account.fees).toEqual({ fee_per_contract: 0.5, fee_per_contract_xsp: 1.26, fee_per_contract_other: 0.65 })
+    expect(r.account.fees).toEqual({ fee_per_contract: 0.5, fee_per_contract_xsp: 1.26, fee_per_contract_other: 0.65, fee_per_share: 0 })
     expect(r.trade_source?.account).toEqual({
       id: 'iron-fly-lab',
       name: 'Iron Fly Lab',

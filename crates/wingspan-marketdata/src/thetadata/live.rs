@@ -6,7 +6,7 @@
 //! the greeks (when asked for at all) ride beside them one per group. The
 //! groups run in parallel, bounded by the client's semaphore.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
@@ -31,7 +31,7 @@ use super::{
 };
 use crate::error::{MarketDataError, Result};
 use crate::provider::THETADATA;
-use crate::source::{mark_of, ChainExpiry, ExpiryKind, OptionQuoteSource, SpotSource};
+use crate::source::{mark_of, ChainExpiry, DayRange, ExpiryKind, OptionQuoteSource, SpotSource};
 
 /// When the vendor generates a session's end-of-day report, New
 /// York time (RESEARCH §5). Before it, today's "close" — if the terminal
@@ -493,18 +493,28 @@ impl ThetaData {
     }
 
     /// One group's quotes: one whole-expiry snapshot, filtered to `wanted`,
-    /// plus the greeks in `thetadata` mode.
+    /// plus the greeks in `thetadata` mode — unless every contract wanted is
+    /// `parity_only`, whose greeks nobody reads.
     async fn quote_group(
         &self,
         root: &str,
         expiry: NaiveDate,
         wanted: &Wanted,
+        parity_only: &BTreeSet<OptionContract>,
     ) -> Result<Vec<OptionQuote>> {
+        let shown = wanted.values().flatten().any(|c| !parity_only.contains(c));
         let quotes = self.contract_rows::<QuoteRow>(
             Endpoint::OptionSnapshotQuote,
             Query::new().symbol(root).expiration(expiry),
         );
-        let greeks = self.greeks_for(GreeksCall::Snapshot, root, expiry, None);
+        let greeks = async {
+            if shown {
+                self.greeks_for(GreeksCall::Snapshot, root, expiry, None)
+                    .await
+            } else {
+                GreeksByStrike::new()
+            }
+        };
         let (entries, greeks) = futures::join!(quotes, greeks);
         let entries = entries?;
         let mut out = Vec::new();
@@ -525,7 +535,11 @@ impl ThetaData {
         Ok(out)
     }
 
-    async fn quotes_inner(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>> {
+    async fn quotes_inner(
+        &self,
+        contracts: &[OptionContract],
+        parity_only: &BTreeSet<OptionContract>,
+    ) -> Result<Vec<OptionQuote>> {
         let today = market_date(self.clock.now());
         let mut groups: BTreeMap<(String, NaiveDate), Wanted> = BTreeMap::new();
         for contract in contracts.iter().filter(|c| Self::quotable(c, today)) {
@@ -538,12 +552,11 @@ impl ThetaData {
                 same.push(contract.clone());
             }
         }
-        let answers = join_all(
-            groups
-                .iter()
-                .map(|((root, expiry), wanted)| self.quote_group(root, *expiry, wanted)),
-        )
-        .await;
+        let answers =
+            join_all(groups.iter().map(|((root, expiry), wanted)| {
+                self.quote_group(root, *expiry, wanted, parity_only)
+            }))
+            .await;
         // XSP can always be priced off its SPXW proxy, so inside a request
         // for something else its failure costs only its own quotes.
         let main = Self::has_main_contract(groups.values());
@@ -831,6 +844,21 @@ impl ThetaData {
             as_of,
         })
     }
+
+    /// An index's open, high and low. Nothing here is recorded in the status:
+    /// a plan without it costs three dashes, not the provider's health.
+    async fn index_day_range(&self, underlying: &str) -> Result<DayRange> {
+        let rows: Vec<OhlcRow> = self
+            .rows(Endpoint::IndexSnapshotOhlc, Query::new().symbol(underlying))
+            .await?;
+        rows.iter()
+            .max_by_key(|row| row.timestamp)
+            .and_then(OhlcRow::day_range)
+            .ok_or_else(|| MarketDataError::NoData {
+                provider: THETADATA,
+                detail: format!("the {underlying} day range"),
+            })
+    }
 }
 
 #[async_trait]
@@ -859,6 +887,14 @@ impl SpotSource for ThetaData {
         result.map(|(quote, _)| quote)
     }
 
+    async fn day_range(&self, underlying: &str) -> Result<DayRange> {
+        if is_index(underlying) {
+            self.index_day_range(underlying).await
+        } else {
+            self.stock_day_range(underlying)
+        }
+    }
+
     fn health(&self) -> Health {
         self.status().health()
     }
@@ -871,10 +907,18 @@ impl OptionQuoteSource for ThetaData {
     }
 
     async fn quotes(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>> {
+        self.quotes_for(contracts, &BTreeSet::new()).await
+    }
+
+    async fn quotes_for(
+        &self,
+        contracts: &[OptionContract],
+        parity_only: &BTreeSet<OptionContract>,
+    ) -> Result<Vec<OptionQuote>> {
         if contracts.is_empty() {
             return Ok(Vec::new());
         }
-        let result = self.quotes_inner(contracts).await;
+        let result = self.quotes_inner(contracts, parity_only).await;
         self.record_options(result.as_ref().map(|_| ()));
         result
     }

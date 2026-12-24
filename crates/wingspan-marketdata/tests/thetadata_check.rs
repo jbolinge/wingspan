@@ -90,7 +90,7 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
             "one contract's quote at 12:00 on 2026-08-28 (timing), SPXW 2026-09-04 7750 call",
             "one contract's historical greeks at 12:00 on 2026-08-28 (timing), SPXW 2026-09-04 \
              7750 call",
-            // 30–38, optional: XSP on its own, and a stock.
+            // 30–40, optional: XSP on its own, a stock, and the day ranges.
             "XSP live price",
             "XSP expirations",
             "option quotes, XSP 2026-09-08",
@@ -100,6 +100,8 @@ async fn options_standard_passes_every_required_check_and_fails_only_greeks_all(
             "AAPL quote at 12:00 on 2026-08-28",
             "option quotes, AAPL 2026-09-18",
             "AAPL last trade, venue utp_cta",
+            "SPX day range",
+            "XSP day range",
         ]
     );
     for (i, check) in report.checks.iter().enumerate() {
@@ -290,6 +292,15 @@ async fn the_optional_checks_show_what_the_known_unknowns_turn_on() {
     assert_eq!(
         check(&report, "SPX at 11:59 on 2026-08-31").query,
         "symbol=SPX&start_date=20260831&end_date=20260831&time_of_day=11:59:00.000&format=json"
+    );
+    // The day range, as the terminal says it.
+    let range = check(&report, "XSP day range");
+    assert_eq!(range.query, "symbol=XSP&format=json");
+    let detail = range.detail.as_deref().unwrap();
+    assert!(
+        detail.starts_with("the row says open 7")
+            && detail.ends_with("stamped 2026-08-31 12:00:00"),
+        "{detail}"
     );
     // The AM root, live and at P.
     assert_eq!(
@@ -562,7 +573,7 @@ async fn no_terminal_is_one_sentence_and_every_other_check_skipped() {
     let report = client(&url, GreeksMode::Computed).self_check().await;
     assert!(!report.passed());
     assert_eq!(report.mdds, None);
-    assert_eq!(report.checks.len(), 38);
+    assert_eq!(report.checks.len(), 40);
     assert_eq!(report.checks[0].status, None);
     assert_eq!(
         report.checks[0].detail.as_deref(),

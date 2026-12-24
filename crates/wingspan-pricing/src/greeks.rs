@@ -21,8 +21,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use wingspan_core::contract::OptionContract;
 
-use crate::position::{Position, PositionLeg};
-use crate::valuation::Valuation;
+use crate::position::{Position, PositionLeg, UnitLeg};
+use crate::valuation::{unit_ratio, Valuation};
 use crate::VOL_POINT;
 
 /// The four greeks the UI shows.
@@ -226,10 +226,25 @@ pub fn position_greeks_now(v: &Valuation<'_>, legs: &[PositionLeg]) -> Greeks {
     position_greeks(v, legs, v.spot, v.now, 0.0)
 }
 
+/// Greeks of unit holdings in the group's points: delta `Σ qty / ratio` (an
+/// XSP unit is a tenth of an SPX one), everything else zero.
+#[must_use]
+pub fn unit_greeks(units: &[UnitLeg]) -> Greeks {
+    Greeks {
+        // Folded from +0.0: an empty `sum` of floats is -0.0.
+        delta: units.iter().fold(0.0, |total, u| {
+            total + f64::from(u.qty) / unit_ratio(&u.underlying)
+        }),
+        ..Greeks::ZERO
+    }
+}
+
 /// Greeks for a whole book in today's market.
 #[must_use]
 pub fn book_greeks(v: &Valuation<'_>, book: &[Position]) -> Greeks {
-    book.iter().map(|p| position_greeks_now(v, &p.legs)).sum()
+    book.iter()
+        .flat_map(|p| [position_greeks_now(v, &p.legs), unit_greeks(&p.units)])
+        .sum()
 }
 
 #[cfg(test)]

@@ -99,9 +99,11 @@ tests only — marks are never used for pricing**, live providers only);
 Wingspan summarises the legs itself, strikes and expiries, with no
 strategy name — a group on anything but SPX is named before its strikes,
 `10x XSP 650P DEC26`, `10x AAPL 200C JAN27`, and never shares a group with
-another underlying's legs); `expiry` (cross-check; the OCC code wins); `leg`/
+another underlying's legs); `expiry` (expiry, expiration, exp, exp date, expiry date, expiration date,
+expires — cross-check; the OCC code wins); `leg`/
 `description` (a human label); `pnl`/`p l` (cross-check). `Days`, `Band`
-and every unrecognised column are ignored silently.
+and every unrecognised column are ignored silently, except that an expiry,
+strike or right under one keeps a bare symbol from reading as shares (below).
 
 **Value parsing.** Money goes through the same cleaner the statement
 parser uses, so `(12,196.99)`, `$`, thousands separators and the
@@ -124,10 +126,44 @@ accepted as a fallback; the **root names the underlying** (since 0.9.0 any
 optionable symbol — the table is in "Contract identity" below), the root and
 settlement come from the code, never from the calendar, and a symbol whose
 root is not supported (a VIX option, an MES futures row, an `XSPW` that does
-not exist) skips with "not a supported option symbol: …" and the reason. An
+not exist) skips with "not a supported option symbol: …" and the reason. A
+cell that is a bare symbol is a row of the underlying itself — see "Shares and
+index units" below. An
 XSP row is an XSP leg in its own prices (`Open Price`, `Close Price` are XSP
 premiums); the pricing layer values it through its SPX proxy (see
 `docs/DOMAIN.md`), so nothing converts it on import.
+
+**Shares and index units** (since 0.10.0). A row whose `OCC Symbol` is a bare
+product symbol — `AAPL`, `BRK.B`, `SPX`, `XSP` — holds **units of the
+underlying**: shares of a stock or ETF, or index units (one delta each, not a
+tradable thing) of SPX, XSP, NDX or RUT. Nothing else about the table changes:
+
+```csv
+#,Trade,Leg,Side,Qty,Opened,Open Price,Closed,Close Price,Mark,Status,Fees,Expiry,OCC Symbol,Structure,Key
+3,AAPL covered call,,BUY,100,2026-12-23,343.50,,,,Open,0.00,,AAPL,,AAPL covered call 2026-12-23||2026-12-23 10:04:00
+3,AAPL covered call,,SELL,1,2026-12-23,4.20,,,,Open,0.65,2027-01-15,AAPL270115C360,,AAPL covered call 2026-12-23||2026-12-23 10:04:00
+```
+
+- `Open Price` and `Close Price` are per share or per index point, and the
+  row's money is `Qty × price` — there is no ×100.
+- The cell is tried as a TOS code, then as an OSI string, and only then as a
+  bare symbol, which may hold **no digit**: a mistyped option code can never
+  become shares, and every option row reads as it always did. A weekly root
+  (`SPXW`), VIX and futures are refused with their own sentence.
+- **`Expiry` must be blank.** A bare symbol beside an expiry looks like an
+  option whose code was cut short, so the row is skipped: "AAPL names no
+  option but the row has an Expiry". The same goes for a value in a column
+  Wingspan does not otherwise read whose header names an expiry or a strike,
+  and for `CALL`, `PUT`, `C` or `P` under `Type`, `Right`, `Put/Call` or
+  `C/P`: "SPX names no option but the row has a value under "Strike"".
+- Placeholders and labels are not tickers: `N/A`, `NA`, `NONE`, `--`,
+  `TOTAL`, `CASH`, `CALL(S)` and `PUT(S)` skip the row (so shares of the few
+  tickers spelled that way cannot be entered; their options can). A separator
+  is read only in a share class Wingspan knows, `BRK.B` and `BF.B`.
+- **`Qty` must be a whole number**; `10.5` skips the row (an option row keeps
+  truncating).
+- Before 0.10.0 such a row was skipped with a warning. A sheet that has one
+  now loads it as shares.
 
 **One trade, one underlying** (since 0.9.0). A trade's money, greeks and
 risk graph need one price axis, so a trade whose rows span underlying groups
@@ -148,16 +184,19 @@ only when every one of its legs is.
 **How rows become a position.** One row becomes one opening leg event
 and, when it carries both a close date and a close price, one closing
 event. Events replay through the same cost book the folder path used,
-sorted by `(date, phase, instant, row)` with **opens before closes within
-a date regardless of clock time** — otherwise a same-day open-and-close
+sorted by date. Within a date, events that carry a clock time (an open's
+`Key` field 2, a close's `Key` field 4) replay **by the clock**, so a position
+closed at 10:00 and re-opened the other way at 12:00 is held at the 12:00
+price. A date-only event keeps **opens before closes**, and a row's own open
+always comes before its own close — otherwise a same-day open-and-close
 replays close-first and halves the cost basis. A row with a blank `Open
 Price` contributes quantity and zero basis.
 
 **The P&L cross-check.** The sheet's own P&L is post-fee; Wingspan's
 `realized` stays pre-fee. A closed leg should satisfy `(close − open) ×
 |qty| × 100 × sign − fees`, an open leg `(mark − open) × |qty| × 100 ×
-sign − fees`; more than $0.01 apart is `sheet_pnl_disagreement` (info),
-never a refusal.
+sign − fees` (× 1, not × 100, for shares and index units); more than $0.01
+apart is `sheet_pnl_disagreement` (info), never a refusal.
 
 **Example header** — the column order `wingspan-cli export-legs` writes,
 which is also what `fixtures/trades/legs.csv` and `fixtures/demo/legs.csv`
@@ -223,12 +262,16 @@ present. A missing one refuses the commit — the writer never adds a column.
 | `Closed`, `Close Price` | empty |
 | `Status` | `Open` |
 | `Fees` | the quantity × the account's per-contract fee for the row's underlying, to the cent |
-| `Expiry` | the contract's expiry, `YYYY-MM-DD` |
-| `OCC Symbol` | the compact TOS code (`SPXW261218P6500`, `SPX270219P6625`, `XSP261218P650`, `AAPL270115C200`) |
+| `Expiry` | the contract's expiry, `YYYY-MM-DD`; empty for shares and index units |
+| `OCC Symbol` | the compact TOS code (`SPXW261218P6500`, `SPX270219P6625`, `XSP261218P650`, `AAPL270115C200`), or the bare symbol for units (`AAPL`, `SPX`, `XSP`) |
 | `Key` | `<name> <open date>`, two pipes, then `YYYY-MM-DD HH:MM:SS` (below) |
 
 The per-contract fee is the account's SPX fee for SPX/SPXW, its XSP fee for
-XSP and its fee for other symbols for everything else.
+XSP and its fee for other symbols for everything else. Shares pay the
+account's **fee per share** instead (default $0, up to 4 decimals; each row's
+total is rounded to the cent); index units pay nothing. Units close, split and
+flip through zero by the same rules as contracts: oldest row first, and what is
+left over opens a row on the other side.
 
 **One underlying group per commit** (since 0.9.0). A commit whose legs span
 groups is refused, as is one that would add a leg to a trade of another group
@@ -325,7 +368,7 @@ input never panics.
 |---|---|---|
 | `error` | `sheet_column_missing` | a required column (`Trade`, `Side`, `Qty`, `OCC Symbol`) is not in the header — the import is refused and no rows are read |
 | `warn` | `sheet_column_absent` | an expected column (`Opened`, `Open Price`) is missing or entirely blank — the import is accepted, without cost basis or DIT |
-| `warn` | `sheet_row_skipped` | one row could not be used: a blank required cell, `Qty: 0`, an unreadable side, or an `OCC Symbol` that is not a supported option symbol |
+| `warn` | `sheet_row_skipped` | one row could not be used: a blank required cell, `Qty: 0`, an unreadable side, an `OCC Symbol` that is neither a supported option symbol nor a bare product symbol, or a bare symbol with an `Expiry` or a fractional `Qty` |
 | `info` | `trade_split_by_underlying` | one trade's rows span underlying groups; the legs outside the first row's group are shown as a trade of their own |
 | `warn` | `sheet_leg_unpriced` | a leg with no `Open Price` — quantity only, zero cost basis |
 | `warn` | `sheet_close_price_missing` | a row with `Closed` but no `Close Price` — the leg leaves the position and banks nothing |
@@ -476,6 +519,21 @@ BUY +1 SPX 100 18 SEP 26 [AM] 5050 PUT @4.90 LMT
   ($0.05 below $3.00, $0.10 above) for a single SPX, NDX or RUT leg — to the
   cent for a single XSP leg, and for a stock or ETF to the cent below $3.00
   and $0.05 above (some names trade in finer ticks; this one is always valid).
+
+**Shares** (since 0.10.0) are an order of their own, `tos_format::render_stock`:
+
+```
+BUY +100 AAPL @343.50 LMT
+SELL -100 AAPL @343.50 LMT
+```
+
+The price is the current level to the cent, and the `@… LMT` clause is left out
+when there is none. The option legs beside them keep their own lines: Wingspan
+writes no combined `COVERED` order. `tos_order::parse_stock` reads the line
+back for the round-trip test; `parse` does not, so a stock line in a trade file
+is still an error. **Index units have no order line** — nothing trades — and
+the ticket says so instead. The stock line is unverified against a real TOS
+paste.
 
 `STRADDLE`, `STRANGLE`, `CONDOR` and `IRON CONDOR` — the **Documented**
 rows of the strategy registry — are now exercised by the formatter's

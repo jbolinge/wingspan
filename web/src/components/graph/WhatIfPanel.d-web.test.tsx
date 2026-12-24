@@ -31,4 +31,15 @@ describe('WhatIfPanel', () => {
     expect(screen.getByText(new RegExp(WHAT_IF_VOL_NOTE.slice(0, 30)))).toBeInTheDocument()
     expect(screen.getByText('SPX pts')).toBeInTheDocument()
   })
+
+  it('is computing, not waiting for a trade, when only shares are modeled', () => {
+    useAppStore.getState().patchWhatIf({ enabled: true })
+    const { unmount } = renderWithClient(
+      <WhatIfPanel selected={[]} modelUnits={[{ underlying: 'SPX', qty: 100 }]} spot={7000} baseline={null} />,
+    )
+    expect(screen.getByText('Computing…')).toBeInTheDocument()
+    unmount()
+    renderWithClient(<WhatIfPanel selected={[]} spot={7000} baseline={null} />)
+    expect(screen.getByText('Select at least one trade.')).toBeInTheDocument()
+  })
 })

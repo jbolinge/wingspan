@@ -126,6 +126,7 @@ describe('useEventStream inside Tauri', () => {
     expect(invalidate.mock.calls.map(([filters]) => filters?.queryKey)).toEqual([
       ['chain-expirations'],
       ['option-chain'],
+      ['underlying-stats'],
       ['model-orders'],
     ])
   })

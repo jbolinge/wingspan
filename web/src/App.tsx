@@ -67,7 +67,7 @@ export default function App() {
   const graphMaximized = useAppStore((s) => s.graphMaximized)
   const setGraphMaximized = useAppStore((s) => s.setGraphMaximized)
   const dismissedWarnings = useAppStore((s) => s.dismissedWarnings)
-  const modelLegCount = useAppStore((s) => s.model.legs.length)
+  const modelLegCount = useAppStore((s) => s.model.legs.length + s.model.units.length)
   const warnings = useWarnings()
   const mainRef = useRef<HTMLElement>(null)
   const positionsRef = useRef<HTMLElement>(null)

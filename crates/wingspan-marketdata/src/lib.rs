@@ -86,6 +86,7 @@ pub mod tastytrade;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod thetadata;
+mod unrecorded;
 pub mod yfinance;
 
 pub use cache::CachedSnapshot;
@@ -98,10 +99,10 @@ pub use fixture::{FixtureConfig, FixtureSource};
 pub use history::{HistoryAt, HistorySource};
 pub use schwab::{Schwab, SchwabConfig};
 pub use service::{
-    ChainListing, ChainQuotes, MarketService, RefreshConfig, RefreshHandle, UnderlyingSwitch,
-    EXPIRATIONS_TTL, MAX_CACHED_CHAINS,
+    AtmQuotes, ChainListing, ChainQuotes, MarketService, RefreshConfig, RefreshHandle,
+    UnderlyingSwitch, EXPIRATIONS_TTL, MAX_CACHED_CHAINS,
 };
-pub use source::{ChainExpiry, ExpiryKind, OptionQuoteSource, SpotSource};
+pub use source::{ChainExpiry, DayRange, ExpiryKind, OptionQuoteSource, SpotSource};
 pub use statement_iv::StatementIv;
 pub use tastytrade::{Tastytrade, TastytradeConfig, TastytradeCredentials, TastytradeStatus};
 pub use thetadata::{

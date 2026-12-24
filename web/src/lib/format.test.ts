@@ -112,6 +112,15 @@ describe('stalenessLevel', () => {
   })
 })
 
+describe('fmtNumber', () => {
+  it('never renders a signed zero', () => {
+    expect(fmtNumber(-0, 2)).toBe('0.00')
+    expect(fmtNumber(-0.001, 2)).toBe('0.00')
+    expect(fmtNumber(-0.004, 3)).toBe('-0.004')
+    expect(fmtNumber(-1234.5, 2)).toBe('-1,234.50')
+  })
+})
+
 describe('pnlColorClass', () => {
   it('is neutral at exactly zero so a flat trade does not read as a win', () => {
     expect(pnlColorClass(0)).toBe('text-muted')

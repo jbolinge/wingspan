@@ -7,29 +7,32 @@ import { useId, useState } from 'react'
 import { errorDetail } from '../api/client'
 import { useUpdateAccount } from '../api/queries'
 import type { Account } from '../api/types'
-import { BUILTIN_FEES, feeText, parseFees, type FeeDraft } from '../lib/accountFees'
-import { AccountFeeFields } from './AccountFeeFields'
+import { BUILTIN_FEES, feeText, parseFees, parseShareFee, shareFeeText } from '../lib/accountFees'
+import { AccountFeeFields, type AccountFeeDraft } from './AccountFeeFields'
 import { Modal } from './ui'
 
 export function EditFeesDialog({ account, onClose }: { account: Account; onClose: () => void }) {
   const update = useUpdateAccount()
-  const [draft, setDraft] = useState<FeeDraft>({
+  const [draft, setDraft] = useState<AccountFeeDraft>({
     spx: feeText(account.fees?.fee_per_contract ?? BUILTIN_FEES.fee_per_contract),
     xsp: feeText(account.fees?.fee_per_contract_xsp ?? BUILTIN_FEES.fee_per_contract_xsp),
     other: feeText(account.fees?.fee_per_contract_other ?? BUILTIN_FEES.fee_per_contract_other),
+    share: shareFeeText(account.fees?.fee_per_share ?? BUILTIN_FEES.fee_per_share),
   })
   const titleId = useId()
   const fees = parseFees(draft)
+  const share = parseShareFee(draft.share)
   const busy = update.isPending
 
   const submit = (): void => {
-    if (busy || !fees.spx.ok || !fees.xsp.ok || !fees.other.ok) return
+    if (busy || !fees.spx.ok || !fees.xsp.ok || !fees.other.ok || !share.ok) return
     update.mutate(
       {
         id: account.id,
         fee_per_contract: fees.spx.value,
         fee_per_contract_xsp: fees.xsp.value,
         fee_per_contract_other: fees.other.value,
+        fee_per_share: share.value,
       },
       { onSuccess: onClose },
     )
@@ -60,7 +63,7 @@ export function EditFeesDialog({ account, onClose }: { account: Account; onClose
             type="button"
             className="ws-btn"
             data-autofocus
-            disabled={busy || !fees.spx.ok || !fees.xsp.ok || !fees.other.ok}
+            disabled={busy || !fees.spx.ok || !fees.xsp.ok || !fees.other.ok || !share.ok}
             onClick={submit}
           >
             {busy ? 'Saving…' : 'Save'}

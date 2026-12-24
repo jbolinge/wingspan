@@ -27,10 +27,13 @@ import type {
   ClosedTradesResponse,
   ConfigResponse,
   DiagnosticsResponse,
+  Instant,
   MarketSnapshot,
   ModelContract,
   ModelLeg,
   ModelOrdersResponse,
+  ModelUnit,
+  UnderlyingStats,
   ChainUnderlying,
   OptionChainResponse,
   PickedCsv,
@@ -81,11 +84,23 @@ export const queryKeys = {
   closed: (group: string) => ['trades', 'closed', group] as const,
   /** The model legs are part of the key — `toModelLegs` already sorts them, so
    *  the same model typed in another order is the same entry. */
-  portfolio: (ids: readonly string[], modelLegs: readonly ModelLeg[], group: string) =>
-    ['portfolio', [...ids].sort().join(','), modelLegs, group] as const,
+  portfolio: (
+    ids: readonly string[],
+    modelLegs: readonly ModelLeg[],
+    group: string,
+    modelUnits: readonly ModelUnit[] = [],
+  ) =>
+    modelUnits.length === 0
+      ? (['portfolio', [...ids].sort().join(','), modelLegs, group] as const)
+      : (['portfolio', [...ids].sort().join(','), modelLegs, modelUnits, group] as const),
   /** Keyed like `portfolio`: on the sorted `toModelLegs` output. */
-  modelOrders: (modelLegs: readonly ModelLeg[], group: string) =>
-    ['model-orders', modelLegs, group] as const,
+  modelOrders: (modelLegs: readonly ModelLeg[], group: string, modelUnits: readonly ModelUnit[] = []) =>
+    modelUnits.length === 0
+      ? (['model-orders', modelLegs, group] as const)
+      : (['model-orders', modelLegs, modelUnits, group] as const),
+  /** `at` is the instant on screen while travelling, null while live. */
+  underlyingStats: (product: string, at: Instant | null, group: string) =>
+    ['underlying-stats', product, at, group] as const,
   riskGraph: (request: RiskGraphRequest, group: string) => ['risk-graph', request, group] as const,
   whatIf: (request: WhatIfRequest, group: string) => ['what-if', request, group] as const,
   reconciliation: ['reconciliation'] as const,
@@ -119,14 +134,16 @@ export function isGroupScopedKey(key: readonly unknown[]): boolean {
     head === 'risk-graph' ||
     head === 'what-if' ||
     head === 'chain-expirations' ||
-    head === 'option-chain'
+    head === 'option-chain' ||
+    head === 'underlying-stats'
   )
 }
 
-/** The chain's two key prefixes: what a `snapshot` event and the Model tab's
- *  Refresh invalidate. Both are cheap — the server caches the chain for a
- *  refresh cadence and the listing for 15 minutes. */
-export const CHAIN_KEYS = [['chain-expirations'], ['option-chain']] as const
+/** The Model tab's market reads: the chain's two key prefixes and the
+ *  underlying row's day range and IV — what a `snapshot` event and the tab's
+ *  Refresh invalidate. All are cheap: the server caches them for a refresh
+ *  cadence (the listing for 15 minutes). */
+export const CHAIN_KEYS = [['chain-expirations'], ['option-chain'], ['underlying-stats']] as const
 
 /** Every query a modeled leg changes the answer of — the orders included:
  *  a contract newly registered is quoted, no longer modeled off a neighbour. */
@@ -320,7 +337,14 @@ export function useSetTimeTravel(): UseMutationResult<TimeTravel, Error, TimeTra
     mutationFn: (request: TimeTravelRequest) => call<TimeTravel>('set_time_travel', { request }),
     onSuccess: async (data) => {
       client.setQueryData(queryKeys.time, data)
-      await client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== queryKeys.time[0] })
+      await Promise.all([
+        client.invalidateQueries({
+          predicate: ({ queryKey: [head] }) => head !== queryKeys.time[0] && head !== 'underlying-stats',
+        }),
+        // Dropped, not merely stale: an IV of another instant must not stay
+        // on screen while its replacement loads.
+        client.resetQueries({ queryKey: ['underlying-stats'] }),
+      ])
     },
   })
 }
@@ -391,14 +415,17 @@ export function useClosedTrades(enabled = true): UseQueryResult<ClosedTradesResp
 export function usePortfolio(
   ids: readonly string[],
   modelLegs: readonly ModelLeg[] = [],
+  modelUnits: readonly ModelUnit[] = [],
 ): UseQueryResult<PortfolioStats> {
   const group = useGroup()
   const ready = useGroupReady()
   return useQuery({
-    queryKey: queryKeys.portfolio(ids, modelLegs, group),
+    queryKey: queryKeys.portfolio(ids, modelLegs, group, modelUnits),
     queryFn: () =>
-      call<PortfolioStats>('portfolio', { request: { ids: [...ids], model_legs: [...modelLegs] } }),
-    enabled: ready && (ids.length > 0 || modelLegs.length > 0),
+      call<PortfolioStats>('portfolio', {
+        request: { ids: [...ids], model_legs: [...modelLegs], ...unitFields(modelUnits) },
+      }),
+    enabled: ready && (ids.length > 0 || modelLegs.length > 0 || modelUnits.length > 0),
   })
 }
 
@@ -409,14 +436,56 @@ export function usePortfolio(
  * with none. The lines carry today's marks, so a new snapshot refetches them
  * (`SNAPSHOT_DEPENDENT_KEYS`) behind the ones on screen.
  */
-export function useModelOrders(modelLegs: readonly ModelLeg[]): UseQueryResult<ModelOrdersResponse> {
+export function useModelOrders(
+  modelLegs: readonly ModelLeg[],
+  modelUnits: readonly ModelUnit[] = [],
+): UseQueryResult<ModelOrdersResponse> {
   const group = useGroup()
   const ready = useGroupReady()
   return useQuery({
-    queryKey: queryKeys.modelOrders(modelLegs, group),
-    queryFn: () => call<ModelOrdersResponse>('model_orders', { request: { model_legs: [...modelLegs] } }),
-    enabled: ready && modelLegs.length > 0,
+    queryKey: queryKeys.modelOrders(modelLegs, group, modelUnits),
+    queryFn: () =>
+      call<ModelOrdersResponse>('model_orders', {
+        request: { model_legs: [...modelLegs], ...unitFields(modelUnits) },
+      }),
+    enabled: ready && (modelLegs.length > 0 || modelUnits.length > 0),
   })
+}
+
+/**
+ * `underlying_stats` — a product's day range and 30-day ATM IV. Ask only
+ * while the Model tab is shown (`enabled`); refetched with the chain
+ * (`CHAIN_KEYS`).
+ *
+ * The answer belongs to the snapshot on screen: while travelling the instant
+ * is part of the key, and an answer of any other instant (the server had
+ * moved on) is blank — today's high beside a past price would be hindsight.
+ */
+export function useUnderlyingStats(product: string, enabled = true): UseQueryResult<UnderlyingStats> {
+  const group = useGroup()
+  const ready = useGroupNotDisputed()
+  const snapshot = useSnapshot().data
+  const at = snapshot?.historical === true ? snapshot.as_of : null
+  return useQuery({
+    queryKey: queryKeys.underlyingStats(product, at, group),
+    queryFn: () => call<UnderlyingStats>('underlying_stats', { request: { underlying: product } }),
+    select: (stats) =>
+      at === null || Date.parse(stats.as_of) === Date.parse(at)
+        ? stats
+        : { ...stats, open: null, high: null, low: null, session: null, iv: null, iv_expiries: [], iv_source: null },
+    enabled: ready && enabled,
+    staleTime: 60_000,
+  })
+}
+
+/** `model_units` for a request body: omitted when empty, so a request
+ *  without shares is exactly what it was before 0.10.0. */
+function unitFields(units: readonly ModelUnit[]): { model_units?: ModelUnit[] } {
+  return units.length === 0 ? {} : { model_units: [...units] }
+}
+
+function hasModel(request: Pick<RiskGraphRequest, 'model_legs' | 'model_units'>): boolean {
+  return request.model_legs.length > 0 || (request.model_units?.length ?? 0) > 0
 }
 
 /** Everything about a risk-graph request except which window it covers. */
@@ -450,13 +519,13 @@ export function useRiskGraph(
     // the next slider tick (a new query key) is actually cancelled, not just
     // ignored once it resolves.
     queryFn: ({ signal }) => call<RiskGraphResponse>('risk_graph', { request }, signal),
-    // A model alone is something to draw: `trade_ids: []` plus model legs is
-    // the model by itself on the server.
+    // A model alone is something to draw: `trade_ids: []` plus model legs or
+    // units is the model by itself on the server.
     enabled:
       ready &&
       enabled &&
       request !== null &&
-      (request.trade_ids.length > 0 || request.model_legs.length > 0),
+      (request.trade_ids.length > 0 || hasModel(request)),
     // Another group's curves never stand in: its price axis is another symbol's.
     placeholderData: windowOnlyPlaceholder
       ? (previous, previousQuery) => {
@@ -484,7 +553,7 @@ export function useWhatIf(
       ready &&
       enabled &&
       request !== null &&
-      (request.trade_ids.length > 0 || request.model_legs.length > 0),
+      (request.trade_ids.length > 0 || hasModel(request)),
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[2] === group ? previous : undefined,
   })

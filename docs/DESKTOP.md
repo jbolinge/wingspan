@@ -126,8 +126,8 @@ account menu — one row per account, the active one checked, each tagged:
 Clicking a row switches to it; the live sheet stays in the menu while a
 model account is active, so switching back is one click. **New account…**
 asks for a name and the account's fees per contract per side (prefilled
-with $1.26 for SPX/SPXW and for XSP, $0.65 for everything else; **Edit fees** changes them
-later), creates the empty account and switches to it. **Delete** beside
+with $1.26 for SPX/SPXW and for XSP, $0.65 for everything else) and its fee per
+share (prefilled with $0; **Edit fees** changes them all later), creates the empty account and switches to it. **Delete** beside
 **Edit fees** on a model account's row removes it — its CSV and `.bak`
 included — after a confirmation that names it; it is offered for model
 accounts only, never for the live sheet or an imported CSV, and deleting
@@ -148,6 +148,26 @@ An expired leg left in a model account is simply valued at its settlement
 for it on its own. To record that settlement in the file, select the trade,
 **Close**, then **Commit**: the expired leg is closed dated its expiry, with
 no fee, at the settlement value (editable) — it can only close, never open.
+
+### Shares and index units
+
+The row above the chain on **Model** is the underlying itself: last price,
+change, the day's open, high and low, **IV 30d** (at-the-money implied
+volatility at 30 days), and **Model** and **Position** cells like the chain's.
+Type `100` in Model to add 100 shares, `-100` to short them, and combine them
+with options: 100 shares and −1 call is a covered call. On SPX or XSP the
+quantity is in **index units**, one delta each — a way to see what a hedge does
+to the graph. Whole numbers only.
+
+They go everywhere the modeled legs go: the ticket, the risk graph, Close, and
+Commit into a model account, where they are booked at the current price unless
+you type another. Shares get their own thinkorswim order line (`BUY +100 AAPL
+@343.50 LMT`); index units get none, because nothing trades. Shares and units
+stay in a trade until you close them: assignment is not modeled, so an
+in-the-money covered call settles in cash and leaves the shares.
+
+Open, high and low come from Theta Data only (Indices Standard for an index);
+with another provider, and under time travel, they are dashes.
 
 ## 5a. Another symbol
 

@@ -119,6 +119,9 @@ Money and strikes are `rust_decimal::Decimal`; dates and zones are `chrono` +
   OPRA codes/order tokens.
   Settlement rules per underlying live in a small table — the extension point
   for other underlyings.
+- `Instrument = Option(OptionContract) | Units(symbol)` (since 0.10.0) — what a
+  Legs row, a fill or a commit line is about. A unit is one share of a stock or
+  one index unit; multiplier 1, no expiry (§Units of the underlying).
 - `Strategy` registry — table-driven `LegTemplate`s: `Single [+1]`, `Vertical
   [+1,−1]`, `Calendar [+1 far, −1 near]`, `Diagonal [+1 far/k1, −1 near/k2]`,
   `Butterfly [+1,−2,+1]`, `Straddle`, `Strangle`, `Condor`, `IronCondor`,
@@ -133,7 +136,8 @@ Money and strikes are `rust_decimal::Decimal`; dates and zones are `chrono` +
 - `Trade { id (slug), name, opened_on (file name), closed_on: Option (last
   execution), status: Open|Closed, source_path, orders }`.
 - `TradePosition` (derived): netted `legs: Vec<PositionLeg { contract, qty,
-  avg_cost: Option }>`, `net_cash_flow`, `fees`, `realized`,
+  avg_cost: Option }>`, held `units: Vec<UnitHolding>` (a list of its own, so
+  option-only code never meets one), `net_cash_flow`, `fees`, `realized`,
   `closed_contracts`, `expired_legs`, `quarantined_orders`.
 - `Warning` — `UnmatchedOrder`, `DateOutsideWindow`, `DuplicateExecutionClaim`,
   `ClosedTradeHasOpenLegs`, `ExpiredLegUnknownSettlement`,
@@ -670,6 +674,42 @@ in `docs/DATA-FORMATS.md`.
 - **Dividends are not discrete.** An ex-date between two expiries is smeared
   over the carry of each.
 
+## Units of the underlying (since 0.10.0)
+
+A trade or a model may hold the underlying itself: **shares** of a stock or
+ETF, or **index units** of SPX, XSP, NDX or RUT. An index unit is one delta of
+the index — a stand-in for a hedge, not something that trades, so it has no
+order line.
+
+- **Price.** `L0` is the group's spot. XSP's is its own level when the snapshot
+  has one, else SPX ÷ 10 — the same number the Model tab's row shows as Last.
+  The book marks units at `L0`, and a modeled unit is entered there, so it is
+  worth nothing today at spot like any other model leg.
+- **Value.** `L0 + (S − S0) / r` dollars per unit at a price `S` on the group's
+  axis, `r` = 10 for XSP and 1 otherwise. A straight line, the same at every
+  date and vol shift; a spot override does not move the anchor.
+- **Greeks.** Delta `1/r` (an XSP unit is 0.1 SPX points), nothing else, and no
+  ×100: 100 shares are Δ 100, one call at 0.50 is Δ 50. Units take no part in
+  weighted vega, its reference, or the computed / Theta Data label.
+- **P&L.** The same weighted-average cost and identity as options, at a
+  multiplier of 1.
+- **A unit never expires.** DTE and the risk graph's front expiry come from the
+  options alone. A covered call whose call has expired stays open on its
+  shares, with the call's settlement banked.
+- **Units alone on the risk graph** draw T+0 only: there is no expiration line,
+  PoP or ATM IV, and max profit / max loss are the T+0 line's over the range.
+- **Netting.** Per product: SPX and XSP units never cancel each other, and
+  units never cancel options.
+- **Not modeled:** assignment and exercise. An in-the-money covered call
+  settles in cash and the shares stay until they are closed: the same total
+  P&L, not the same holding. Nor dividends, borrow cost, margin or interest.
+- **IV 30d**, on the Model tab's underlying row, is an at-the-money implied vol
+  at 30 calendar days: solved by Wingspan from the strikes nearest the money of
+  the last expiration at or before day 30 and the first after it (none under 7
+  days out), interpolated in total variance. With one side only, that
+  expiration's. It is not VIX, and can differ by a few tenths of a point from a
+  broker's figure.
+
 ## Providers (`wingspan-marketdata`)
 
 A provider answers only for the symbol it was asked about — never SPX's price
@@ -682,6 +722,7 @@ Two capabilities, so partial providers compose:
 
 ```rust
 #[async_trait] pub trait SpotSource        { async fn spot(&self, underlying) -> Result<UnderlyingQuote>; fn health(&self) -> Health; }
+// + day_range(underlying) -> open/high/low of the session, default Unsupported (Theta Data and the demo only)
 // + HistorySource (spot_at, quotes_at, expirations_at, chain_at, close_on, earliest) for time travel
 #[async_trait] pub trait OptionQuoteSource { async fn quotes(&self, contracts: &[OptionContract]) -> Result<Vec<OptionQuote>>; fn health(&self) -> Health; }
 // OptionQuote { contract, bid, ask, last, mark, iv_hint, greeks_hint, as_of }; Health = Ready | Degraded(reason) | Unavailable(reason)
@@ -691,7 +732,7 @@ Two capabilities, so partial providers compose:
   0.8.0) — plain `GET`s to the user's own **Theta Terminal v3**
   (`[thetadata] base_url`, default `http://127.0.0.1:25503/v3`), which holds
   the Theta Data login, so Wingspan has **no credential of any kind** for
-  it. Every URL is built from a closed set of eighteen read paths
+  it. Every URL is built from a closed set of nineteen read paths
   (`Endpoint`) — there is no function that takes a path, and `base_url` may
   carry no path but `/v3`, so `/v3/terminal/shutdown` cannot be asked.
   Always `format=json` (the terminal defaults to CSV); dates `YYYYMMDD`,
@@ -700,7 +741,9 @@ Two capabilities, so partial providers compose:
   are read leniently (number or numeric string), unknown keys ignored. Index spot
   = `/index/snapshot/price?symbol=SPX` (`as_of` = the row's timestamp, a
   price ≤ 0 is no data), change = last − the prior session's
-  `/index/history/eod` close (cached per symbol and date). A **stock's** spot comes from
+  `/index/history/eod` close (cached per symbol and date). An index's day range
+  is `/index/snapshot/ohlc`, asked only for the Model tab's row; a stock's comes
+  with its price. A **stock's** spot comes from
   `/stock/snapshot/quote` and `/stock/snapshot/ohlc`, `venue=nqb` first and
   `venue=utp_cta` (15 minutes late, reported as `Degraded`) when the plan
   refuses it: the quote's mid when it is a sane market inside the session,

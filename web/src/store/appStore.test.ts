@@ -232,6 +232,7 @@ describe('the model slice', () => {
     expect(state().model).toEqual(DEFAULT_MODEL)
     expect(DEFAULT_MODEL).toEqual({
       legs: [],
+      units: [],
       include: true,
       comparePosition: true,
       expiry: AUTO_EXPIRY,

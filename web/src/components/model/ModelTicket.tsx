@@ -5,7 +5,8 @@
  * the risk graph draws: the model alone, the selected trades alone, and the
  * trades with the model on top (each one `portfolio` call, the same engine
  * and the same cache keys as the graph's header) — and, under those, the
- * legs as thinkorswim orders to copy (`ModelOrders`).
+ * legs as thinkorswim orders to copy (`ModelOrders`). Modeled shares / index
+ * units have a line each above the option legs.
  *
  * A right rail beside the chain (or the Model tab's risk graph) from 1400 px
  * up; above it, compact, on a narrower window.
@@ -15,7 +16,7 @@ import { useMemo, useState } from 'react'
 import type { UseQueryResult } from '@tanstack/react-query'
 import { errorDetail } from '../../api/client'
 import { useActiveAccount, useModelSyncStatus, usePortfolio, useSnapshot, useValuationDate } from '../../api/queries'
-import type { PortfolioStats } from '../../api/types'
+import type { ModelUnit, PortfolioStats } from '../../api/types'
 import { mergeGreeksSources } from '../../lib/greeksSource'
 import { GreeksSourceBadge } from '../GreeksSourceBadge'
 import { fmtNumber, fmtQuote } from '../../lib/format'
@@ -27,12 +28,15 @@ import {
   isLiveModelLeg,
   modelNetCost,
   toModelLegs,
+  toModelUnits,
+  unitNoun,
 } from '../../lib/model'
 import { RAIL_QUERY, useMediaQuery } from '../../lib/useMediaQuery'
 import { MAX_MODEL_LEGS, useAppStore, type ModelLeg } from '../../store/appStore'
 import { greekUnits } from '../units'
 import { CommitDialog } from './CommitDialog'
 import { ModelOrders } from './ModelOrders'
+import { unitMarksOf } from './unitMarks'
 
 /** A model is usually a lot or two, so its greeks get two decimals (four for
  *  gamma) where the book's whole-dollar theta and vega would print `-0`. */
@@ -155,13 +159,18 @@ function GreeksTable({ lines, rail }: { lines: readonly GreekLine[]; rail: boole
   )
 }
 
+const NO_UNITS: readonly ModelUnit[] = []
+
 export function ModelTicket({
   legs,
+  units = NO_UNITS,
   marks,
   include,
   selectedIds,
 }: {
   legs: readonly ModelLeg[]
+  /** Modeled shares / index units. */
+  units?: readonly ModelUnit[]
   /** Marks by TOS code from the loaded chains; absent = not loaded yet. */
   marks: ReadonlyMap<string, number | null>
   include: boolean
@@ -171,10 +180,12 @@ export function ModelTicket({
   selectedIds: readonly string[]
 }) {
   const removeModelLeg = useAppStore((s) => s.removeModelLeg)
+  const setModelUnits = useAppStore((s) => s.setModelUnits)
   const sync = useModelSyncStatus()
   const { account, writable } = useActiveAccount()
   const [committing, setCommitting] = useState(false)
-  const canCommit = writable && legs.length > 0
+  const count = legs.length + units.length
+  const canCommit = writable && count > 0
   const rail = useMediaQuery(RAIL_QUERY)
   const exposure = useAppStore((s) => s.group) === 'SPX' ? EXPOSURE : ''
   // The greeks are asked for on the legs still live on the server's date —
@@ -190,17 +201,25 @@ export function ModelTicket({
   // position the graph is not showing would be a number with nothing to
   // compare against.
   const drawn = include ? request : []
-  const model = usePortfolio([], drawn)
+  // Units never expire, but they wait for the first snapshot with the legs.
+  const unitRequest = useMemo(
+    () => (valuationDate === null ? [] : toModelUnits(units)),
+    [units, valuationDate],
+  )
+  const drawnUnits = include ? unitRequest : []
+  const model = usePortfolio([], drawn, drawnUnits)
   // The selected trades by themselves — only with a selection: with none the
   // graph draws the model alone and "Position" would have nothing to mean.
   const position = usePortfolio(selectedIds, [])
   // Exactly what the risk graph draws (the panel's header asks for the same
   // thing). Equal to one of the rows above unless there are both trades and
   // drawn legs, so it is asked, and shown, only then.
-  const showTotal = selectedIds.length > 0 && drawn.length > 0
-  const total = usePortfolio(showTotal ? selectedIds : [], showTotal ? drawn : [])
-  const net = modelNetCost(legs, marks)
-  const greeksMode = useSnapshot().data?.greeks_mode
+  const showTotal = selectedIds.length > 0 && (drawn.length > 0 || drawnUnits.length > 0)
+  const total = usePortfolio(showTotal ? selectedIds : [], showTotal ? drawn : [], showTotal ? drawnUnits : [])
+  const snapshot = useSnapshot().data
+  const unitMarks = unitMarksOf(snapshot, units)
+  const net = modelNetCost(legs, marks, units, unitMarks)
+  const greeksMode = snapshot?.greeks_mode
   // Legs no read command may carry: an expired close (Close on a model
   // account) and anything else past the server's date. Shown, marked, and —
   // on a model account — committed at their settlement; never priced here.
@@ -211,7 +230,7 @@ export function ModelTicket({
   const lines: GreekLine[] = [
     // Only when something is priced: a model of expired closes alone asks
     // for no greeks, and a row of '…' would wait for them for ever.
-    ...(include && legs.some((leg) => !expired(leg))
+    ...(include && (units.length > 0 || legs.some((leg) => !expired(leg)))
       ? [{ label: 'Model',
           short: 'Model',
           title: `The modeled legs alone.${exposure}`,
@@ -248,7 +267,7 @@ export function ModelTicket({
       <header className="flex shrink-0 items-center gap-2 border-b border-line px-2.5 py-1.5">
         <h2 className="ws-label m-0 font-semibold">Model ticket</h2>
         <span className="num text-[10px] text-muted">
-          {legs.length} leg{legs.length === 1 ? '' : 's'}
+          {count} leg{count === 1 ? '' : 's'}
         </span>
         {/* Always rendered, so the trader sees it exists: only a model
             account takes a commit — the live account tracks the brokerage. */}
@@ -259,7 +278,7 @@ export function ModelTicket({
           title={
             !writable
               ? 'Commit is for model accounts — the live account tracks the brokerage'
-              : legs.length === 0
+              : count === 0
                 ? 'Model a leg first'
                 : `Commit the modeled legs to ${account?.name ?? 'the account'}`
           }
@@ -287,7 +306,7 @@ export function ModelTicket({
         </p>
       ) : null}
 
-      {legs.length === 0 ? (
+      {count === 0 ? (
         <p className="m-0 px-2.5 py-3 text-[11px] text-muted">
           No modeled legs. Type a quantity in a chain&apos;s <span className="text-fg">Model</span> column —{' '}
           <span className="num">+1</span> buys one, <span className="num">−1</span> sells one — and the{' '}
@@ -301,6 +320,38 @@ export function ModelTicket({
           aria-label="Modeled legs"
           className="m-0 flex min-h-8 list-none flex-wrap gap-x-4 overflow-y-auto p-0 px-2.5 py-1.5 min-[1400px]:flex-col min-[1400px]:flex-nowrap"
         >
+          {units.map((unit) => {
+            const noun = unitNoun(unit.underlying, unit.qty)
+            const label = `${unit.underlying} ${noun}`
+            const mark = unitMarks.get(unit.underlying)
+            return (
+              <li key={`units-${unit.underlying}`} className="group flex min-w-0 items-center gap-1 py-0.5">
+                <span
+                  className={`num min-w-7 shrink-0 text-right text-[11px] font-semibold ${
+                    unit.qty > 0 ? 'text-pos' : 'text-neg'
+                  }`}
+                >
+                  {fmtSignedQty(unit.qty)}
+                </span>
+                <span className="num shrink-0 text-[11px] text-muted">×</span>
+                <span className="num min-w-0 truncate text-[11px] text-fg-strong" title={label}>
+                  {label}
+                </span>
+                <span className="num shrink-0 text-[11px] whitespace-nowrap text-muted">
+                  @ {mark === undefined || mark === null ? '—' : fmtQuote(mark)}
+                </span>
+                <button
+                  type="button"
+                  className="ml-auto shrink-0 bg-transparent px-1 text-[11px] text-faint hover:text-neg"
+                  aria-label={`Remove ${label} from the model`}
+                  title={`Remove these ${unitNoun(unit.underlying, 2)}`}
+                  onClick={() => setModelUnits(unit.underlying, 0)}
+                >
+                  ✕
+                </button>
+              </li>
+            )
+          })}
           {legs.map((leg) => {
             const mark = marks.get(contractKey(leg.contract))
             const label = fmtContract(leg.contract)
@@ -360,16 +411,16 @@ export function ModelTicket({
           table on a narrow window — where, if the Orders block has to wrap
           under the greeks, the footer scrolls rather than crushing the legs
           list above it — and a stacked block in the rail. */}
-      {legs.length > 0 || selectedIds.length > 0 ? (
+      {count > 0 || selectedIds.length > 0 ? (
         <footer className="flex min-h-0 flex-wrap items-start gap-x-6 gap-y-1 overflow-y-auto border-t border-line px-2.5 py-1.5 min-[1400px]:block min-[1400px]:shrink-0 min-[1400px]:space-y-1 min-[1400px]:overflow-visible">
-          {legs.length > 0 ? (
+          {count > 0 ? (
             <div className="flex items-baseline gap-2 min-[1400px]:justify-between">
               <span className="ws-label">Net premium</span>
               <span
                 className={`num text-[12px] font-semibold ${
                   net === null ? 'text-muted' : net > 0 ? 'text-neg' : net < 0 ? 'text-pos' : 'text-fg'
                 }`}
-                title={`Σ qty × mark × 100 at the marks on screen: a debit is paid, a credit received.${
+                title={`Σ qty × mark × 100 at the marks on screen: a debit is paid, a credit received. Shares and units count × 1.${
                   anyExpired ? ' Expired legs are not in it: they settle at their settlement value.' : ''
                 }`}
               >
@@ -386,7 +437,7 @@ export function ModelTicket({
             />
           ) : null}
           {lines.length > 0 ? <GreeksTable lines={lines} rail={rail} /> : null}
-          {legs.length > 0 && !include ? (
+          {count > 0 && !include ? (
             <p className="m-0 text-[10px] text-muted">Hidden from the risk graph — greeks not computed.</p>
           ) : null}
           {failed.map(({ label, query }) => (
@@ -403,7 +454,9 @@ export function ModelTicket({
           {/* Every live leg, drawn or not: the orders are the ticket, not
               the graph. Beside the greeks above the chain when there is
               room; under them in the rail. */}
-          {request.length > 0 ? <ModelOrders legs={request} /> : null}
+          {request.length > 0 || unitRequest.length > 0 ? (
+            <ModelOrders legs={request} units={unitRequest} />
+          ) : null}
           {legs.length >= MAX_MODEL_LEGS ? (
             <p className="m-0 text-[10px] text-warn">
               {MAX_MODEL_LEGS} legs is the limit — clear one to model another contract.
@@ -414,6 +467,7 @@ export function ModelTicket({
       {committing ? (
         <CommitDialog
           legs={legs}
+          units={units}
           marks={marks}
           selectedIds={selectedIds}
           accountName={account?.name ?? 'account'}

@@ -205,6 +205,9 @@ export interface Trade {
   staleness_partial: boolean
   warnings: Warning[]
   legs: Leg[]
+  /** Additive since 0.10.0: shares / index units held, omitted when none —
+   *  read as `trade.units ?? []`. */
+  units?: UnitHolding[]
   /** Additive since 0.6.1: held contracts that expired before the valuation
    *  date — no longer in `legs`, valued at their settlement. Close models
    *  their close on a model account (Commit then records it). */
@@ -212,6 +215,18 @@ export interface Trade {
   quarantined: QuarantinedOrder[]
   /** Additive since 0.8.0: origin of `greeks` (and `weighted_vega`'s vega). */
   greeks_source?: GreeksSource
+}
+
+/** Shares (stock) or units (index, 1 delta each) a trade holds (0.10.0). */
+export interface UnitHolding {
+  underlying: string
+  /** Signed whole number, never 0. */
+  qty: number
+  /** Per share or index point. */
+  avg_cost: number | null
+  mark: number | null
+  /** Per unit, in the group's points: delta 1 (XSP 0.1), the rest 0. */
+  greeks: Greeks
 }
 
 /** A held contract past its expiry that no Closed row records yet. */
@@ -283,6 +298,8 @@ export interface RiskGraphRequest {
    *  position (`trade_id: "model"` in `per_trade`). `[]` when the model is
    *  off — never absent, so the query key is the same shape either way. */
   model_legs: ModelLeg[]
+  /** Additive since 0.10.0: modeled shares / units; omitted when none. */
+  model_units?: ModelUnit[]
 }
 
 export type RiskLineKind = 't0' | 'tplus' | 'expiry'
@@ -407,6 +424,7 @@ export interface WhatIfRequest {
   /** Same meaning as on `RiskGraphRequest`, so the what-if answer and the
    *  curves beside it describe the same position. */
   model_legs: ModelLeg[]
+  model_units?: ModelUnit[]
 }
 
 export interface WhatIfResponse {
@@ -708,6 +726,9 @@ export interface AccountFees {
   /** Anything else (stocks, NDX, RUT); the built-in default is 0.65.
    *  Additive since 0.9.0. */
   fee_per_contract_other?: number
+  /** Dollars per share per side, 0–1 with at most 4 decimals; index units
+   *  carry no fee. Default 0. Additive since 0.10.0. */
+  fee_per_share?: number
 }
 
 /** One row of the account menu — `accounts`. */
@@ -767,6 +788,8 @@ export interface CreateAccountRequest {
   fee_per_contract_xsp?: number
   /** Defaults to 0.65. 0–100, at most 2 decimals. */
   fee_per_contract_other?: number
+  /** Defaults to 0. 0–1, at most 4 decimals. */
+  fee_per_share?: number
   /** Switch to the new account at once; defaults to true. */
   select?: boolean
 }
@@ -786,6 +809,7 @@ export interface UpdateAccountRequest {
   fee_per_contract?: number
   fee_per_contract_xsp?: number
   fee_per_contract_other?: number
+  fee_per_share?: number
 }
 
 /** `delete_account` — `DELETE /api/v1/accounts/{id}`. Model accounts only:
@@ -817,9 +841,20 @@ export interface CommitLeg {
   price?: number | null
 }
 
+/** Modeled shares / units to commit (0.10.0). */
+export interface CommitUnit {
+  underlying: string
+  /** Signed, non-zero, |qty| ≤ 100000. */
+  qty: number
+  /** Per share or point, the option rules. Absent or null = the mark. */
+  price?: number | null
+}
+
 /** `commit_model` — `POST /api/v1/model/commit`. */
 export interface CommitModelRequest {
+  /** May be `[]` when `units` is not. */
   legs: CommitLeg[]
+  units?: CommitUnit[]
   /** Trades the legs may close against and/or add to; `[]` = none. */
   trade_ids: string[]
   /** Non-empty (after trimming) = opening rows go to a new trade of this
@@ -837,6 +872,14 @@ export type CommitPriceSource = 'given' | 'mark' | 'settlement'
 /** A netted leg with the price it is booked at. */
 export interface CommitPricedLeg {
   contract: OptionContract
+  qty: number
+  price: number
+  price_source: CommitPriceSource
+}
+
+/** Netted shares / units with the price they are booked at (0.10.0). */
+export interface CommitPricedUnit {
+  underlying: string
   qty: number
   price: number
   price_source: CommitPriceSource
@@ -878,6 +921,9 @@ export interface CommitModelResponse {
   /** Null when nothing opens (a pure close). */
   trade: CommitTrade | null
   legs: CommitPricedLeg[]
+  /** Additive since 0.10.0; omitted when none. */
+  units?: CommitPricedUnit[]
+  /** Unit rows included, `tos_code` holding the bare symbol. */
   lines: CommitLine[]
   rows_closed: number
   rows_split: number
@@ -1069,6 +1115,36 @@ export interface SetModelContractsResponse {
 export interface PortfolioRequest {
   ids: string[]
   model_legs: ModelLeg[]
+  model_units?: ModelUnit[]
+}
+
+/** Modeled shares / index units on the wire (0.10.0): `underlying` is a
+ *  product of the active group, `qty` a non-zero integer, |qty| ≤ 100000. */
+export interface ModelUnit {
+  underlying: string
+  qty: number
+}
+
+/** `underlying_stats` — `GET /api/v1/underlying/stats` (0.10.0). */
+export interface UnderlyingStatsRequest {
+  /** Absent = the active group's base. */
+  underlying?: string
+}
+
+export interface UnderlyingStats {
+  underlying: string
+  as_of: Instant
+  /** The day range and its `session` are null together. */
+  open: number | null
+  high: number | null
+  low: number | null
+  session: IsoDate | null
+  /** At-the-money implied volatility at `iv_days` days; a fraction. */
+  iv: number | null
+  iv_days: number
+  /** The expirations `iv` was interpolated from (one when flat). */
+  iv_expiries: IsoDate[]
+  iv_source: string | null
 }
 
 /** The spread a thinkorswim order line is written as — `Strategy` in
@@ -1118,12 +1194,29 @@ export interface TosOrderDto {
  *  legs of `portfolio`: the same limits, the same refusals. */
 export interface ModelOrdersRequest {
   model_legs: ModelLeg[]
+  model_units?: ModelUnit[]
+}
+
+/** A stock order line for modeled shares (0.10.0). */
+export interface StockOrderDto {
+  side: OrderSide
+  /** Unsigned, > 0. */
+  qty: number
+  symbol: string
+  price: number | null
+  /** `BUY +100 AAPL @343.50 LMT` */
+  line: string
 }
 
 export interface ModelOrdersResponse {
   orders: TosOrderDto[]
-  /** Every `line`, each newline-terminated — what "Copy all" copies; `''`
-   *  when there are no orders. */
+  /** Additive since 0.10.0; omitted when none. */
+  stock_orders?: StockOrderDto[]
+  /** Why something modeled has no order line (index units); omitted when
+   *  none. Never part of `text`. */
+  notes?: string[]
+  /** Every `line` (options, then stock), each newline-terminated — what
+   *  "Copy all" copies; `''` when there are no orders. */
   text: string
 }
 

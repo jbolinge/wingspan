@@ -28,6 +28,13 @@
 //! [`MarketService::set_extra_universe`], so a modeled leg is priced off its
 //! own quote in the same snapshot as the book.
 //!
+//! # The Model tab's underlying row
+//!
+//! [`MarketService::day_range`] and [`MarketService::atm_quotes`] are on
+//! demand like the chain, cached for one refresh cadence and dropped with the
+//! chain caches. Neither is part of a snapshot: a refresh never asks for them
+//! and a missing one never becomes a degraded sentence.
+//!
 //! # History mode (time travel)
 //!
 //! The service can be switched, in place, to answer for a past instant:
@@ -70,7 +77,7 @@
 //! live snapshot being left is *retained*, so switching back shows a market at
 //! once and refreshes it; a historical one never is.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -81,9 +88,11 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use tokio::sync::watch;
 use tokio::time::Instant;
-use wingspan_core::contract::{index_proxy, OptionContract, DEFAULT_UNDERLYING};
+use wingspan_core::calendar::is_trading_day;
+use wingspan_core::contract::{index_proxy, OptionContract, Right, DEFAULT_UNDERLYING};
 use wingspan_core::market::{MarketSnapshot, OptionQuote};
-use wingspan_pricing::{ForwardCurve, PricingParams, PricingWarning, ACT_365};
+use wingspan_pricing::forward::calibration_candidates;
+use wingspan_pricing::{ForwardCurve, PositionLeg, PricingParams, PricingWarning, ACT_365};
 
 use crate::cache::CachedSnapshot;
 use crate::chain::{
@@ -91,8 +100,8 @@ use crate::chain::{
     DEFAULT_STRIKE_INCREMENT,
 };
 use crate::clock::{system_clock, Clock};
-use crate::error::Result;
-use crate::source::{ChainExpiry, ProviderHealth};
+use crate::error::{MarketDataError, Result};
+use crate::source::{ChainExpiry, DayRange, ProviderHealth};
 
 /// How long a fetched list of expirations is served before it is re-fetched.
 /// The list changes once a day at most; a quarter of an hour keeps a session
@@ -151,6 +160,27 @@ pub struct ChainQuotes {
     pub scope: ChainScope,
     /// Sorted by contract, one per contract, all of `expiry`.
     pub quotes: Vec<OptionQuote>,
+}
+
+/// Near-the-money quotes of a few expirations ([`MarketService::atm_quotes`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtmQuotes {
+    /// When these quotes were fetched (each quote also carries its own).
+    pub as_of: DateTime<Utc>,
+    pub source: String,
+    /// The candidates the provider lists, in no particular order.
+    pub quotes: Vec<OptionQuote>,
+}
+
+/// A product and the expirations quoted for it.
+type AtmKey = (String, Vec<ChainExpiry>);
+
+/// One product's day range as the rung `source` gave it, `None` included: a
+/// plan that refuses it is asked once a cadence, not once a render.
+#[derive(Debug)]
+struct CachedRange {
+    source: String,
+    range: Option<DayRange>,
 }
 
 /// One in-memory answer and when it was fetched. `Instant`, not the injected
@@ -274,6 +304,10 @@ pub struct MarketService {
     expirations_cache: Mutex<BTreeMap<String, Fetched<ChainListing>>>,
     /// The last [`MAX_CACHED_CHAINS`] chains, oldest first.
     chain_cache: Mutex<VecDeque<Fetched<CachedChain>>>,
+    /// The last day range, by product.
+    range_cache: Mutex<BTreeMap<String, Fetched<CachedRange>>>,
+    /// The ATM quotes younger than one cadence, by product and expirations.
+    atm_cache: Mutex<BTreeMap<AtmKey, Fetched<AtmQuotes>>>,
     /// The chain pinned at the travelled-to instant, while travelling — the
     /// whole of history mode in one atomic value (see the module docs).
     history: ArcSwapOption<FallbackChain>,
@@ -323,6 +357,8 @@ impl MarketService {
             paused: AtomicBool::new(false),
             expirations_cache: Mutex::new(BTreeMap::new()),
             chain_cache: Mutex::new(VecDeque::new()),
+            range_cache: Mutex::new(BTreeMap::new()),
+            atm_cache: Mutex::new(BTreeMap::new()),
             history: ArcSwapOption::empty(),
             live_stash: Mutex::new(None),
             retained: Mutex::new(VecDeque::new()),
@@ -685,11 +721,13 @@ impl MarketService {
         self.request_refresh();
     }
 
-    /// Forget every cached listing and chain — they belong to the mode (and
+    /// Forget every cached listing, chain, day range and ATM quote — they belong to the mode (and
     /// the instant) being left.
     fn clear_chain_caches(&self) {
         lock(&self.expirations_cache).clear();
         lock(&self.chain_cache).clear();
+        lock(&self.range_cache).clear();
+        lock(&self.atm_cache).clear();
     }
 
     /// The snapshot a Tauri command reads. `None` only before the first
@@ -781,7 +819,7 @@ impl MarketService {
     /// with `stale: true` and the failure's sentences appended to `degraded`
     /// (expirations that have since passed are dropped from it). With nothing
     /// to fall back on, the error is
-    /// [`MarketDataError::AllSourcesFailed`](crate::MarketDataError::AllSourcesFailed)
+    /// [`MarketDataError::AllSourcesFailed`]
     /// carrying one sentence per rung.
     pub async fn expirations_of(&self, product: &str) -> Result<ChainListing> {
         let Began { epoch, ladder, .. } = self.begin_fetch();
@@ -924,6 +962,145 @@ impl MarketService {
                 }
             }
         }
+    }
+
+    /// `product`'s open, high and low, from the rung the current snapshot's
+    /// spot came from and no other (a lower rung's may be delayed, beside a
+    /// real-time price, with nothing saying so).
+    ///
+    /// `None` for every reason there is none — never an error, never a health
+    /// change, never a degraded sentence: no snapshot, a product that is not
+    /// the snapshot's, a provider that has no day range or failed, and time
+    /// travel, where today's high would be hindsight. While the market is open
+    /// a range of an earlier session (what a provider still answers with
+    /// before the day's first print) is `None` too; when it is closed the last
+    /// session's is served, with its date.
+    ///
+    /// The answer, `None` included, is kept for one
+    /// [`MarketService::refresh_interval`], or until another rung serves the
+    /// spot.
+    pub async fn day_range(&self, product: &str) -> Option<DayRange> {
+        let Began { epoch, ladder, .. } = self.begin_fetch();
+        if ladder.is_historical() {
+            return None;
+        }
+        let snapshot = self.current()?;
+        level_of(&snapshot, product)?;
+        let from = snapshot.spot_source.as_str();
+        let ttl = self.refresh_interval();
+        let cached = lock(&self.range_cache)
+            .get(product)
+            .filter(|f| f.value.source == from && f.at.elapsed() < ttl)
+            .map(|f| f.value.range.clone());
+        let range = if let Some(range) = cached {
+            range
+        } else {
+            let range = ladder.day_range(product, from).await;
+            let _switching = lock(&self.publish);
+            if self.epoch() != epoch {
+                // The screen is on another symbol or instant by now.
+                return None;
+            }
+            lock(&self.range_cache).insert(
+                product.to_string(),
+                Fetched {
+                    at: Instant::now(),
+                    value: CachedRange {
+                        source: from.to_string(),
+                        range: range.clone(),
+                    },
+                },
+            );
+            range
+        };
+        // Judged on every read: the bell may have rung since the fetch.
+        let now = self.clock.now();
+        let today = market_date(ladder.calendar(), now);
+        let trading = ladder.calendar().is_open(now) && is_trading_day(today);
+        range.filter(|r| !trading || r.session == today)
+    }
+
+    /// Calls and puts around the money of `product` in each of `expiries`,
+    /// quoted through the option ladder: what an at-the-money vol is solved
+    /// from. In history mode they are as of the travelled-to instant.
+    ///
+    /// The strikes are [`calibration_candidates`], which may not all be
+    /// listed, and their greeks are shown nowhere; both are said to the
+    /// ladder, so a missing one is not reported and none costs a greeks
+    /// request. How the request went is not recorded in any provider's health
+    /// either. Kept for one [`MarketService::refresh_interval`] per product
+    /// and set of expirations.
+    ///
+    /// Errors when there is no level to centre the strikes on (no snapshot, or
+    /// one about something else), when `expiries` is empty, and when no
+    /// provider answers.
+    pub async fn atm_quotes(&self, product: &str, expiries: &[ChainExpiry]) -> Result<AtmQuotes> {
+        let Began { epoch, ladder, .. } = self.begin_fetch();
+        let ttl = self.refresh_interval();
+        let key = (product.to_string(), expiries.to_vec());
+        if let Some(hit) = lock(&self.atm_cache)
+            .get(&key)
+            .filter(|f| f.at.elapsed() < ttl)
+        {
+            return Ok(hit.value.clone());
+        }
+        let level = self
+            .current()
+            .and_then(|snapshot| level_of(&snapshot, product));
+        let legs: Vec<PositionLeg> = expiries
+            .iter()
+            .map(|expiry| {
+                let contract = OptionContract {
+                    underlying: product.to_string(),
+                    root: expiry.root.clone(),
+                    expiry: expiry.expiry,
+                    settlement: expiry.settlement,
+                    strike: level.unwrap_or_default(),
+                    right: Right::Call,
+                    multiplier: 100,
+                };
+                PositionLeg::new(contract, 1)
+            })
+            .collect();
+        let candidates =
+            calibration_candidates(&legs, level.and_then(|l| l.to_f64()).unwrap_or_default());
+        if candidates.is_empty() {
+            return Err(MarketDataError::AllSourcesFailed {
+                capability: "option",
+                reasons: vec![if expiries.is_empty() {
+                    format!("no {product} expiration to quote")
+                } else {
+                    format!("no {product} level to pick strikes around")
+                }],
+            });
+        }
+        let asked: BTreeSet<OptionContract> = candidates.iter().cloned().collect();
+        // No spot is passed on: the statement source reprices from the last
+        // one it was told, which must stay the index's own.
+        // An extra beside the market: how it went is not the providers' health.
+        let (result, _) =
+            crate::unrecorded::scope(ladder.resolve_quotes(&candidates, &asked, &asked, None))
+                .await;
+        let (source, mut quotes) = result?;
+        quotes.retain(|q| asked.contains(&q.contract));
+        let fetched = AtmQuotes {
+            as_of: self.now_for(&ladder),
+            source: source.to_string(),
+            quotes,
+        };
+        let _switching = lock(&self.publish);
+        if self.epoch() == epoch {
+            let mut cache = lock(&self.atm_cache);
+            cache.retain(|_, f| f.at.elapsed() < ttl);
+            cache.insert(
+                key,
+                Fetched {
+                    at: Instant::now(),
+                    value: fetched.clone(),
+                },
+            );
+        }
+        Ok(fetched)
     }
 
     /// `window` stretched to take in every strike the book or the model holds

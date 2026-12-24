@@ -28,7 +28,14 @@ import {
   readModelDrag,
   writeModelDrag,
 } from '../../lib/model'
-import { MAX_MODEL_QTY, normalizeModelQty } from '../../store/appStore'
+import { MAX_MODEL_QTY } from '../../store/appStore'
+
+/** A typed number as a whole quantity within ±`max`; never `-0`. */
+function clampQty(qty: number, max: number): number {
+  if (!Number.isFinite(qty)) return 0
+  const rounded = Math.round(qty)
+  return rounded === 0 ? 0 : Math.max(-max, Math.min(max, rounded))
+}
 
 export interface QtyInputProps {
   /** The committed quantity; 0 renders blank. */
@@ -53,6 +60,9 @@ export interface QtyInputProps {
   dragKey?: string
   /** A modeled quantity was dropped here from the cell `from`. */
   onDropFrom?: (from: string, qty: number) => void
+  /** The largest quantity either way; option contracts' 999 by default,
+   *  far more for shares and index units. */
+  max?: number
 }
 
 export function QtyInput({
@@ -65,6 +75,7 @@ export function QtyInput({
   column,
   dragKey,
   onDropFrom,
+  max = MAX_MODEL_QTY,
 }: QtyInputProps) {
   const [draft, setDraftState] = useState<string | null>(null)
   const [dropping, setDropping] = useState(false)
@@ -92,14 +103,14 @@ export function QtyInput({
     setDraft(null)
     // Unreadable text reverts rather than guessing what was meant.
     if (parsed === null) return
-    const next = normalizeModelQty(parsed)
+    const next = clampQty(parsed, max)
     if (next !== value) onCommit(next)
   }
 
   const step = (delta: 1 | -1): void => {
     const pending = draftRef.current
     const base = pending === null ? value : (parseModelQty(pending) ?? value)
-    const next = Math.max(-MAX_MODEL_QTY, Math.min(MAX_MODEL_QTY, normalizeModelQty(base) + delta))
+    const next = clampQty(clampQty(base, max) + delta, max)
     setDraft(fmtSignedQty(next))
   }
 
@@ -185,8 +196,8 @@ export function QtyInput({
         spellCheck={false}
         aria-label={label}
         aria-valuenow={value}
-        aria-valuemin={-MAX_MODEL_QTY}
-        aria-valuemax={MAX_MODEL_QTY}
+        aria-valuemin={-max}
+        aria-valuemax={max}
         aria-valuetext={active ? fmtSignedQty(value) : 'none'}
         data-model-col={column}
         disabled={disabled}
@@ -204,7 +215,7 @@ export function QtyInput({
         // a 1 px border change alone is not. Nor a focus background: on a
         // modeled cell it painted over the warn tint, so the cell being
         // edited looked like an empty one.
-        className={`num block h-[1.15rem] w-[3.25rem] rounded border px-1 text-right text-[11px] leading-none focus:border-accent disabled:cursor-not-allowed disabled:opacity-40 ${
+        className={`num block h-[1.15rem] ${max > MAX_MODEL_QTY ? 'w-[4.75rem]' : 'w-[3.25rem]'} rounded border px-1 text-right text-[11px] leading-none focus:border-accent disabled:cursor-not-allowed disabled:opacity-40 ${
           active
             ? 'border-warn/60 bg-transparent font-semibold text-fg-strong'
             : 'border-line bg-bg text-fg hover:border-line-strong'

@@ -11,10 +11,12 @@
 //!
 //! * **an index level** — `/index/snapshot/price` (SPX, XSP, NDX, RUT), with
 //!   the day change taken from the prior session's `/index/history/eod` close
-//!   (cached per symbol and day);
+//!   (cached per symbol and day), and — only when the Model tab asks — the
+//!   day's open, high and low from `/index/snapshot/ohlc`;
 //! * **a stock's price** — `/stock/snapshot/quote` with `/stock/snapshot/ohlc`
 //!   beside it, on the real-time venue (`nqb`) first and on the 15-minute
-//!   delayed one (`utp_cta`) for a plan that refuses it; see `stock.rs`;
+//!   delayed one (`utp_cta`) for a plan that refuses it; see `stock.rs`. The
+//!   bar's open, high and low are kept, so its day range costs no request;
 //! * **the book's quotes** — ONE whole-expiry `/option/snapshot/quote` per
 //!   `(root, expiry)` the book holds, filtered to the requested contracts, so
 //!   a refresh costs as many requests as the book has expiries, not legs;
@@ -81,6 +83,7 @@ use crate::clock::{system_clock, Clock};
 use crate::error::{MarketDataError, Result};
 use crate::http::{backoff, retry_after, truncate};
 use crate::provider::THETADATA;
+use crate::source::DayRange;
 
 pub use check::{CheckOutcome, EndpointCheck, GreekComparison, GreeksCrossCheck, SelfCheckReport};
 pub use endpoint::Endpoint;
@@ -639,6 +642,9 @@ pub struct ThetaData {
     /// delayed one for the life of the client (a settings change builds a new
     /// client, so an upgraded plan is noticed then).
     stocks_delayed: AtomicBool,
+    /// The day range of each stock's last day bar, from the request
+    /// [`ThetaData::stock_spot`] makes anyway.
+    stock_ranges: Mutex<BTreeMap<String, DayRange>>,
     /// Session closes, per symbol and date. Only `Some` answers are kept.
     eod: Mutex<BTreeMap<(String, NaiveDate), Decimal>>,
     /// Open interest per `(root, expiry)` and the market day it is for.
@@ -716,6 +722,7 @@ impl ThetaData {
             tier_failures: AtomicU64::new(0),
             history_first_order: AtomicBool::new(false),
             stocks_delayed: AtomicBool::new(false),
+            stock_ranges: Mutex::new(BTreeMap::new()),
             eod: Mutex::new(BTreeMap::new()),
             open_interest: Mutex::new(HashMap::new()),
         }
@@ -803,6 +810,9 @@ impl ThetaData {
 
     /// An options attempt (quotes, listing, chain, history) finished.
     pub(crate) fn record_options(&self, outcome: std::result::Result<(), &MarketDataError>) {
+        if crate::unrecorded::is_on() {
+            return;
+        }
         let now = self.clock.now();
         self.update_status(|s| match outcome {
             Ok(()) => {

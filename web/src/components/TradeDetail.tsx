@@ -1,8 +1,9 @@
 /** Expanded trade row: netted legs, quarantined orders and warnings. */
 
-import type { Leg, Trade, Warning } from '../api/types'
+import type { Leg, Trade, UnitHolding, Warning } from '../api/types'
 import { formatExpiry } from '../lib/dates'
 import { fmtLegGreek, fmtPrice, fmtQty, fmtQuote, fmtRatioPct } from '../lib/format'
+import { unitNoun } from '../lib/symbols'
 import { useAppStore } from '../store/appStore'
 import { COLUMN_UNITS, legGreekUnits, xspExposureNote } from './units'
 import { InfoTip, Pill, Tooltip } from './ui'
@@ -29,9 +30,36 @@ export function WarningRow({ warning }: { warning: Warning }) {
   )
 }
 
-function LegsTable({ legs }: { legs: Leg[] }) {
+/** Shares / index units held: no expiry, no bid or ask, no IV. */
+function UnitRow({ unit }: { unit: UnitHolding }) {
+  const xsp = unit.underlying === 'XSP'
+  return (
+    <tr className="border-t border-line/60">
+      <td className={`num px-2 py-0.5 ${unit.qty < 0 ? 'text-neg' : 'text-pos'}`}>{fmtQty(unit.qty)}</td>
+      <td className="px-2 py-0.5">
+        <span className="num text-fg">
+          {unit.underlying} {unitNoun(unit.underlying, 2)}
+        </span>
+      </td>
+      <td className="num px-2 py-0.5 text-right">—</td>
+      <td className="num px-2 py-0.5 text-right">{fmtPrice(unit.avg_cost)}</td>
+      <td className="num px-2 py-0.5 text-right text-fg-strong">{fmtPrice(unit.mark)}</td>
+      <td className="num px-2 py-0.5 text-right text-muted">—</td>
+      <td className="num px-2 py-0.5 text-right text-muted">—</td>
+      <td className="num px-2 py-0.5 text-right">—</td>
+      {GREEK_KEYS.map((key) => (
+        <td key={key} className="num px-2 py-0.5 text-right">
+          {fmtLegGreek(key, unit.greeks[key], xsp)}
+        </td>
+      ))}
+      <td className="px-2 py-0.5 text-muted">—</td>
+    </tr>
+  )
+}
+
+function LegsTable({ legs, held }: { legs: Leg[]; held: UnitHolding[] }) {
   const units = legGreekUnits(useAppStore((s) => s.group))
-  if (legs.length === 0) {
+  if (legs.length === 0 && held.length === 0) {
     return <p className="px-2 py-1 text-muted">No open legs — every contract in this trade is closed or expired.</p>
   }
   return (
@@ -69,6 +97,9 @@ function LegsTable({ legs }: { legs: Leg[] }) {
         </tr>
       </thead>
       <tbody>
+        {held.map((unit) => (
+          <UnitRow key={unit.underlying} unit={unit} />
+        ))}
         {legs.map((leg) => {
           // An XSP leg is priced through its SPXW proxy, so its quote is the
           // proxy's ÷ 10 and its greeks SPX-point exposure (see units.ts).
@@ -120,7 +151,7 @@ export function TradeDetail({ trade }: { trade: Trade }) {
         <span className="ws-label">Netted legs</span>
         <span className="text-[11px] text-muted">{trade.structure}</span>
       </div>
-      <LegsTable legs={trade.legs} />
+      <LegsTable legs={trade.legs} held={trade.units ?? []} />
 
       {trade.quarantined.length > 0 ? (
         <div className="mt-2">

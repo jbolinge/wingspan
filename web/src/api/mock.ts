@@ -39,7 +39,7 @@ import { ALL_COMPUTED } from '../lib/greeksSource'
 import { addDays, daysBetween, formatExpiry, newYorkDateOf, yearFraction } from '../lib/dates'
 import { BUILTIN_FEES } from '../lib/accountFees'
 import { DROPPED_DATE_WARNING } from '../lib/lines'
-import { groupOf, isIndexSymbol, normalizeSymbol, productsOf } from '../lib/symbols'
+import { groupOf, isIndexSymbol, normalizeSymbol, productsOf, unitNoun, unitRatio } from '../lib/symbols'
 import type {
   GreeksMode,
   GreeksSource,
@@ -65,6 +65,11 @@ import type {
   IsoDate,
   Leg,
   MarketSnapshot,
+  CommitPricedUnit,
+  ModelUnit,
+  StockOrderDto,
+  UnderlyingStats,
+  UnitHolding,
   ModelContract,
   ModelLeg as ModelLegDto,
   ModelOrdersRequest,
@@ -352,6 +357,8 @@ interface TradeSpec {
   structure: string
   /** Index level on the open date — drives the modelled cost basis. */
   spotAtOpen: number
+  /** Shares / units held; absent on the demo book (see `setMockTradeUnits`). */
+  units?: UnitSpec[]
   legs: LegSpec[]
   realized: number
   fees: number
@@ -597,6 +604,64 @@ function legMark(spec: LegSpec, underlying: number, from: IsoDate, volShift = 0)
   )
 }
 
+/* ---------- shares and index units (0.10.0) ---------- */
+
+const MAX_MODEL_UNITS = 100_000
+
+interface UnitSpec {
+  underlying: string
+  qty: number
+  /** Per share or point; absent = the level when the trade was opened. */
+  avgCost?: number
+}
+
+/** Test seam: units held by a demo trade (the demo book has none of its
+ *  own). `[]` takes them away; `resetMockTradeSource` clears them all. */
+const mockTradeUnits = new Map<string, UnitSpec[]>()
+
+export function setMockTradeUnits(
+  tradeId: string,
+  units: { underlying: string; qty: number; avg_cost?: number }[],
+): void {
+  if (units.length === 0) mockTradeUnits.delete(tradeId)
+  else
+    mockTradeUnits.set(
+      tradeId,
+      units.map((u) => ({
+        underlying: u.underlying,
+        qty: u.qty,
+        ...(u.avg_cost === undefined ? {} : { avgCost: u.avg_cost }),
+      })),
+    )
+}
+
+function unitsOf(spec: TradeSpec): UnitSpec[] {
+  return spec.units ?? mockTradeUnits.get(spec.id) ?? []
+}
+
+/** A product's price per share / point now: what `product_spots` or the spot
+ *  says, so the row, the ticket and the graph agree. */
+function unitLevelNow(product: string): number {
+  return productSpot(product)
+}
+
+/** Dollars per unit at `price` on the group's axis: `L0 + (S − S0) / r`. */
+function unitValue(product: string, price: number): number {
+  return unitLevelNow(product) + (price - axisSpot(groupOf(product))) / unitRatio(product)
+}
+
+function unitAvgCost(unit: UnitSpec, spotAtOpen: number): number {
+  return unit.avgCost ?? round2(spotAtOpen / unitRatio(unit.underlying))
+}
+
+function unitsDelta(units: readonly UnitSpec[]): number {
+  return units.reduce((a, u) => a + u.qty / unitRatio(u.underlying), 0)
+}
+
+function addUnitDelta(greeks: Greeks, units: readonly UnitSpec[]): Greeks {
+  return units.length === 0 ? greeks : { ...greeks, delta: greeks.delta + unitsDelta(units) }
+}
+
 /** A leg's mark at today's spot of its own group. */
 function legMarkNow(spec: LegSpec, from: IsoDate = MOCK_TODAY): number {
   return legMark(spec, axisSpot(groupOf(spec.underlying ?? 'SPX')), from)
@@ -728,8 +793,23 @@ function buildTrade(spec: TradeSpec, today: IsoDate, asOf: string): Trade {
   const legs = spec.legs.map((leg) => buildLeg(leg, spec, today, asOf))
   // Valued from the unrounded model price, not the two-decimal display mark,
   // so the dashboard total and the T+0 curve agree to the cent.
-  const value = spec.legs.reduce((a, l) => a + legMarkNow(l, today) * l.qty * MULT, 0)
-  const basis = legs.reduce((a, l) => a + (l.avg_cost ?? 0) * l.qty * l.contract.multiplier, 0)
+  const units: UnitHolding[] = unitsOf(spec).map((u) => ({
+    underlying: u.underlying,
+    qty: u.qty,
+    avg_cost: unitAvgCost(u, spec.spotAtOpen),
+    mark: round6(unitLevelNow(u.underlying)),
+    greeks: { ...ZERO_GREEKS, delta: 1 / unitRatio(u.underlying) },
+  }))
+  const value =
+    spec.legs.reduce((a, l) => a + legMarkNow(l, today) * l.qty * MULT, 0) +
+    units.reduce((a, u) => a + unitLevelNow(u.underlying) * u.qty, 0)
+  const basis =
+    legs.reduce((a, l) => a + (l.avg_cost ?? 0) * l.qty * l.contract.multiplier, 0) +
+    units.reduce((a, u) => a + (u.avg_cost ?? 0) * u.qty, 0)
+  const structure = [
+    ...units.map((u) => `${u.qty}x ${u.underlying} ${unitNoun(u.underlying, u.qty)}`),
+    ...(spec.legs.length > 0 ? [spec.structure] : []),
+  ].join(' · ')
   const pnlOpen = value - basis
   const pnlTotal = pnlOpen + spec.realized - spec.fees
   const cost = Math.abs(basis)
@@ -744,7 +824,7 @@ function buildTrade(spec: TradeSpec, today: IsoDate, asOf: string): Trade {
     closed_on: spec.closed_on ?? null,
     dit: Math.max(0, daysBetween(spec.opened_on, end)),
     dte,
-    structure: spec.structure,
+    structure: units.length > 0 ? structure : spec.structure,
     cost: round2(cost),
     value: round2(value),
     pnl_open: round2(pnlOpen),
@@ -752,12 +832,13 @@ function buildTrade(spec: TradeSpec, today: IsoDate, asOf: string): Trade {
     pnl_pct: cost > 0 ? round2((pnlTotal / cost) * 100) : null,
     realized: spec.realized,
     fees: spec.fees,
-    greeks: positionGreeks(legs),
+    greeks: addUnitDelta(positionGreeks(legs), unitsOf(spec)),
     weighted_vega: weightedVega(legs),
-    staleness_secs: spec.status === 'closed' ? null : spec.staleness,
+    staleness_secs: spec.status === 'closed' || (legs.length === 0 && units.length > 0) ? null : spec.staleness,
     staleness_partial: false,
     warnings: spec.warnings ?? [],
     legs,
+    ...(units.length > 0 ? { units } : {}),
     greeks_source: legs.length > 0 ? greeksSourceNow() : { ...ALL_COMPUTED },
     // The mock book holds nothing past its expiry: every leg is live.
     expired_legs: [],
@@ -784,7 +865,7 @@ function nowIso(): string {
 
 /** The group a trade is on: its legs', or SPX for a closed one with none. */
 function groupOfSpec(spec: TradeSpec): string {
-  return groupOf(spec.legs[0]?.underlying ?? 'SPX')
+  return groupOf(spec.legs[0]?.underlying ?? unitsOf(spec)[0]?.underlying ?? 'SPX')
 }
 
 function tradesOf(status: TradeSpec['status'], group: string | null): Trade[] {
@@ -822,11 +903,12 @@ function checkGroupIds(ids: readonly string[]): void {
 
 function portfolioOf(trades: Trade[]): PortfolioStats {
   const allLegs = trades.flatMap((t) => t.legs)
+  const allUnits = trades.flatMap((t) => t.units ?? [])
   return {
     count: trades.length,
     pnl_open: round2(trades.reduce((a, t) => a + t.pnl_open, 0)),
     pnl_total: round2(trades.reduce((a, t) => a + t.pnl_total, 0)),
-    greeks: positionGreeks(allLegs),
+    greeks: addUnitDelta(positionGreeks(allLegs), allUnits),
     weighted_vega: weightedVega(allLegs),
     weighted_vega_reference: WV_REFERENCE,
     greeks_source: allLegs.length > 0 ? greeksSourceNow() : { ...ALL_COMPUTED },
@@ -884,6 +966,54 @@ export function mockSnapshot(): MarketSnapshot {
     market_open: true,
     greeks_mode: mockGreeksMode,
     product_spots: mockGroup === 'SPX' && mockXspOwn ? [xspSpotQuote()] : [],
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Underlying stats (0.10.0)
+ * ------------------------------------------------------------------ */
+
+const IV_DAYS = 30
+
+/** `GET /underlying/stats` — the fixture's day range (from the last and the
+ *  change) and the mock surface's ATM vol at 30 days. */
+function mockUnderlyingStats(product: string): UnderlyingStats {
+  const products = productsOf(mockGroup)
+  if (!products.includes(product)) {
+    throw badRequest(`a quote must be on ${products.join(' or ')}, not ${product}`)
+  }
+  const quote =
+    product === 'XSP'
+      ? mockXspOwn
+        ? xspSpotQuote()
+        : { last: spot / XSP_DIVISOR, change: spotChange / XSP_DIVISOR }
+      : { last: productSpot(product), change: mockGroup === 'ACME' ? ACME_CHANGE : spotChange }
+  const open = quote.last - quote.change + 0.25 * quote.change
+  // One expiration per date, PM preferred; none under a week out.
+  const byDate = new Map<IsoDate, ChainExpiry>()
+  for (const e of mockExpirations(MOCK_TODAY, product)) {
+    if (e.dte >= 7 && (!byDate.has(e.expiry) || e.settlement === 'pm')) byDate.set(e.expiry, e)
+  }
+  const listed = [...byDate.values()].sort((a, b) => a.dte - b.dte)
+  const below = listed.filter((e) => e.dte <= IV_DAYS).at(-1)
+  const above = listed.find((e) => e.dte > IV_DAYS)
+  const picked = below?.dte === IV_DAYS ? [below] : [below, above].filter((e) => e !== undefined)
+  const t = IV_DAYS / 365
+  const iv =
+    mockGroup === 'ACME'
+      ? acmeIv(ACME_SPOT, t)
+      : surfaceIv(spot, BASE_SPOT, t) + (product === 'XSP' && mockXspOwn ? XSP_VOL_OFFSET : 0)
+  return {
+    underlying: product,
+    as_of: nowIso(),
+    open: round2(open),
+    high: round2(Math.max(open, quote.last) + 0.004 * quote.last),
+    low: round2(Math.min(open, quote.last) - 0.004 * quote.last),
+    session: MOCK_TODAY,
+    iv: picked.length > 0 ? iv : null,
+    iv_days: IV_DAYS,
+    iv_expiries: picked.map((e) => e.expiry),
+    iv_source: picked.length > 0 ? quoteSourceName() : null,
   }
 }
 
@@ -1042,6 +1172,7 @@ function curveFor(
   date: IsoDate,
   req: RiskGraphRequest,
   basisAdjust: number,
+  units: readonly UnitSpec[] = [],
 ): number[] {
   return prices.map((price) => {
     let value = 0
@@ -1063,6 +1194,7 @@ function curveFor(
             })
       value += v * scale * leg.qty * MULT
     }
+    for (const unit of units) value += unit.qty * unitValue(unit.underlying, price)
     return round2(value + basisAdjust)
   })
 }
@@ -1078,8 +1210,9 @@ function t0GreeksFor(
   prices: number[],
   today: IsoDate,
   req: RiskGraphRequest,
+  units: readonly UnitSpec[] = [],
 ): RiskGreeks | null {
-  const delta = new Array(prices.length).fill(0)
+  const delta = new Array(prices.length).fill(unitsDelta(units))
   const gamma = new Array(prices.length).fill(0)
   const theta = new Array(prices.length).fill(0)
   const vega = new Array(prices.length).fill(0)
@@ -1129,6 +1262,7 @@ function basisFor(specs: TradeSpec[], includeRealized: boolean): number {
     for (const leg of spec.legs) {
       adjust -= legCostBasis(leg, spec.opened_on, spec.spotAtOpen) * leg.qty * MULT
     }
+    for (const unit of unitsOf(spec)) adjust -= unitAvgCost(unit, spec.spotAtOpen) * unit.qty
     if (includeRealized) adjust += spec.realized - spec.fees
   }
   return adjust
@@ -1193,8 +1327,12 @@ function probabilityOfProfit(
  * server's rule (`service::positions_with_model`); without a model the mock
  * keeps treating an empty list as nothing, as it always has.
  */
-function graphSpecs(tradeIds: readonly string[], modelLegs: ModelLegDto[] | undefined): TradeSpec[] {
-  const model = modelSpecFrom(modelLegs)
+function graphSpecs(
+  tradeIds: readonly string[],
+  modelLegs: ModelLegDto[] | undefined,
+  modelUnits: ModelUnit[] | undefined,
+): TradeSpec[] {
+  const model = modelSpecFrom(modelLegs, modelUnits)
   const trades = selectedSpecs([...tradeIds])
   return model === null ? trades : [...trades, model]
 }
@@ -1205,8 +1343,11 @@ export function mockRiskGraph(req: RiskGraphRequest): RiskGraphResponse {
   // ATM vol of the group on screen.
   const atmIv = (price: number, t: number): number =>
     mockGroup === 'ACME' ? acmeIv(price, t) : surfaceIv(price, BASE_SPOT, t)
-  const specs = graphSpecs(req.trade_ids, req.model_legs)
+  const specs = graphSpecs(req.trade_ids, req.model_legs, req.model_units)
   const legs = flatten(specs).filter((l) => l.qty !== 0)
+  const units = specs.flatMap(unitsOf)
+  /** No front expiry to hang anything on (§ units only). */
+  const unitsOnly = legs.length === 0 && units.length > 0
   const today = MOCK_TODAY
   // A spot override re-centres the scenario without moving the live tape.
   const refSpot = req.spot_override ?? spot
@@ -1225,7 +1366,7 @@ export function mockRiskGraph(req: RiskGraphRequest): RiskGraphResponse {
       date,
       kind,
       ...lineKeyLabel(kind, date, today, frontExpiry),
-      pnl: curveFor(legs, prices, date, req, adjust),
+      pnl: curveFor(legs, prices, date, req, adjust, units),
     }
   })
 
@@ -1235,7 +1376,7 @@ export function mockRiskGraph(req: RiskGraphRequest): RiskGraphResponse {
   // Greeks only exist for an actual T+0 line — no synthesizing them for a
   // book where the trader has edited T+0 out of the date list.
   const t0Line = lines.find((l) => l.kind === 't0')
-  const t0_greeks = t0Line ? t0GreeksFor(legs, prices, today, req) : null
+  const t0_greeks = t0Line ? t0GreeksFor(legs, prices, today, req, units) : null
   const per_trade = specs.map((spec) => {
     const specLegs = flatten([spec]).filter((l) => l.qty !== 0)
     return {
@@ -1248,6 +1389,7 @@ export function mockRiskGraph(req: RiskGraphRequest): RiskGraphResponse {
         overlay?.date ?? today,
         req,
         basisFor([spec], includeRealized),
+        unitsOf(spec),
       ),
     }
   })
@@ -1274,7 +1416,7 @@ export function mockRiskGraph(req: RiskGraphRequest): RiskGraphResponse {
       analysis_breakevens: breakevensOf(prices, reference),
     }
   } else if (legs.length > 0 && frontExpiry !== null) {
-    reference = curveFor(legs, prices, frontExpiry, req, adjust)
+    reference = curveFor(legs, prices, frontExpiry, req, adjust, units)
     breakevens.expiry = breakevensOf(prices, reference)
     terminal = { key: 'expiry', date: frontExpiry, kind: 'expiry', drawn: false, analysis_breakevens: breakevens.expiry }
   } else {
@@ -1310,13 +1452,15 @@ export function mockRiskGraph(req: RiskGraphRequest): RiskGraphResponse {
     max_profit_on_range: reference.length > 0 ? round2(Math.max(...reference)) : 0,
     max_loss_on_range: reference.length > 0 ? round2(Math.min(...reference)) : 0,
     pop: frontAtmIv === null ? null : probabilityOfProfit(prices, reference, tTerminal, frontAtmIv, refSpot),
-    sigma_bands: {
-      one: [round2(refSpot * Math.exp(drift - sd)), round2(refSpot * Math.exp(drift + sd))],
-      two: [
-        round2(refSpot * Math.exp(drift - 2 * sd)),
-        round2(refSpot * Math.exp(drift + 2 * sd)),
-      ],
-    },
+    sigma_bands: unitsOnly
+      ? { one: [round2(refSpot), round2(refSpot)], two: [round2(refSpot), round2(refSpot)] }
+      : {
+          one: [round2(refSpot * Math.exp(drift - sd)), round2(refSpot * Math.exp(drift + sd))],
+          two: [
+            round2(refSpot * Math.exp(drift - 2 * sd)),
+            round2(refSpot * Math.exp(drift + 2 * sd)),
+          ],
+        },
     front_atm_iv: frontAtmIv,
     front_expiry: frontExpiry,
     terminal,
@@ -1334,10 +1478,11 @@ export function mockWhatIf(req: WhatIfRequest): WhatIfResponse {
     throw outOfRange(`a what-if date (${req.date}) before the valuation date ${MOCK_TODAY}`)
   }
   checkGroupIds(req.trade_ids)
-  const specs = graphSpecs(req.trade_ids, req.model_legs)
+  const specs = graphSpecs(req.trade_ids, req.model_legs, req.model_units)
   const legs = flatten(specs).filter((l) => l.qty !== 0)
-  let value = 0
-  const greeks: Greeks = { ...ZERO_GREEKS }
+  const units = specs.flatMap(unitsOf)
+  let value = units.reduce((a, u) => a + u.qty * unitValue(u.underlying, req.price), 0)
+  const greeks: Greeks = { ...ZERO_GREEKS, delta: unitsDelta(units) }
   for (const leg of legs) {
     const t = yearFraction(req.date, leg.expiry)
     // The surface at the leg's own `t`, as `legMark` and `curveFor` read it:
@@ -1602,6 +1747,7 @@ export function resetMockTradeSource(): void {
   mockSource = null
   MOCK_RECENT_SOURCES.length = 0
   resetMockAccounts()
+  mockTradeUnits.clear()
 }
 
 function totalLegs(): number {
@@ -2135,14 +2281,57 @@ function modelKey(c: ModelContract): string {
   return `${c.underlying}|${c.root}|${c.expiry}|${c.right}|${c.strike}`
 }
 
+function wholeUnits(underlying: string, qty: number): void {
+  if (!Number.isInteger(qty) || qty === 0 || Math.abs(qty) > MAX_MODEL_UNITS) {
+    throw outOfRange(
+      `a modeled quantity of ${qty} is not a whole number of ${unitNoun(underlying, 2)} between 1 and ${MAX_MODEL_UNITS} either way`,
+    )
+  }
+}
+
+/** A request's units, checked, summed per product and zero totals dropped,
+ *  sorted by product. */
+function netUnits<T extends { underlying: string; qty: number; price?: number | null }>(
+  units: T[] | undefined,
+): { underlying: string; qty: number; price: number | null }[] {
+  if (!Array.isArray(units) || units.length === 0) return []
+  if (units.length > MAX_MODEL_LEGS) {
+    throw outOfRange(`${units.length} modeled units is more than the ${MAX_MODEL_LEGS} a model holds`)
+  }
+  const merged = new Map<string, { underlying: string; qty: number; price: number | null }>()
+  for (const unit of units) {
+    const products = productsOf(mockGroup)
+    if (!products.includes(unit.underlying)) {
+      throw badRequest(`a modeled unit must be on ${products.join(' or ')}, not ${String(unit.underlying)}`)
+    }
+    wholeUnits(unit.underlying, unit.qty)
+    const price = unit.price ?? null
+    const prev = merged.get(unit.underlying)
+    if (prev && prev.price !== price) throw invalidCommit('two different prices were given for one contract')
+    merged.set(unit.underlying, { underlying: unit.underlying, qty: (prev?.qty ?? 0) + unit.qty, price })
+  }
+  return [...merged.values()]
+    .filter((unit) => unit.qty !== 0)
+    .sort((a, b) => a.underlying.localeCompare(b.underlying))
+}
+
 /**
- * The model position a request's `model_legs` describe — or null when there
- * are none. Same contract summed, zero totals dropped, and every leg entered
+ * The model position a request's `model_legs` and `model_units` describe — or
+ * null when they net to nothing. Same contract summed, zero totals dropped, and every leg entered
  * at today's model mark (unrounded, like the book's value), so its T+0 P&L at
  * spot is exactly zero: the server's "entry = current mark" rule.
  */
-function modelSpecFrom(legs: ModelLegDto[] | undefined): TradeSpec | null {
-  if (!Array.isArray(legs) || legs.length === 0) return null
+function modelSpecFrom(
+  modelLegs: ModelLegDto[] | undefined,
+  modelUnits?: ModelUnit[],
+): TradeSpec | null {
+  const legs = Array.isArray(modelLegs) ? modelLegs : []
+  const units: UnitSpec[] = netUnits(modelUnits).map((u) => ({
+    underlying: u.underlying,
+    qty: u.qty,
+    avgCost: unitLevelNow(u.underlying),
+  }))
+  if (legs.length === 0 && units.length === 0) return null
   if (legs.length > MAX_MODEL_LEGS) throw outOfRange(`at most ${MAX_MODEL_LEGS} model legs`)
   const merged = new Map<string, { contract: ModelContract; qty: number }>()
   for (const leg of legs) {
@@ -2169,8 +2358,9 @@ function modelSpecFrom(legs: ModelLegDto[] | undefined): TradeSpec | null {
     }
     specs.push({ ...base, avgCost: legMarkNow(base, today) })
   }
-  if (specs.length === 0) return null
+  if (specs.length === 0 && units.length === 0) return null
   return {
+    units,
     id: 'model',
     name: 'Model',
     status: 'open',
@@ -2199,7 +2389,7 @@ function mockPortfolio(req: PortfolioRequest): PortfolioStats {
   checkGroupIds(req?.ids ?? [])
   const wanted = new Set(req?.ids ?? [])
   const trades = [...openTrades(), ...closedTrades()].filter((t) => wanted.has(t.id))
-  const model = modelSpecFrom(req?.model_legs)
+  const model = modelSpecFrom(req?.model_legs, req?.model_units)
   if (model === null) return portfolioOf(trades)
   const stats = portfolioOf([...trades, buildTrade(model, MOCK_TODAY, nowIso())])
   // `count` is the number of trades; the model is not one.
@@ -2240,7 +2430,7 @@ function tosContractText(c: LegSpec): string {
  * to the cent, so every screen that lists orders has lines to show and copy.
  */
 function mockModelOrders(req: ModelOrdersRequest): ModelOrdersResponse {
-  const model = modelSpecFrom(req?.model_legs)
+  const model = modelSpecFrom(req?.model_legs, req?.model_units)
   if (model === null) return { orders: [], text: '' }
   const orders: TosOrderDto[] = model.legs.map((leg) => {
     const buy = leg.qty > 0
@@ -2261,7 +2451,32 @@ function mockModelOrders(req: ModelOrdersRequest): ModelOrdersResponse {
       unquoted: [],
     }
   })
-  return { orders, text: orders.map((order) => `${order.line}\n`).join('') }
+  const stockOrders: StockOrderDto[] = []
+  const notes: string[] = []
+  for (const unit of unitsOf(model)) {
+    const signed = `${unit.qty > 0 ? '+' : '-'}${Math.abs(unit.qty)}`
+    if (isIndexSymbol(unit.underlying)) {
+      notes.push(
+        `${unit.underlying} units are not tradable: no order line for ${signed} ${unit.underlying}.`,
+      )
+      continue
+    }
+    const price = round2(unit.avgCost ?? 0)
+    const side = unit.qty > 0 ? 'buy' : 'sell'
+    stockOrders.push({
+      side,
+      qty: Math.abs(unit.qty),
+      symbol: unit.underlying,
+      price,
+      line: `${side.toUpperCase()} ${signed} ${unit.underlying} @${price.toFixed(2)} LMT`,
+    })
+  }
+  return {
+    orders,
+    ...(stockOrders.length > 0 ? { stock_orders: stockOrders } : {}),
+    ...(notes.length > 0 ? { notes } : {}),
+    text: [...orders, ...stockOrders].map((order) => `${order.line}\n`).join(''),
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -2279,7 +2494,7 @@ const MAX_ACCOUNTS = 64
 
 interface MockCommitRow {
   key: string
-  contract: OptionContract
+  underlying: string
   /** Signed open quantity (long positive). */
   qty: number
 }
@@ -2356,6 +2571,21 @@ function checkFee(value: unknown, fallback: number): number {
     Math.abs(value * 100 - Math.round(value * 100)) > 1e-6
   ) {
     throw outOfRange('a fee must be between 0 and 100 dollars with at most 2 decimals')
+  }
+  return value
+}
+
+/** The per-share fee: 0–1 dollar, at most 4 decimals. */
+function checkShareFee(value: unknown, fallback: number): number {
+  if (value === undefined || value === null) return fallback
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > 1 ||
+    Math.abs(value * 10000 - Math.round(value * 10000)) > 1e-6
+  ) {
+    throw outOfRange('a per-share fee must be between 0 and 1 dollar with at most 4 decimals')
   }
   return value
 }
@@ -2480,6 +2710,7 @@ function createAccount(req: Record<string, unknown>): CreateAccountResponse {
     fee_per_contract: checkFee(req.fee_per_contract, MOCK_DEFAULT_FEES.fee_per_contract),
     fee_per_contract_xsp: checkFee(req.fee_per_contract_xsp, MOCK_DEFAULT_FEES.fee_per_contract_xsp),
     fee_per_contract_other: checkFee(req.fee_per_contract_other, BUILTIN_FEES.fee_per_contract_other),
+    fee_per_share: checkShareFee(req.fee_per_share, 0),
   }
   const account: MockModelAccount = { id: slug, name, created_at: nowIso(), fees, book: [] }
   mockModels.push(account)
@@ -2509,6 +2740,7 @@ function updateAccount(req: Record<string, unknown>): Account {
       req.fee_per_contract_other,
       found.fees.fee_per_contract_other ?? BUILTIN_FEES.fee_per_contract_other,
     ),
+    fee_per_share: checkShareFee(req.fee_per_share, found.fees.fee_per_share ?? 0),
   }
   return accountRow(found)
 }
@@ -2546,15 +2778,27 @@ function deleteAccount(id: string): DeleteAccountResponse {
  */
 export function seedMockAccountTrade(
   accountId: string,
-  trade: { id: string; name: string; legs: { contract: ModelContract; qty: number }[] },
+  trade: {
+    id: string
+    name: string
+    legs: { contract: ModelContract; qty: number }[]
+    units?: ModelUnit[]
+  },
 ): void {
   const account = mockModels.find((m) => m.id === accountId)
   if (!account) throw new Error(`mock: no model account ${accountId}`)
   account.book.push({
     id: trade.id,
     name: trade.name,
-    rows: trade.legs.map((leg) => ({ key: modelKey(leg.contract), contract: contractOf(leg.contract), qty: leg.qty })),
+    rows: [
+      ...trade.legs.map((leg) => ({ key: modelKey(leg.contract), underlying: leg.contract.underlying, qty: leg.qty })),
+      ...(trade.units ?? []).map((u) => ({ key: unitKey(u.underlying), underlying: u.underlying, qty: u.qty })),
+    ],
   })
+}
+
+function unitKey(underlying: string): string {
+  return `units|${underlying}`
 }
 
 function invalidCommit(detail: string): MockProblem {
@@ -2586,7 +2830,7 @@ function commitFee(fees: AccountFees, underlying: string): number {
 /** No leg opens into a trade of another group. */
 function checkTradeGroup(trade: MockBookTrade): void {
   const spec = TRADE_SPECS.find((s) => s.id === trade.id)
-  const first = trade.rows[0]?.contract.underlying
+  const first = trade.rows[0]?.underlying
   const group = first !== undefined ? groupOf(first) : spec ? groupOfSpec(spec) : mockGroup
   if (group !== mockGroup) {
     throw invalidCommit(
@@ -2627,8 +2871,9 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
     merged.set(key, { contract: leg.contract, qty: (prev?.qty ?? 0) + leg.qty, price })
   }
   const netted = [...merged.entries()].filter(([, v]) => v.qty !== 0)
-  if (netted.length === 0) throw invalidCommit('the legs net to nothing')
-  for (const [, v] of netted) {
+  const nettedUnits = netUnits(req?.units)
+  if (netted.length === 0 && nettedUnits.length === 0) throw invalidCommit('the legs net to nothing')
+  for (const v of [...netted.map(([, leg]) => leg), ...nettedUnits]) {
     const p = v.price
     if (p !== null && (p < 0 || p > 100000 || Math.abs(p * 10000 - Math.round(p * 10000)) > 1e-6)) {
       throw outOfRange('a price must be between 0 and 100000 with at most 4 decimals')
@@ -2675,17 +2920,51 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
     return { key, v, price, source, expired }
   })
 
+  const pricedUnits: CommitPricedUnit[] = nettedUnits.map((u) => ({
+    underlying: u.underlying,
+    qty: u.qty,
+    price: u.price ?? round2(unitLevelNow(u.underlying)),
+    price_source: u.price !== null ? 'given' : 'mark',
+  }))
+
+  // One list for the planner: legs, then units, each with its own code, fee
+  // and multiplier.
+  const items = [
+    ...priced.map(({ key, v, price, expired }) => ({
+      key,
+      underlying: v.contract.underlying,
+      code: contractOf(v.contract).tos_code,
+      qty: v.qty,
+      price,
+      expired,
+      expiry: v.contract.expiry,
+      // An expiration is not a trade: no fee.
+      fee: expired ? 0 : commitFee(account.fees, v.contract.underlying),
+      multiplier: MULT,
+    })),
+    ...pricedUnits.map((u) => ({
+      key: unitKey(u.underlying),
+      underlying: u.underlying,
+      code: u.underlying,
+      qty: u.qty,
+      price: u.price,
+      expired: false,
+      expiry: MOCK_TODAY,
+      fee: isIndexSymbol(u.underlying) ? 0 : (account.fees.fee_per_share ?? 0),
+      multiplier: 1,
+    })),
+  ]
+
   const lines: CommitLine[] = []
+  const multipliers: number[] = []
   let rowsClosed = 0
   let rowsSplit = 0
   let rowsAdded = 0
-  const opens: { key: string; contract: OptionContract; qty: number; price: number }[] = []
+  const opens: (typeof items)[number][] = []
   const closes: { trade: MockBookTrade; row: MockCommitRow; k: number }[] = []
-  for (const { key, v, price, expired } of priced) {
-    const c = contractOf(v.contract)
-    // An expiration is not a trade: no fee.
-    const fee = expired ? 0 : commitFee(account.fees, v.contract.underlying)
-    let left = v.qty
+  for (const item of items) {
+    const { key, code, price, expired, fee } = item
+    let left = item.qty
     for (const t of existing) {
       for (const row of t.rows) {
         if (row.key !== key || left === 0 || Math.sign(row.qty) === Math.sign(left) || row.qty === 0) continue
@@ -2694,27 +2973,26 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
         if (Math.abs(k) < Math.abs(row.qty)) rowsSplit++
         rowsClosed++
         left -= k
+        multipliers.push(item.multiplier)
         lines.push({
           action: 'close',
           trade_id: t.id,
           side: k > 0 ? 'buy' : 'sell',
           qty: Math.abs(k),
-          tos_code: c.tos_code,
+          tos_code: code,
           price,
           fees: round2(Math.abs(k) * fee),
           // An expired contract's close is dated the day it settled.
-          date: expired ? v.contract.expiry : MOCK_TODAY,
+          date: expired ? item.expiry : MOCK_TODAY,
         })
       }
     }
     if (left !== 0 && expired) {
       throw invalidCommit(
-        `${c.tos_code} expired on ${v.contract.expiry}: an expired contract can only close what the chosen trades hold open, and ${Math.abs(left)} of its ${Math.abs(v.qty)} would open a new position`,
+        `${code} expired on ${item.expiry}: an expired contract can only close what the chosen trades hold open, and ${Math.abs(left)} of its ${Math.abs(item.qty)} would open a new position`,
       )
     }
-    if (left !== 0) {
-      opens.push({ key, contract: c, qty: left, price })
-    }
+    if (left !== 0) opens.push({ ...item, qty: left })
   }
   let target: CommitTrade | null = null
   let targetTrade: MockBookTrade | null = null
@@ -2732,16 +3010,16 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
       throw invalidCommit('name the new trade the remaining quantity opens in')
     }
     for (const o of opens) {
-      const fee = commitFee(account.fees, o.contract.underlying)
       rowsAdded++
+      multipliers.push(o.multiplier)
       lines.push({
         action: 'open',
         trade_id: target.id,
         side: o.qty > 0 ? 'buy' : 'sell',
         qty: Math.abs(o.qty),
-        tos_code: o.contract.tos_code,
+        tos_code: o.code,
         price: o.price,
-        fees: round2(Math.abs(o.qty) * fee),
+        fees: round2(Math.abs(o.qty) * o.fee),
         date: MOCK_TODAY,
       })
     }
@@ -2749,7 +3027,8 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
 
   const fees = round2(lines.reduce((a, l) => a + l.fees, 0))
   const netCash = round2(
-    lines.reduce((a, l) => a + (l.side === 'sell' ? 1 : -1) * l.qty * l.price * MULT, 0) - fees,
+    lines.reduce((a, l, i) => a + (l.side === 'sell' ? 1 : -1) * l.qty * l.price * (multipliers[i] ?? MULT), 0) -
+      fees,
   )
 
   let committed = false
@@ -2758,7 +3037,7 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
     if (targetTrade !== null) {
       if (target?.new) account.book.push(targetTrade)
       else if (!account.book.includes(targetTrade)) account.book.push(targetTrade)
-      for (const o of opens) targetTrade.rows.push({ key: o.key, contract: o.contract, qty: o.qty })
+      for (const o of opens) targetTrade.rows.push({ key: o.key, underlying: o.underlying, qty: o.qty })
     }
     committed = true
   }
@@ -2774,6 +3053,7 @@ function commitModel(req: CommitModelRequest): CommitModelResponse {
       price: p.price,
       price_source: p.source,
     })),
+    ...(pricedUnits.length > 0 ? { units: pricedUnits } : {}),
     lines,
     rows_closed: rowsClosed,
     rows_split: rowsSplit,
@@ -3049,6 +3329,8 @@ export function mockRequest(path: string, init?: RequestInit): unknown {
     }
     case '/config':
       return MOCK_CONFIG
+    case '/underlying/stats':
+      return mockUnderlyingStats(new URLSearchParams(search).get('underlying') ?? mockGroup)
     case '/chain/expirations':
       return mockChainExpirations(new URLSearchParams(search).get('underlying') ?? mockGroup)
     default:

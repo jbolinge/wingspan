@@ -186,6 +186,14 @@ pub struct Valuation<'a> {
     /// The own markets of proxied products, by underlying; `None` prices
     /// every such contract through its proxy.
     pub products: Option<&'a BTreeMap<String, ProductMarket>>,
+    /// Quoted levels of proxied products (XSP), in their own points; one
+    /// missing here is taken as its fraction of [`Valuation::spot`].
+    pub unit_levels: Option<&'a BTreeMap<String, f64>>,
+}
+
+/// Group points per point of `underlying`: 10 for XSP, 1 for everything else.
+pub(crate) fn unit_ratio(underlying: &str) -> f64 {
+    index_proxy(underlying).map_or(1.0, |(_, ratio)| f64::from(ratio))
 }
 
 impl<'a> Valuation<'a> {
@@ -208,6 +216,7 @@ impl<'a> Valuation<'a> {
             dynamics: &STICKY_STRIKE,
             settlements: None,
             products: None,
+            unit_levels: None,
         }
     }
 
@@ -218,6 +227,32 @@ impl<'a> Valuation<'a> {
             products: Some(products),
             ..self
         }
+    }
+
+    /// Value units of a proxied product from its own quoted level.
+    #[must_use]
+    pub fn with_unit_levels(self, levels: &'a BTreeMap<String, f64>) -> Self {
+        Self {
+            unit_levels: Some(levels),
+            ..self
+        }
+    }
+
+    /// Dollars per unit of `underlying` with the group's axis at `price`: a
+    /// straight line through today's level, the same at every date and vol
+    /// shift.
+    #[must_use]
+    pub fn unit_value(&self, underlying: &str, price: f64) -> f64 {
+        self.unit_value_now(underlying) + (price - self.spot) / unit_ratio(underlying)
+    }
+
+    /// Today's level of `underlying` in its own points: its quote when there
+    /// is one, else its fraction of the snapshot's spot.
+    #[must_use]
+    pub fn unit_value_now(&self, underlying: &str) -> f64 {
+        self.unit_levels
+            .and_then(|levels| levels.get(underlying).copied())
+            .unwrap_or_else(|| self.spot / unit_ratio(underlying))
     }
 
     /// The product market pricing `contract` from its own solved quote; `None`

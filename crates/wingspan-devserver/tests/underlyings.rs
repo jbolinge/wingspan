@@ -35,6 +35,12 @@ async fn the_symbol_is_read_changed_and_refused() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["underlying"], "XSP");
 
+    let stats = handle.api("/underlying/stats?underlying=XSP");
+    let (status, body) = send(client.get(&stats)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["underlying"], "XSP");
+    assert!(body["high"].is_number() && body["iv"].is_number(), "{body}");
+
     let (status, body) = send(put(json!({ "symbol": "ACME" }))).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["active"], "ACME");
@@ -43,6 +49,11 @@ async fn the_symbol_is_read_changed_and_refused() {
     let (status, body) = send(client.get(&xsp)).await;
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["detail"], "a chain must be on ACME, not XSP");
+    let (_, body) = send(client.get(handle.api("/underlying/stats"))).await;
+    assert_eq!(body["underlying"], "ACME");
+    let (status, body) = send(client.get(&stats)).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["detail"], "a quote must be on ACME, not XSP");
 
     for (symbol, status, slug) in [
         ("ZZZZ", 422, "underlying-unavailable"),

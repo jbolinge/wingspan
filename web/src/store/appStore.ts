@@ -7,12 +7,12 @@
  * Server data never lives here — that is TanStack Query's job. This store only
  * holds what the trader chose. Modeled legs count as a choice: they are UI
  * scratch state, never part of the book, and travel to the server only as the
- * additive `model_legs` field of the read requests.
+ * additive `model_legs` and `model_units` fields of the read requests.
  */
 
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { ChainUnderlying, OptionContract } from '../api/types'
+import type { ChainUnderlying, ModelUnit, OptionContract } from '../api/types'
 import type { SortDir, SortKey } from '../lib/aggregate'
 import { liveDateSpecs, liveHiddenLines } from '../lib/lines'
 import { isLiveModelLeg } from '../lib/model'
@@ -109,6 +109,9 @@ export type ModelView = 'chain' | 'graph'
 export interface ModelSettings {
   /** Keyed by `contract.tos_code` (one entry per contract); qty never 0. */
   legs: ModelLeg[]
+  /** Modeled shares / index units: one entry per product of the group, qty
+   *  never 0, kept in `productsOf` order. New in 0.10.0. */
+  units: ModelUnit[]
   /** Draw the model in the risk graph. */
   include: boolean
   /** With a model drawn over selected trades, also draw the position
@@ -141,6 +144,7 @@ export const AUTO_EXPIRY = 'auto'
 
 export const DEFAULT_MODEL: ModelSettings = {
   legs: [],
+  units: [],
   include: true,
   comparePosition: true,
   expiry: AUTO_EXPIRY,
@@ -153,6 +157,8 @@ export const DEFAULT_MODEL: ModelSettings = {
 export const MAX_MODEL_QTY = 999
 /** … and more legs than this. The store never builds a request it would refuse. */
 export const MAX_MODEL_LEGS = 64
+/** The server refuses a modeled share / unit |qty| above this. */
+export const MAX_MODEL_UNITS = 100_000
 
 /** The graph settings that mean nothing on another symbol: prices, dates and
  *  lines of one group. The rest (points, toggles, vol shift…) is shared. */
@@ -177,6 +183,7 @@ export type GroupGraph = Pick<GraphSettings, (typeof GROUP_GRAPH_KEYS)[number]>
 /** What is parked while another underlying group is on screen. */
 export interface GroupUi {
   legs: ModelLeg[]
+  units: ModelUnit[]
   expiry: string | null
   /** The product (`model.underlying`). */
   underlying: ChainUnderlying
@@ -193,6 +200,7 @@ function groupGraphOf(graph: GraphSettings): GroupGraph {
 export function defaultGroupUi(group: string): GroupUi {
   return {
     legs: [],
+    units: [],
     expiry: AUTO_EXPIRY,
     underlying: group,
     selected: [],
@@ -201,10 +209,10 @@ export function defaultGroupUi(group: string): GroupUi {
   }
 }
 
-/** The groups, other than the active one, that hold modeled legs. */
+/** The groups, other than the active one, that hold modeled legs or units. */
 export function parkedModelGroups(parked: Readonly<Record<string, GroupUi>>): string[] {
   return Object.keys(parked)
-    .filter((group) => (parked[group]?.legs.length ?? 0) > 0)
+    .filter((group) => (parked[group]?.legs.length ?? 0) > 0 || (parked[group]?.units.length ?? 0) > 0)
     .sort()
 }
 
@@ -220,6 +228,53 @@ export function normalizeModelQty(qty: number): number {
   return Math.max(-MAX_MODEL_QTY, Math.min(MAX_MODEL_QTY, rounded))
 }
 
+/** Round to an integer and clamp to ±`MAX_MODEL_UNITS`; unreadable is 0. */
+function normalizeUnitQty(qty: number): number {
+  if (!Number.isFinite(qty)) return 0
+  const rounded = Math.round(qty)
+  if (rounded === 0) return 0
+  return Math.max(-MAX_MODEL_UNITS, Math.min(MAX_MODEL_UNITS, rounded))
+}
+
+/** One entry per product of `group` (duplicates summed, as the server does),
+ *  zero totals dropped, in `productsOf` order. */
+function netUnits(units: readonly ModelUnit[], group: string): ModelUnit[] {
+  return productsOf(group).flatMap((underlying) => {
+    const qty = normalizeUnitQty(
+      units.reduce((sum, unit) => (unit.underlying === underlying ? sum + normalizeUnitQty(unit.qty) : sum), 0),
+    )
+    return qty === 0 ? [] : [{ underlying, qty }]
+  })
+}
+
+function sanitizeUnits(saved: unknown, group: string): ModelUnit[] {
+  if (!Array.isArray(saved)) return []
+  return netUnits(
+    (saved as ModelUnit[]).map((unit) => ({ underlying: unit?.underlying, qty: Number(unit?.qty) })),
+    group,
+  )
+}
+
+/** Legs netted per contract, with `setModelQty`'s rounding, clamp and limit. */
+function netLegs(next: readonly ModelLeg[]): ModelLeg[] {
+  const legs: ModelLeg[] = []
+  for (const leg of next) {
+    const qty = normalizeModelQty(leg.qty)
+    const index = legs.findIndex((l) => l.contract.tos_code === leg.contract.tos_code)
+    // An expired close keeps its flag (Close sets it; nothing else can model
+    // an expired contract).
+    const flag = leg.expiredClose === true ? { expiredClose: true as const } : {}
+    if (index === -1) {
+      if (qty !== 0 && legs.length < MAX_MODEL_LEGS) legs.push({ contract: leg.contract, qty, ...flag })
+    } else {
+      const netted = normalizeModelQty((legs[index]?.qty ?? 0) + qty)
+      if (netted === 0) legs.splice(index, 1)
+      else legs[index] = { contract: leg.contract, qty: netted, ...flag }
+    }
+  }
+  return legs
+}
+
 /**
  * Re-validates a persisted model slice: an old or hand-edited blob must not
  * put a zero, fractional or duplicated leg into a request the server would
@@ -229,6 +284,7 @@ function sanitizeModel(saved: Partial<ModelSettings> | undefined, group: string)
   const merged = { ...DEFAULT_MODEL, ...(saved ?? {}) }
   return {
     legs: sanitizeLegs(merged.legs),
+    units: sanitizeUnits(merged.units, group),
     include: merged.include !== false,
     comparePosition: merged.comparePosition !== false,
     expiry: typeof merged.expiry === 'string' || merged.expiry === null ? merged.expiry : AUTO_EXPIRY,
@@ -273,6 +329,7 @@ function sanitizeParked(saved: unknown, active: string): Record<string, GroupUi>
     const { underlying, expiry } = value
     out[group] = {
       legs: sanitizeLegs(value.legs),
+      units: sanitizeUnits(value.units, group),
       expiry: typeof expiry === 'string' || expiry === null ? expiry : base.expiry,
       underlying:
         typeof underlying === 'string' && productsOf(group).includes(underlying) ? underlying : group,
@@ -375,10 +432,15 @@ export interface AppState {
    *  the leg; the same rounding, clamp and 64-leg limit as `setModelQty`. */
   stepModelQty: (contract: OptionContract, delta: number) => void
   /** A trade setup fitted from the chain: these legs become the whole model
-   *  (what was modeled goes), netted per contract, with the same rounding,
-   *  clamp and 64-leg limit as `setModelQty`. The chain layout and the
-   *  toggles stay. */
+   *  (what was modeled goes, shares too), netted per contract, with the same
+   *  rounding, clamp and 64-leg limit as `setModelQty`. The chain layout and
+   *  the toggles stay. */
   setModelLegs: (legs: readonly ModelLeg[]) => void
+  /** Shares / units of one product: 0 removes; rounded and clamped to
+   *  `MAX_MODEL_UNITS`. A product outside the group on screen is ignored. */
+  setModelUnits: (underlying: string, qty: number) => void
+  /** Replaces legs and units together (Close), each netted. */
+  setModel: (legs: readonly ModelLeg[], units: readonly ModelUnit[]) => void
   removeModelLeg: (tosCode: string) => void
   /** Drag-and-drop between Model cells: the leg at `fromTosCode` moves to
    *  `to`, taking its quantity with it and replacing whatever `to` held. It
@@ -396,7 +458,7 @@ export interface AppState {
    *  trader switched to the live sheet, or the account was deleted) nothing
    *  could ever book them. A no-op when there are none. */
   dropExpiredCloses: () => void
-  /** Empties the legs only — the chain layout and the toggles stay. */
+  /** Empties the legs and units — the chain layout and the toggles stay. */
   clearModel: () => void
   /** Opens one chain section, replacing the one on screen; `null` closes it. */
   setModelExpiry: (key: string | null) => void
@@ -457,6 +519,7 @@ export const useAppStore = create<AppState>()(
               ...others,
               [s.group]: {
                 legs: s.model.legs,
+                units: s.model.units,
                 expiry: s.model.expiry,
                 underlying: s.model.underlying,
                 selected: s.selected,
@@ -470,6 +533,7 @@ export const useAppStore = create<AppState>()(
             model: {
               ...s.model,
               legs: restored.legs,
+              units: restored.units,
               expiry: restored.expiry,
               underlying: restored.underlying,
             },
@@ -588,25 +652,21 @@ export const useAppStore = create<AppState>()(
         const current = get().model.legs.find((leg) => leg.contract.tos_code === contract.tos_code)
         get().setModelQty(contract, (current?.qty ?? 0) + delta)
       },
-      setModelLegs: (next) =>
+      setModelLegs: (next) => set((s) => ({ model: { ...s.model, legs: netLegs(next), units: [] } })),
+      setModelUnits: (underlying, qty) =>
         set((s) => {
-          const legs: ModelLeg[] = []
-          for (const leg of next) {
-            const qty = normalizeModelQty(leg.qty)
-            const index = legs.findIndex((l) => l.contract.tos_code === leg.contract.tos_code)
-            // An expired close keeps its flag (Close sets it; nothing else
-            // can model an expired contract).
-            const flag = leg.expiredClose === true ? { expiredClose: true as const } : {}
-            if (index === -1) {
-              if (qty !== 0 && legs.length < MAX_MODEL_LEGS) legs.push({ contract: leg.contract, qty, ...flag })
-            } else {
-              const netted = normalizeModelQty((legs[index]?.qty ?? 0) + qty)
-              if (netted === 0) legs.splice(index, 1)
-              else legs[index] = { contract: leg.contract, qty: netted, ...flag }
-            }
-          }
-          return { model: { ...s.model, legs } }
+          if (!productsOf(s.group).includes(underlying)) return {}
+          const next = normalizeUnitQty(qty)
+          const current = s.model.units.find((unit) => unit.underlying === underlying)?.qty ?? 0
+          if (current === next) return {}
+          const units = netUnits(
+            [...s.model.units.filter((unit) => unit.underlying !== underlying), { underlying, qty: next }],
+            s.group,
+          )
+          return { model: { ...s.model, units } }
         }),
+      setModel: (legs, units) =>
+        set((s) => ({ model: { ...s.model, legs: netLegs(legs), units: netUnits(units, s.group) } })),
       removeModelLeg: (tosCode) =>
         set((s) => {
           const legs = s.model.legs.filter((leg) => leg.contract.tos_code !== tosCode)
@@ -649,7 +709,11 @@ export const useAppStore = create<AppState>()(
           return legs.length === s.model.legs.length ? {} : { model: { ...s.model, legs } }
         }),
       clearModel: () =>
-        set((s) => (s.model.legs.length === 0 ? {} : { model: { ...s.model, legs: [] } })),
+        set((s) =>
+          s.model.legs.length === 0 && s.model.units.length === 0
+            ? {}
+            : { model: { ...s.model, legs: [], units: [] } },
+        ),
       setModelExpiry: (expiry) =>
         set((s) => (s.model.expiry === expiry ? {} : { model: { ...s.model, expiry } })),
       setModelStrikeCount: (strikeCount) => set((s) => ({ model: { ...s.model, strikeCount } })),

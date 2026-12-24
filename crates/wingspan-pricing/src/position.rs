@@ -62,6 +62,26 @@ impl PositionLeg {
     }
 }
 
+/// Netted units of an underlying itself: shares, or index units. Multiplier 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnitLeg {
+    /// The product: `AAPL`, `SPX`, `XSP`.
+    pub underlying: String,
+    /// Signed: positive is long, negative is short.
+    pub qty: i32,
+    /// Average cost per unit, when known.
+    pub avg_cost: Option<Decimal>,
+}
+
+impl UnitLeg {
+    /// Average cost per unit as `f64`; `0.0` when unknown, as
+    /// [`PositionLeg::avg_cost_f64`].
+    #[must_use]
+    pub fn avg_cost_f64(&self) -> f64 {
+        self.avg_cost.and_then(|d| d.to_f64()).unwrap_or_default()
+    }
+}
+
 /// A priced set of legs with its own cash flow — one trade, usually.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Position {
@@ -72,6 +92,9 @@ pub struct Position {
     pub net_cash_flow: Decimal,
     /// Commissions + fees, always a positive cost.
     pub fees: Decimal,
+    /// Units of the underlying held beside the option legs.
+    #[serde(default)]
+    pub units: Vec<UnitLeg>,
 }
 
 impl Position {
@@ -82,6 +105,7 @@ impl Position {
             legs,
             net_cash_flow: Decimal::ZERO,
             fees: Decimal::ZERO,
+            units: Vec::new(),
         }
     }
 
@@ -111,6 +135,11 @@ impl Position {
 /// Every leg in the book, in book order.
 pub fn legs(book: &[Position]) -> impl Iterator<Item = &PositionLeg> {
     book.iter().flat_map(|p| p.legs.iter())
+}
+
+/// Every unit holding in the book, in book order.
+pub fn units(book: &[Position]) -> impl Iterator<Item = &UnitLeg> {
+    book.iter().flat_map(|p| p.units.iter())
 }
 
 #[cfg(test)]

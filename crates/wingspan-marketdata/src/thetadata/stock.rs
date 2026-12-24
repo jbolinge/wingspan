@@ -36,9 +36,10 @@ use wingspan_core::market::UnderlyingQuote;
 
 use super::history::Minute;
 use super::wire::{ny_to_utc, utc_to_ny, OhlcRow, QuoteRow};
-use super::{refused, Endpoint, HistoryKey, Query, ThetaData};
+use super::{lock, refused, Endpoint, HistoryKey, Query, ThetaData};
 use crate::error::{MarketDataError, Result};
 use crate::provider::THETADATA;
+use crate::source::DayRange;
 
 /// The real-time venue (Nasdaq Basic; Stocks Standard and up).
 pub(super) const REAL_TIME_VENUE: &str = "nqb";
@@ -180,6 +181,9 @@ impl ThetaData {
                 (quote.ok().flatten(), ohlc.ok().flatten())
             }
         };
+        if let Some(range) = ohlc.as_ref().and_then(OhlcRow::day_range) {
+            lock(&self.stock_ranges).insert(underlying.to_string(), range);
+        }
         let Some((last, at)) = stock_price(quote.as_ref(), ohlc.as_ref()) else {
             return Err(MarketDataError::NoData {
                 provider: THETADATA,
@@ -204,6 +208,19 @@ impl ThetaData {
                 format!("{underlying} price is 15 minutes delayed (your Theta Data stock plan)")
             }),
         ))
+    }
+
+    /// The day range of the last bar [`ThetaData::stock_spot`] read for
+    /// `underlying`: never a request of its own, so the venue is decided in one
+    /// place.
+    pub(super) fn stock_day_range(&self, underlying: &str) -> Result<DayRange> {
+        lock(&self.stock_ranges)
+            .get(underlying)
+            .cloned()
+            .ok_or_else(|| MarketDataError::NoData {
+                provider: THETADATA,
+                detail: format!("the {underlying} day range"),
+            })
     }
 
     // ----------------------------------------------------------- history
