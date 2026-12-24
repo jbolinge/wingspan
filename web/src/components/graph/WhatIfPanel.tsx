@@ -228,7 +228,9 @@ export function WhatIfPanel({
               </>
             ) : (
               <span className="text-muted">
-                {selected.length === 0 && modelLegs.length === 0 ? 'Select at least one trade.' : 'Computing…'}
+                {selected.length === 0 && modelLegs.length === 0 && modelUnits.length === 0
+                  ? 'Select at least one trade.'
+                  : 'Computing…'}
               </span>
             )}
           </div>
