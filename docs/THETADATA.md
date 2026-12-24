@@ -655,8 +655,9 @@ terminal refuses `venue=nqb` with HTTP 400 and serves `venue=utp_cta` 15
 minutes late. What is left:
 
 - Whether the stock endpoints spell a share class `BRK.B`.
-- Whether `/index/snapshot/ohlc` (checks 39 and 40, since 0.10.0) answers for
-  `XSP`, and what it says before the open. Either way the worst case is dashes.
+- What `/index/snapshot/ohlc` says before the open (the worst case is
+  dashes). During the session it answers for SPX and for XSP (checks 39 and
+  40, run against a real terminal on 2026-12-24).
 
 And from before:
 
