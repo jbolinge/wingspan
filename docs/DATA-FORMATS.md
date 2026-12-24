@@ -99,9 +99,11 @@ tests only — marks are never used for pricing**, live providers only);
 Wingspan summarises the legs itself, strikes and expiries, with no
 strategy name — a group on anything but SPX is named before its strikes,
 `10x XSP 650P DEC26`, `10x AAPL 200C JAN27`, and never shares a group with
-another underlying's legs); `expiry` (cross-check; the OCC code wins); `leg`/
+another underlying's legs); `expiry` (expiry, expiration, exp, exp date, expiry date, expiration date,
+expires — cross-check; the OCC code wins); `leg`/
 `description` (a human label); `pnl`/`p l` (cross-check). `Days`, `Band`
-and every unrecognised column are ignored silently.
+and every unrecognised column are ignored silently, except that an expiry,
+strike or right under one keeps a bare symbol from reading as shares (below).
 
 **Value parsing.** Money goes through the same cleaner the statement
 parser uses, so `(12,196.99)`, `$`, thousands separators and the
@@ -150,7 +152,14 @@ tradable thing) of SPX, XSP, NDX or RUT. Nothing else about the table changes:
   (`SPXW`), VIX and futures are refused with their own sentence.
 - **`Expiry` must be blank.** A bare symbol beside an expiry looks like an
   option whose code was cut short, so the row is skipped: "AAPL names no
-  option but the row has an Expiry".
+  option but the row has an Expiry". The same goes for a value in a column
+  Wingspan does not otherwise read whose header names an expiry or a strike,
+  and for `CALL`, `PUT`, `C` or `P` under `Type`, `Right`, `Put/Call` or
+  `C/P`: "SPX names no option but the row has a value under "Strike"".
+- Placeholders and labels are not tickers: `N/A`, `NA`, `NONE`, `--`,
+  `TOTAL`, `CASH`, `CALL(S)` and `PUT(S)` skip the row (so shares of the few
+  tickers spelled that way cannot be entered; their options can). A separator
+  is read only in a share class Wingspan knows, `BRK.B` and `BF.B`.
 - **`Qty` must be a whole number**; `10.5` skips the row (an option row keeps
   truncating).
 - Before 0.10.0 such a row was skipped with a warning. A sheet that has one
@@ -175,8 +184,11 @@ only when every one of its legs is.
 **How rows become a position.** One row becomes one opening leg event
 and, when it carries both a close date and a close price, one closing
 event. Events replay through the same cost book the folder path used,
-sorted by `(date, phase, instant, row)` with **opens before closes within
-a date regardless of clock time** — otherwise a same-day open-and-close
+sorted by date. Within a date, events that carry a clock time (an open's
+`Key` field 2, a close's `Key` field 4) replay **by the clock**, so a position
+closed at 10:00 and re-opened the other way at 12:00 is held at the 12:00
+price. A date-only event keeps **opens before closes**, and a row's own open
+always comes before its own close — otherwise a same-day open-and-close
 replays close-first and halves the cost basis. A row with a blank `Open
 Price` contributes quantity and zero basis.
 

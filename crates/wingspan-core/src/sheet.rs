@@ -15,7 +15,9 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 use serde::Serialize;
 
-use crate::contract::{unit_noun, Instrument, OptionContract, SymbolError};
+use crate::contract::{
+    normalize_symbol, share_class, unit_noun, Instrument, OptionContract, SymbolError,
+};
 use crate::legs::{LegOrigin, LegRow};
 use crate::statement::clean_decimal;
 use crate::warning::Warning;
@@ -129,7 +131,15 @@ impl Column {
             Column::Status => &["status", "state"],
             Column::Fees => &["fees", "commissions", "commissions fees", "fees comm"],
             Column::Mark => &["mark", "last", "current price"],
-            Column::Expiry => &["expiry", "expiration", "exp", "exp date"],
+            Column::Expiry => &[
+                "expiry",
+                "expiration",
+                "exp",
+                "exp date",
+                "expiry date",
+                "expiration date",
+                "expires",
+            ],
             Column::InstanceNo => &["#", "no", "trade no", "trade #"],
             Column::Key => &["key", "lot key", "row key"],
             Column::Structure => &["structure", "strategy"],
@@ -463,6 +473,8 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
     let open_price_all_blank = column_all_blank(Column::OpenPrice, &considered, &found);
     let open_price_in_header = found.contains_key(&Column::OpenPrice);
 
+    let unread = unread_option_fields(&records[header_idx], &found);
+
     let mut leg_rows: Vec<LegRow> = Vec::with_capacity(considered.len());
 
     for (row, rec) in considered.iter().copied() {
@@ -576,6 +588,21 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
                 reason: format!("{contract_str} names no option but the row has an Expiry"),
             });
             continue;
+        }
+        if contract.as_units().is_some() {
+            // The same, in columns the parser does not otherwise read.
+            if let Some((_, header, _)) = unread
+                .iter()
+                .find(|(i, _, field)| field.is_filled(cell(rec, Some(i))))
+            {
+                warnings.push(Warning::SheetRowSkipped {
+                    row,
+                    reason: format!(
+                        "{contract_str} names no option but the row has a value under {header:?}"
+                    ),
+                });
+                continue;
+            }
         }
 
         let closed_date = parse_date(cell(rec, found.get(&Column::Closed)));
@@ -742,6 +769,84 @@ pub fn parse_csv(text: &str, origin: RowOrigin) -> (Vec<LegRow>, SheetSummary, V
     (leg_rows, summary, warnings)
 }
 
+/// What an unread column says about a row, when it describes an option.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OptionField {
+    /// An expiry or a strike: any value at all.
+    Term,
+    /// `Type`, `Put/Call`: only a value naming a right (`Stock` does not).
+    Right,
+}
+
+impl OptionField {
+    fn is_filled(self, cell: &str) -> bool {
+        match self {
+            Self::Term => !is_placeholder(cell) && clean_decimal(cell).is_none_or(|d| !d.is_zero()),
+            Self::Right => matches!(
+                cell.to_ascii_lowercase().as_str(),
+                "call" | "calls" | "c" | "put" | "puts" | "p"
+            ),
+        }
+    }
+}
+
+/// The header's columns that hold an option's own terms but are not read:
+/// field index, header text and what a value there means. An option written
+/// as `SPX` beside a strike and a right must never load as units of SPX.
+fn unread_option_fields<'a>(
+    header: &'a csv::StringRecord,
+    found: &BTreeMap<Column, usize>,
+) -> Vec<(usize, &'a str, OptionField)> {
+    header
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !found.values().any(|used| used == i))
+        .filter_map(|(i, raw)| {
+            let name = normalise(raw);
+            let has = |test: fn(&str) -> bool| name.split(' ').any(test);
+            let field = if has(|w| w.starts_with("expir") || w.starts_with("strike") || w == "exp")
+            {
+                OptionField::Term
+            } else if name == "c p"
+                || name == "p c"
+                || has(|w| matches!(w, "type" | "right" | "put" | "call"))
+            {
+                OptionField::Right
+            } else {
+                return None;
+            };
+            Some((i, raw.trim(), field))
+        })
+        .collect()
+}
+
+/// Whether a cell is empty or says it is.
+fn is_placeholder(cell: &str) -> bool {
+    matches!(
+        cell.to_ascii_uppercase().as_str(),
+        "" | "-" | "--" | "N/A" | "NA" | "NONE"
+    )
+}
+
+/// Whether a digit-free symbol cell may name an underlying. Words a table
+/// uses for something else do not (a few are also tickers: their options
+/// still load, their shares do not), and a separator only counts in a share
+/// class the app knows (`BRK.B`), which `N/A` is not.
+fn may_name_units(cell: &str) -> bool {
+    let word = cell.to_ascii_uppercase();
+    if is_placeholder(cell)
+        || matches!(
+            word.as_str(),
+            "TOTAL" | "CASH" | "CALL" | "CALLS" | "PUT" | "PUTS"
+        )
+    {
+        return false;
+    }
+    // A leading `/` is a future, which has a sentence of its own.
+    !word.trim_start_matches('/').contains(['.', '/', '-'])
+        || normalize_symbol(cell).is_ok_and(|symbol| share_class(&symbol).is_some())
+}
+
 /// What an `OCC Symbol` cell names, or why the row is skipped.
 ///
 /// Tried in order: a TOS code, a 21-character OSI symbol, then a bare symbol
@@ -758,7 +863,7 @@ fn read_instrument(cell: &str) -> Result<Instrument, String> {
             return Ok(contract.into());
         }
     }
-    if !cell.chars().any(|c| c.is_ascii_digit()) {
+    if !cell.chars().any(|c| c.is_ascii_digit()) && may_name_units(cell) {
         match Instrument::units(cell) {
             Ok(units) => return Ok(units),
             Err(SymbolError::Unsupported(why)) => return Err(why),

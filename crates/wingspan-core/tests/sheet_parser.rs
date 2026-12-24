@@ -755,3 +755,71 @@ fn the_pnl_cross_check_counts_a_unit_once() {
     let (_, _, warnings) = parse_csv(&table("34999.00"), RowOrigin::Csv);
     assert_eq!(count(&warnings, "sheet_pnl_disagreement"), 1);
 }
+
+/// An option spelled out over several columns, its symbol cell only the
+/// underlying: skipped whichever column gives it away, never units.
+#[test]
+fn an_option_in_columns_of_its_own_is_never_units() {
+    for (header, cells, column) in [
+        ("Expiration Date", "2027-01-15", "an Expiry"),
+        ("Expires", "1/15/2027", "an Expiry"),
+        ("Expiry Date", "2027-01-15", "an Expiry"),
+        (
+            "Option Expiration",
+            "2027-01-15",
+            "a value under \"Option Expiration\"",
+        ),
+        ("Expiry,Exp", ",2027-01-15", "a value under \"Exp\""),
+        ("Strike", "7000", "a value under \"Strike\""),
+        ("Strike Price", "$7,000", "a value under \"Strike Price\""),
+        ("Type", "PUT", "a value under \"Type\""),
+        ("Put/Call", "c", "a value under \"Put/Call\""),
+        ("C/P", "P", "a value under \"C/P\""),
+    ] {
+        let csv = format!(
+            "Trade,Side,Qty,Symbol,{header},Opened,Open Price\n\
+             Condor,SELL,10,SPX,{cells},2026-12-20,4.20\n"
+        );
+        let (rows, summary, warnings) = parse_csv(&csv, RowOrigin::Csv);
+        assert!(rows.is_empty(), "{header}: {rows:?}");
+        assert_eq!(summary.rows_skipped, 1, "{header}");
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w,
+                Warning::SheetRowSkipped { reason, .. }
+                    if *reason == format!("SPX names no option but the row has {column}")
+            )),
+            "{header}: {warnings:?}"
+        );
+    }
+}
+
+/// The same columns, empty or saying so on a share row, change nothing.
+#[test]
+fn a_share_row_beside_option_columns_still_loads() {
+    let csv = "Trade,Side,Qty,Symbol,Expiration Date,Strike,Type,Opened,Open Price\n\
+               CC,BUY,100,AAPL,,,Stock,2026-12-20,343.50\n\
+               CC,BUY,100,AAPL,,N/A,,2026-12-20,343.50\n\
+               CC,BUY,100,AAPL,,0,--,2026-12-20,343.50\n\
+               CC,SELL,1,AAPL270115C360,2027-01-15,360,CALL,2026-12-20,4.20\n";
+    let (rows, summary, warnings) = parse_csv(csv, RowOrigin::Csv);
+    assert_eq!((rows.len(), summary.rows_skipped), (4, 0), "{warnings:?}");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn a_placeholder_or_a_label_is_not_a_ticker() {
+    for cell in [
+        "N/A", "n/a", "NA", "None", "--", "-", "TOTAL", "Cash", "CALL", "puts", "T/D", "ABC.D",
+    ] {
+        assert!(
+            skipped_reason("10", "", cell).starts_with("not a supported option symbol"),
+            "{cell}"
+        );
+    }
+    for cell in ["BRK.B", "BRK/B", "brk-b", "BF.B"] {
+        let csv = format!("Trade,Side,Qty,OCC Symbol\nT,BUY,1,{cell}\n");
+        let (rows, _, warnings) = parse_csv(&csv, RowOrigin::Csv);
+        assert_eq!(rows.len(), 1, "{cell}: {warnings:?}");
+    }
+}
